@@ -272,7 +272,7 @@ pub fn validate_cloud_connection(config: &AsrConfig) -> Result<(), String> {
     let profile = active_profile(config)?;
     let key = read_credential(&profile.id, &profile.provider)?
         .ok_or_else(|| format!("API key is not configured for {}", profile.name))?;
-    provider.build_request(config, profile, &key).map(|_| ())
+    provider.build_request(config, profile, 0.4, &key).map(|_| ())
 }
 
 pub(crate) async fn spawn_streaming_session_with_context(
@@ -846,9 +846,24 @@ async fn run_session_inner(
     let mut activity = idle::Activity::default();
     let mut translation_tick = tokio::time::interval(Duration::from_millis(100));
     let mut context_tick = tokio::time::interval(Duration::from_millis(250));
+    let mut keepalive_tick = tokio::time::interval(Duration::from_secs(10));
+    keepalive_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let refresh_pending = pending_room_switch || intra_change_since.is_some();
         tokio::select! {
+            _ = keepalive_tick.tick(), if provider == Provider::ElevenLabs => {
+                // Keep ElevenLabs WebSocket warm when active; if truly idle for 15s with no speech,
+                // suspend cleanly into SessionEnd::Idle so the server's ~20s inactivity timeout
+                // never triggers an alarming "cloud disconnected" error banner.
+                if !pending_audio && !in_transcript && last_audio_at.elapsed() >= Duration::from_secs(15) {
+                    let _ = socket.close(None).await;
+                    tracing::info!("ElevenLabs realtime session suspended while idle; will resume automatically on speech");
+                    return Ok(SessionEnd::Idle(idle::ResumeBuffer::default()));
+                }
+                if last_audio_at.elapsed() >= Duration::from_secs(8) {
+                    let _ = socket.send(Message::Ping(Vec::new().into())).await;
+                }
+            }
             _ = translation_tick.tick(), if provider.segmentation_mode() == SegmentationMode::Continuous => {
                 if let Some(event) = provider.poll_translation(config, normalization) {
                     event_updates_transcript_state(&event, &mut in_transcript);
@@ -1004,7 +1019,18 @@ async fn run_session_inner(
                 }
             }
             message = receive_event(socket) => {
-                let value = message?;
+                let value = match message {
+                    Ok(value) => value,
+                    Err(_) if provider == Provider::ElevenLabs
+                        && !pending_audio
+                        && !in_transcript
+                        && last_audio_at.elapsed() >= Duration::from_secs(8) =>
+                    {
+                        tracing::info!("ElevenLabs closed idle realtime socket; entering silent resume wait");
+                        return Ok(SessionEnd::Idle(idle::ResumeBuffer::default()));
+                    }
+                    Err(error) => return Err(error),
+                };
                 if provider == Provider::OpenAiLiveTranslate && provider.is_finished(&value) {
                     if let Some(event) = provider.finish_translation(config, normalization) {
                         let _ = events.send(event).await;
@@ -1037,6 +1063,7 @@ async fn connect(
     provider: Provider,
     config: &AsrConfig,
     profile: &ApiProfile,
+    silence_seconds: f64,
     key: &str,
 ) -> Result<Socket, String> {
     #[cfg(test)]
@@ -1046,7 +1073,7 @@ async fn connect(
             .map(|(socket, _)| socket)
             .map_err(|error| error.to_string());
     }
-    let request = provider.build_request(config, profile, key)?;
+    let request = provider.build_request(config, profile, silence_seconds, key)?;
     tokio_tungstenite::connect_async(request)
         .await
         .map(|(socket, _)| socket)
@@ -1080,7 +1107,7 @@ async fn connect_admitted(
 ) -> Result<(Socket, Option<String>), String> {
     let mut socket = tokio::time::timeout(
         Duration::from_secs(10),
-        connect(provider, config, profile, key),
+        connect(provider, config, profile, silence_seconds, key),
     )
     .await
     .map_err(|_| "Timed out while connecting to cloud recognition service".to_string())??;
@@ -1095,10 +1122,12 @@ async fn initialize_socket(
     socket: &mut Socket,
     update: Value,
 ) -> Result<(), String> {
-    socket
-        .send(Message::Text(update.to_string().into()))
-        .await
-        .map_err(|error| format!("Failed to initialize cloud recognition session: {error}"))?;
+    if !update.is_null() {
+        socket
+            .send(Message::Text(update.to_string().into()))
+            .await
+            .map_err(|error| format!("Failed to initialize cloud recognition session: {error}"))?;
+    }
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match provider.initialization_event(&receive_event(socket).await?, &update) {
@@ -1367,7 +1396,7 @@ fn build_request(
     profile: &ApiProfile,
     key: &str,
 ) -> Result<Request<()>, String> {
-    Provider::from_config(config)?.build_request(config, profile, key)
+    Provider::from_config(config)?.build_request(config, profile, 0.4, key)
 }
 
 #[cfg(test)]

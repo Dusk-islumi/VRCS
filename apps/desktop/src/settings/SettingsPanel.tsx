@@ -120,6 +120,7 @@ export function SettingsPanel({
     updateRecognitionSource: asr.updateRecognitionSource,
     updateRecognitionService: asr.updateRecognitionService,
     updateManagedQwen: asr.updateManagedQwen,
+    updateLocalStreaming: asr.updateLocalStreaming,
     updateVad: asr.updateVad,
     setModelDirectoryText: asr.setModelDirectoryText,
     updateModelDirectory: asr.updateModelDirectory,

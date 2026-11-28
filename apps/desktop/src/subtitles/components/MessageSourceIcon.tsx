@@ -1,10 +1,11 @@
-import { MessageSquare, Mic, Volume2 } from "lucide-react";
+import { MessageSquare, Mic, ScanText, Volume2 } from "lucide-react";
 
-export type MessageSourceKind = "chatbox" | "microphone" | "voice";
+export type MessageSourceKind = "chatbox" | "microphone" | "voice" | "ocr";
 
 export function messageSourceKind(source: string | null | undefined): MessageSourceKind {
   if (source === "chatbox" || source === "vrchat_chatbox") return "chatbox";
   if (source === "microphone") return "microphone";
+  if (source === "game_ocr") return "ocr";
   return "voice";
 }
 
@@ -27,5 +28,6 @@ export function MessageSourceIcon({
   const shared = { size, className, "data-message-source": kind } as const;
   if (kind === "chatbox") return <MessageSquare {...shared} aria-label={chatboxLabel} />;
   if (kind === "microphone") return <Mic {...shared} aria-label={microphoneLabel} />;
+  if (kind === "ocr") return <ScanText {...shared} aria-label="Game OCR" />;
   return <Volume2 {...shared} aria-label={voiceLabel} />;
 }

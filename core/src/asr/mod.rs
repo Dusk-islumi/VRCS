@@ -1,5 +1,6 @@
 //! Recognition sessions and managed local Qwen models and runtime.
 
+mod local_streaming;
 mod manager;
 mod migration;
 mod mimo;
@@ -38,7 +39,8 @@ pub use session::{
     validate_cloud_connection,
 };
 pub(crate) use session::{
-    prepare_managed_qwen, spawn_cloud_recognition_session_with_context, spawn_managed_qwen_session,
+    prepare_managed_qwen, spawn_cloud_recognition_session_with_context,
+    spawn_local_streaming_session, spawn_managed_qwen_session,
 };
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use streaming::connection_rate_controlled;

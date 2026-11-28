@@ -1,6 +1,6 @@
 import type { ApiModelDetails, ApiProfileView } from "../providers/types";
-import type { ModelSelection, TranslationTargetSettings } from "../settings/types";
-import { PLAMO_LOCAL_MODEL_ID } from "./translation-languages.ts";
+import type { ModelSelection, TranslationBackend, TranslationTargetSettings } from "../settings/types";
+import { HY_MT_LOCAL_MODEL_ID, OPUS_MT_LOCAL_MODEL_ID, PLAMO_LOCAL_MODEL_ID } from "./translation-languages.ts";
 
 const PREFERRED_MODELS: Record<string, readonly string[]> = {
   openai: ["gpt-4.1-mini", "gpt-4o-mini", "gpt-5-mini"],
@@ -8,8 +8,9 @@ const PREFERRED_MODELS: Record<string, readonly string[]> = {
   deepseek: ["deepseek-v4-flash", "deepseek-v4-pro"],
   mimo: ["mimo-v2.6-flash", "mimo-v2.6-pro"],
   gemini: ["gemini-3.7-flash", "gemini-3.6-flash", "gemini-2.5-flash"],
-  alibaba_cloud: ["qwen3.6-flash", "qwen3.7-plus", "qwen3.7-max"],
+  alibaba_cloud: ["qwen-mt-flash", "qwen3.6-flash", "qwen-mt-lite", "qwen-mt-plus", "qwen3.7-plus", "qwen3.7-max"],
   alibaba_token_plan: ["qwen3.6-flash", "qwen3.7-plus", "qwen3.7-max"],
+  tencent_tokenhub: ["hy-mt2-lite", "hy-mt2-pro", "hy-mt2-plus"],
   openrouter: ["openai/gpt-4o-mini", "google/gemini-2.5-flash", "openai/gpt-5-mini"],
 };
 
@@ -79,18 +80,25 @@ export function updateTranslationModel(
 
 export function switchTranslationBackend<T extends ModelSelection>(
   target: T,
-  backend: "api" | "plamo_local",
+  backend: TranslationBackend,
 ): T {
   const remembered = isTranslationTarget(target) && target.profile_id
     ? updateTranslationModel(target, target.model)
     : target;
+  const localModel = backend === "plamo_local"
+    ? PLAMO_LOCAL_MODEL_ID
+    : backend === "opus_mt_local"
+      ? OPUS_MT_LOCAL_MODEL_ID
+      : backend === "hy_mt_local"
+        ? HY_MT_LOCAL_MODEL_ID
+        : null;
   return {
     ...remembered,
     backend,
-    ...(backend === "plamo_local"
-      ? { profile_id: null, model: PLAMO_LOCAL_MODEL_ID }
+    ...(localModel !== null
+      ? { profile_id: null, model: localModel }
       : {}),
-    ...("thinking_enabled" in remembered && backend === "plamo_local"
+    ...("thinking_enabled" in remembered && localModel !== null
       ? { thinking_enabled: false, reasoning_control: null }
       : {}),
   } as T;

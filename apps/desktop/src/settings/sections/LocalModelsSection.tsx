@@ -7,6 +7,7 @@ import type {
 } from "../settings-types";
 import type { Settings } from "../types";
 import { OcrModelManagerPanel } from "../ocr/OcrModelManagerPanel";
+import { LocalStreamingModelsPanel } from "../recognition/LocalStreamingModelsPanel";
 import { ModelDirectorySetting } from "../recognition/ModelDirectorySetting";
 import { ModelManagerPanel } from "../recognition/ModelManagerPanel";
 import { LocalTranslationPanel } from "../translation/LocalTranslationPanel";
@@ -45,6 +46,15 @@ export function LocalModelsSection({
         onSetDirectoryText={actions.setModelDirectoryText}
         onUpdateDirectory={actions.updateModelDirectory}
         onChooseDirectory={actions.chooseModelDirectory}
+      />
+    </div>
+    <div className="local-model-category">
+      <LocalStreamingModelsPanel
+        locale={locale}
+        disabled={disabled}
+        selectedEngine={settings.asr.backend === "local_streaming_asr"
+          ? (settings.asr.local_streaming?.engine ?? "sensevoice_small")
+          : null}
       />
     </div>
     <div className="local-model-category">

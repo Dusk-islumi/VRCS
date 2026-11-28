@@ -10,6 +10,14 @@ pub enum TranslationBackend {
     #[default]
     Api,
     PlamoLocal,
+    OpusMtLocal,
+    HyMtLocal,
+}
+
+impl TranslationBackend {
+    pub fn is_local(self) -> bool {
+        matches!(self, Self::PlamoLocal | Self::OpusMtLocal | Self::HyMtLocal)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +65,8 @@ pub struct TranslationConfig {
     pub model_selection: super::ModelSelection,
     #[serde(default = "default_translation_mode")]
     pub mode: String,
+    #[serde(default)]
+    pub opus_hybrid_draft: bool,
     #[serde(default = "default_speaker_targets")]
     pub speaker_targets: Vec<TranslationTargetConfig>,
     #[serde(default = "default_microphone_targets")]
@@ -151,6 +161,7 @@ impl Default for TranslationConfig {
         Self {
             model_selection: super::ModelSelection::default(),
             mode: default_translation_mode(),
+            opus_hybrid_draft: false,
             speaker_targets: default_speaker_targets(),
             microphone_targets: default_microphone_targets(),
             prompt: TranslationPromptConfig::default(),

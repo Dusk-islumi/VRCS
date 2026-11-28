@@ -1,6 +1,8 @@
 import type { ApiProfileView } from "../../providers/types";
 import { liveTranslationServiceName } from "../../providers/recognition-services.ts";
 import {
+  HY_MT_TRANSLATION_LANGUAGE_CODES,
+  OPUS_MT_TRANSLATION_LANGUAGE_CODES,
   PLAMO_TRANSLATION_LANGUAGE_CODES,
   TRANSLATION_LANGUAGE_CODES,
 } from "../../translation/translation-languages.ts";
@@ -13,7 +15,11 @@ export function targetLanguageCodes(target: TranslationTargetSettings, usedLangu
     ? TRANSLATION_LANGUAGE_CODES.filter((code) => liveService !== "gemini_live_translate" || !["yue-Hant", "nl"].includes(code))
     : target.backend === "plamo_local"
       ? [...PLAMO_TRANSLATION_LANGUAGE_CODES]
-      : profile?.capabilities.supported_languages ?? TRANSLATION_LANGUAGE_CODES;
+      : target.backend === "opus_mt_local"
+        ? [...OPUS_MT_TRANSLATION_LANGUAGE_CODES]
+        : target.backend === "hy_mt_local"
+          ? [...HY_MT_TRANSLATION_LANGUAGE_CODES]
+          : profile?.capabilities.supported_languages ?? TRANSLATION_LANGUAGE_CODES;
   return codes.filter((code) => code === target.target_language || !usedLanguages.includes(code));
 }
 

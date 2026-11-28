@@ -11,7 +11,8 @@ use tokio::task::JoinHandle;
 
 use crate::asr::{
     CloudEvent, CloudRecognitionSession, SegmentationMode, share_audio,
-    spawn_cloud_recognition_session_with_context, spawn_managed_qwen_session,
+    spawn_cloud_recognition_session_with_context, spawn_local_streaming_session,
+    spawn_managed_qwen_session,
 };
 use crate::audio::{AudioCapture, AudioError, CaptureSource};
 use crate::config::{AsrConfig, VadConfig};
@@ -28,7 +29,9 @@ const AUDIO_LEVEL_PUBLISH_INTERVAL: Duration = Duration::from_millis(80);
 const PARTIAL_PUBLISH_INTERVAL: Duration = Duration::from_millis(80);
 const SMART_TURN_TIMEOUT: Duration = Duration::from_secs(1);
 
-pub(crate) use dependencies::PipelineDependencies;
+pub(crate) use dependencies::{
+    PipelineDependencies, PlayerVoiceActivityGate, WORLD_AUDIO_SPEAKER_ID, capture_scene_context,
+};
 use recognition_lifecycle::RecognitionLifecycle;
 
 pub struct TranscriptionPipeline {
@@ -152,6 +155,11 @@ impl TranscriptionPipeline {
                     spawn_managed_qwen_session(asr_config.clone(), runtime, manager).await
                 }
                 None => Err("Managed Qwen ASR runtime is unavailable".into()),
+            }
+        } else if asr_config.backend == crate::config::LOCAL_STREAMING_BACKEND {
+            match dependencies.local_engine() {
+                Some(engine) => spawn_local_streaming_session(asr_config.clone(), engine).await,
+                None => Err("Local streaming ASR runtime is unavailable".into()),
             }
         } else {
             spawn_cloud_recognition_session_with_context(
@@ -281,6 +289,10 @@ struct PipelineState {
     last_audio_level_published_at: Option<Instant>,
     last_partial_published_at: Option<Instant>,
     lifecycle: RecognitionLifecycle,
+    sample_rate: u32,
+    utterance_audio: Vec<f32>,
+    utterance_audio_limit: usize,
+    committed_audio: VecDeque<Vec<f32>>,
 }
 
 impl PipelineState {
@@ -294,7 +306,45 @@ impl PipelineState {
             last_audio_level_published_at: None,
             last_partial_published_at: None,
             lifecycle: RecognitionLifecycle::default(),
+            sample_rate,
+            utterance_audio: Vec::new(),
+            utterance_audio_limit: (sample_rate as usize).saturating_mul(8),
+            committed_audio: VecDeque::new(),
         }
+    }
+
+    fn push_utterance_audio(&mut self, samples: &[f32]) {
+        if samples.is_empty() || self.utterance_audio_limit == 0 {
+            return;
+        }
+        self.utterance_audio.extend_from_slice(samples);
+        if self.utterance_audio.len() > self.utterance_audio_limit {
+            let excess = self.utterance_audio.len() - self.utterance_audio_limit;
+            self.utterance_audio.drain(..excess);
+        }
+    }
+
+    fn snapshot_committed_audio(&mut self) {
+        if self.utterance_audio.is_empty() {
+            return;
+        }
+        let buf = std::mem::take(&mut self.utterance_audio);
+        if self.committed_audio.len() >= 4 {
+            self.committed_audio.pop_front();
+        }
+        self.committed_audio.push_back(buf);
+    }
+
+    fn take_utterance_audio(&mut self) -> Option<(Vec<f32>, u32)> {
+        if let Some(buf) = self.committed_audio.pop_front()
+            && !buf.is_empty()
+        {
+            return Some((buf, self.sample_rate));
+        }
+        if !self.utterance_audio.is_empty() {
+            return Some((std::mem::take(&mut self.utterance_audio), self.sample_rate));
+        }
+        None
     }
 }
 
@@ -605,7 +655,7 @@ impl PipelineEffectRunner<'_> {
     ) -> Result<(), String> {
         let mut effects = VecDeque::from(effects);
         while let Some(effect) = effects.pop_front() {
-            let follow_up = self.execute_one(effect).await?;
+            let follow_up = self.execute_one(state, effect).await?;
             if let Some(event) = follow_up {
                 effects.extend(reduce_pipeline_event(state, event));
             }
@@ -615,12 +665,14 @@ impl PipelineEffectRunner<'_> {
 
     async fn execute_one(
         &mut self,
+        state: &mut PipelineState,
         effect: PipelineEffect,
     ) -> Result<Option<PipelineEvent>, String> {
         match effect {
             PipelineEffect::PublishNativeTranslation(result) => {
+                let audio = state.take_utterance_audio();
                 self.dependencies
-                    .publish_native_translation(self.source, result)
+                    .publish_native_translation_with_audio(self.source, result, audio)
                     .await?;
             }
             PipelineEffect::PublishNativeTranslationUpdate(update) => {
@@ -639,19 +691,19 @@ impl PipelineEffectRunner<'_> {
                 utterance_id,
                 text,
                 language,
-            } => self.dependencies.publish_live(LiveTranscription::Partial {
-                utterance_id,
-                source: self.source.into(),
-                text,
-                language,
-            }),
+            } => {
+                self.dependencies
+                    .handle_streaming_partial(self.source, utterance_id, text, language)
+                    .await?;
+            }
             PipelineEffect::PublishFinal {
                 utterance_id,
                 text,
                 language,
             } => {
+                let audio = state.take_utterance_audio();
                 self.dependencies
-                    .publish_text(text, language, self.source, utterance_id)
+                    .publish_text_with_audio(text, language, self.source, utterance_id, audio)
                     .await?;
             }
             PipelineEffect::CancelEcho(utterance_id) => {
@@ -682,6 +734,7 @@ impl PipelineEffectRunner<'_> {
                 }),
             PipelineEffect::FlushPreRoll(chunks) => {
                 for (chunk, speech) in chunks {
+                    state.push_utterance_audio(&chunk);
                     if let Some(session) = self.cloud.as_deref() {
                         let chunk = share_audio(chunk);
                         session
@@ -695,6 +748,9 @@ impl PipelineEffectRunner<'_> {
             }
             PipelineEffect::ProcessAudio { chunk, speech } => {
                 let was_active = self.segmenter.is_active();
+                if speech || was_active {
+                    state.push_utterance_audio(&chunk);
+                }
                 let segment = if let Some(session) = self.cloud.as_deref() {
                     let chunk = share_audio(chunk);
                     session
@@ -738,6 +794,11 @@ impl PipelineEffectRunner<'_> {
                 }
             }
             PipelineEffect::CommitCloud { has_segment } => {
+                if has_segment {
+                    state.snapshot_committed_audio();
+                } else {
+                    state.utterance_audio.clear();
+                }
                 let commit = match self.cloud.as_deref() {
                     Some(session) => session.commit(has_segment).await,
                     None => Ok(None),
@@ -819,20 +880,33 @@ async fn run(
                 partial_publication: PartialPublication::Throttled(Instant::now()),
             },
             PipelineInput::Audio(chunk) => {
-                let (rms_dbfs, peak_dbfs) = audio_level_dbfs(&chunk);
-                let vad_speech = detector.is_speech(&chunk);
-                PipelineEvent::AudioAnalyzed {
-                    chunk,
-                    rms_dbfs,
-                    peak_dbfs,
-                    vad_speech,
-                    trigger_speech: thresholded_speech(
-                        vad_speech,
+                if dependencies.is_world_audio_suppressed() {
+                    let silence = vec![0.0_f32; chunk.len()];
+                    PipelineEvent::AudioAnalyzed {
+                        chunk: silence,
+                        rms_dbfs: -80.0,
+                        peak_dbfs: -80.0,
+                        vad_speech: false,
+                        trigger_speech: false,
+                        publish_audio_level: false,
+                        now: Instant::now(),
+                    }
+                } else {
+                    let (rms_dbfs, peak_dbfs) = audio_level_dbfs(&chunk);
+                    let vad_speech = detector.is_speech(&chunk);
+                    PipelineEvent::AudioAnalyzed {
+                        chunk,
                         rms_dbfs,
-                        trigger_threshold_dbfs,
-                    ),
-                    publish_audio_level: trigger_threshold_dbfs.is_some(),
-                    now: Instant::now(),
+                        peak_dbfs,
+                        vad_speech,
+                        trigger_speech: thresholded_speech(
+                            vad_speech,
+                            rms_dbfs,
+                            trigger_threshold_dbfs,
+                        ),
+                        publish_audio_level: trigger_threshold_dbfs.is_some(),
+                        now: Instant::now(),
+                    }
                 }
             }
             PipelineInput::SmartTurn(result) => {

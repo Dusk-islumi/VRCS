@@ -99,6 +99,7 @@ pub fn select_session(
                     translation: TranslationConfig {
                         model_selection: global.translation.model_selection.clone(),
                         mode: preset.translation_mode.clone(),
+                        opus_hybrid_draft: global.translation.opus_hybrid_draft,
                         speaker_targets: preset.speaker_targets.clone(),
                         microphone_targets: preset.microphone_targets.clone(),
                         prompt: global.translation.prompt.clone(),
@@ -113,6 +114,7 @@ pub fn select_session(
                 translation: TranslationConfig {
                     model_selection: global.translation.model_selection.clone(),
                     mode: override_config.translation_mode,
+                    opus_hybrid_draft: global.translation.opus_hybrid_draft,
                     speaker_targets: override_config.speaker_targets,
                     microphone_targets: override_config.microphone_targets,
                     prompt: global.translation.prompt.clone(),

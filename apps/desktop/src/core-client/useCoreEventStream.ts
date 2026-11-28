@@ -22,6 +22,7 @@ import {
 import type { ConnectionState } from "./types";
 import type { VrchatMuteStatus } from "../integrations/types";
 import type {
+  SpeakerIdentity,
   Subtitle,
   SubtitleTranslation,
 } from "../subtitles/types";
@@ -29,6 +30,7 @@ import type {
 type EventHandlers = {
   onConnected: () => void;
   onSubtitle: (subtitle: Subtitle) => void;
+  onSubtitlesSpeakerUpdated?: (subtitleIds: number[], speaker: SpeakerIdentity) => void;
   onTranslationStarted: (subtitleId: number) => void;
   onTranslationCompleted: (
     subtitleId: number,
@@ -100,6 +102,12 @@ export function useCoreEventStream({
         switch (message.type) {
           case "speaker_updated":
             publishSpeakerIdentity(message.speaker);
+            if (message.subtitle_ids?.length) {
+              handlersRef.current.onSubtitlesSpeakerUpdated?.(
+                message.subtitle_ids,
+                message.speaker,
+              );
+            }
             break;
           case "subtitle": {
             const source = message.subtitle.source ?? "speaker";

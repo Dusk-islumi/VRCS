@@ -183,7 +183,9 @@ fn protect_profile_owned_settings(
                 .entry(service_id.clone())
                 .or_insert_with(|| settings.clone());
         }
-        if candidate.asr.backend == crate::config::QWEN_MANAGED_BACKEND {
+        if candidate.asr.backend == crate::config::QWEN_MANAGED_BACKEND
+            || candidate.asr.backend == crate::config::LOCAL_STREAMING_BACKEND
+        {
             candidate.asr.active_profile_id = None;
         } else if !valid_active_selection(&candidate.asr) {
             candidate.asr.backend = current.asr.backend.clone();

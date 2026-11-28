@@ -757,7 +757,7 @@ fn source_allowed(source: &str, config: &UniTextConfig, muted: Option<bool>) -> 
         "microphone" => {
             config.include_microphone && !(config.mute_sync_enabled && muted == Some(true))
         }
-        "speaker" | "vrchat_chatbox" => config.include_speaker,
+        "speaker" | "vrchat_chatbox" | "game_ocr" => config.include_speaker,
         _ => false,
     }
 }

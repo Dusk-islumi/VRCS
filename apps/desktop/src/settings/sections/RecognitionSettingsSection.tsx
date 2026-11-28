@@ -8,10 +8,15 @@ import type {
 } from "../../providers/types";
 import type { Settings } from "../types";
 import { CloudProviderSettings } from "../recognition/CloudProviderSettings";
+import { LocalStreamingSettings } from "../recognition/LocalStreamingSettings";
 import { ManagedQwenSettings } from "../recognition/ManagedQwenSettings";
+import { MicrophoneAsrOverrideRow } from "../recognition/MicrophoneAsrOverrideRow";
 import { VadSettings } from "../recognition/VadSettings";
 import { recognitionSourceValue } from "../settings-derived";
-import { MANAGED_QWEN_RECOGNITION_SOURCE } from "../../providers/recognition-services";
+import {
+  LOCAL_STREAMING_RECOGNITION_SOURCE,
+  MANAGED_QWEN_RECOGNITION_SOURCE,
+} from "../../providers/recognition-services";
 import type { RecognitionActions, RecognitionModels } from "../settings-types";
 import { Select } from "../SettingsControls";
 import { CapabilityNotice, usePlatformCapabilities } from "../../core-client/capabilities";
@@ -37,12 +42,14 @@ export function RecognitionSettingsSection({
 }) {
   const { t } = useTranslation();
   const { core } = usePlatformCapabilities();
+  const usesLocalStreaming = draft.asr.backend === "local_streaming_asr";
   const usesManagedQwen = draft.asr.backend === "qwen_local_managed";
   const localizedModelStatus = KNOWN_RUNTIME_STATUSES.has(modelStatus)
     ? t(`settings.recognition.runtimeStatus.${modelStatus}`)
     : modelStatus;
   const recognitionSource = recognitionSourceValue(draft.asr);
   const sourceOptions = [
+    { value: LOCAL_STREAMING_RECOGNITION_SOURCE, label: t("settings.recognition.localStreamingSource") },
     { value: MANAGED_QWEN_RECOGNITION_SOURCE, label: t("settings.recognition.managedQwenSource"),
       disabled: !core?.inference.qwen_cpu.supported, description: !core?.inference.qwen_cpu.supported ? t("platform.qwen_unavailable") : undefined },
     ...recognitionProfiles(apiProfiles)
@@ -64,7 +71,7 @@ export function RecognitionSettingsSection({
     <div className="settings-section settings-section-active recognition-section" id="settings-panel-recognition" role="tabpanel" aria-labelledby="settings-tab-recognition">
       <div className="section-heading">
         <div><AudioLines size={18} /><h2>{t("settings.recognition.title")}</h2>{usesManagedQwen && <span className="status-chip">{t("settings.recognition.status", { status: localizedModelStatus })}</span>}</div>
-        {usesManagedQwen && onManageLocalModels && <button className="secondary-button" type="button"
+        {(usesManagedQwen || usesLocalStreaming) && onManageLocalModels && <button className="secondary-button" type="button"
           onClick={onManageLocalModels}>
           <HardDrive size={15} />{t("settings.modelAssignments.manageLocalModels")}
         </button>}
@@ -87,7 +94,7 @@ export function RecognitionSettingsSection({
             />
           </div>
         </div>
-        {!usesManagedQwen && (
+        {!usesManagedQwen && !usesLocalStreaming && (
           <CloudProviderSettings
             draft={draft}
             apiProfiles={apiProfiles}
@@ -97,6 +104,12 @@ export function RecognitionSettingsSection({
             onSelectService={actions.updateRecognitionService}
           />
         )}
+        {usesLocalStreaming && <LocalStreamingSettings
+          draft={draft}
+          disabled={false}
+          onUpdateAsr={actions.updateAsr}
+          onUpdateLocalStreaming={actions.updateLocalStreaming}
+        />}
         {usesManagedQwen && <ManagedQwenSettings
           draft={draft}
           models={models.qwen}
@@ -106,6 +119,7 @@ export function RecognitionSettingsSection({
           onUpdateAsr={actions.updateAsr}
           onUpdateQwen={actions.updateManagedQwen}
         />}
+        <MicrophoneAsrOverrideRow draft={draft} disabled={false} />
         <VadSettings vad={draft.vad} backend={draft.asr.backend} disabled={false} onUpdate={actions.updateVad} />
       </div>
     </div>

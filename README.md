@@ -6,6 +6,15 @@
     VRCS is a subtitle, translation, language learning, and AI tool for VRChat.
 </p>
 
+> [!NOTE]
+> **Modified Fork Notice (AGPL-3.0-only)** — This repository (`Dusk-islumi/VRCS`) is a modified fork of upstream [Dreaminko/VRCS](https://github.com/Dreaminko/VRCS) (based on `v0.4.1`), modified on `2026-11-28` under the original [AGPL-3.0-only](LICENSE) license.
+>
+> Key additions in this fork:
+> - **Local streaming ASR & voiceprint sidecar** (`local-engine/`): Sherpa-ONNX (FunASR Nano / SenseVoice / Parakeet) & Moonshine v2 local streaming ASR, independent Chinese-capable microphone ASR override, and CAM++ speaker voiceprint identification.
+> - **Speaker voiceprint library & audio export**: Real-time speaker assignment & VRC User ID sync, duplicate voiceprint auto-consolidation, and full-conversation / per-speaker WAV audio stitching & export.
+> - **Game Subtitle OCR + VR auto-track**: Live subtitle-region OCR (`fixed_hud` & `auto_track` modes) with race deduplication against ASR.
+> - **OSC World Audio Relay & UniText integration**: Forward Game OCR, dual-path gated world audio (Scheme 1), or voiceprint-filtered world audio (Scheme 2) to VRChat OSC Chatbox (even while muted) and UniText avatar shader props.
+
 <p align="center">
     <img src="https://img.shields.io/github/v/release/Dreaminko/VRCS" alt="GitHub Release" />
     <img src="https://img.shields.io/github/license/Dreaminko/VRCS" alt="GitHub License" />

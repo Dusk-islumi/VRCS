@@ -38,7 +38,7 @@ export interface ConversationCatalogEvent {
 }
 
 export type SubtitleStreamMessage =
-  | { type: "speaker_updated"; speaker: SpeakerIdentity }
+  | { type: "speaker_updated"; speaker: SpeakerIdentity; subtitle_ids?: number[] }
   | { type: "subtitle"; subtitle: Subtitle; utterance_id?: string }
   | { type: "conversation_catalog"; catalog: ConversationCatalog }
   | (Omit<LiveTranscription, "type"> & { type: "live_translation_updated"; translation: string; target_language: string })
@@ -99,7 +99,7 @@ function isSource(value: unknown): value is LiveTranscription["source"] {
 }
 
 function isSubtitleSource(value: unknown): value is NonNullable<Subtitle["source"]> {
-  return isSource(value) || value === "chatbox" || value === "vrchat_chatbox" || value === "world";
+  return isSource(value) || value === "chatbox" || value === "vrchat_chatbox" || value === "world" || value === "game_ocr";
 }
 
 function isDbfs(value: unknown): value is number {
@@ -213,9 +213,22 @@ export function parseSubtitleStreamMessage(
   }
   if (!isObject(value) || typeof value.type !== "string") return null;
   switch (value.type) {
-    case "speaker_updated":
-      return isObject(value.speaker) && isSpeaker(value.speaker)
-        ? { type: "speaker_updated", speaker: value.speaker as unknown as SpeakerIdentity } : null;
+    case "speaker_updated": {
+      if (!isObject(value.speaker) || !isSpeaker(value.speaker)) return null;
+      if (
+        value.subtitle_ids !== undefined
+        && (!Array.isArray(value.subtitle_ids) || !value.subtitle_ids.every(isSubtitleId))
+      ) {
+        return null;
+      }
+      return {
+        type: "speaker_updated",
+        speaker: value.speaker as unknown as SpeakerIdentity,
+        ...(Array.isArray(value.subtitle_ids)
+          ? { subtitle_ids: value.subtitle_ids as number[] }
+          : {}),
+      };
+    }
     case "subtitle":
       return isSubtitle(value.subtitle)
         && (value.utterance_id === undefined || isText(value.utterance_id))

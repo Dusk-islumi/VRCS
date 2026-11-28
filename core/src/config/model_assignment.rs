@@ -71,7 +71,7 @@ impl LearningAiConfig {
         if self.use_default_model && inherit_api(&mut self.profile_id, &mut self.model, default) {
             self.reasoning_control = None;
         }
-        if self.use_default_model && default.backend == TranslationBackend::PlamoLocal {
+        if self.use_default_model && default.backend.is_local() {
             self.thinking_enabled = false;
             self.reasoning_control = None;
         }
@@ -122,7 +122,7 @@ impl ModelSelection {
 }
 
 fn resolve_targets(targets: &mut [TranslationTargetConfig], binding: &ModelBinding) {
-    let has_shared_binding = binding.backend == TranslationBackend::PlamoLocal
+    let has_shared_binding = binding.backend.is_local()
         || binding.profile_id.is_some()
         || !binding.model.trim().is_empty();
     for target in targets {
@@ -138,7 +138,7 @@ fn resolve_targets(targets: &mut [TranslationTargetConfig], binding: &ModelBindi
         {
             target.reasoning_control = None;
         }
-        if target.backend == TranslationBackend::PlamoLocal {
+        if target.backend.is_local() {
             target.thinking_enabled = false;
             target.reasoning_control = None;
         }

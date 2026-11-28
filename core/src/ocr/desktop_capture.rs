@@ -28,7 +28,7 @@ use windows::{
             },
             Dwm::DwmFlush,
             Dxgi::{DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice},
-            Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
+            Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW},
         },
         System::{
             Com::CoIncrementMTAUsage,
@@ -59,18 +59,102 @@ pub struct DesktopCapture {
     pub pixels: Vec<u8>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MonitorInfo {
+    pub index: usize,
+    pub name: String,
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    pub is_primary: bool,
+}
+
+const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
+
+fn inspect_monitors(displays: &[(HMONITOR, RECT)]) -> Vec<MonitorInfo> {
+    displays
+        .iter()
+        .enumerate()
+        .map(|(index, &(hmon, rect))| {
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            let ok = unsafe {
+                GetMonitorInfoW(hmon, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO)
+            }
+            .as_bool();
+            let is_primary = if ok {
+                (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY_FLAG) != 0
+            } else {
+                rect.left == 0 && rect.top == 0
+            };
+            let raw_name = if ok {
+                let end = info
+                    .szDevice
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(info.szDevice.len());
+                String::from_utf16_lossy(&info.szDevice[..end])
+            } else {
+                String::new()
+            };
+            let clean_name = raw_name
+                .trim_start_matches("\\\\.\\")
+                .trim()
+                .to_owned();
+            let name = if clean_name.is_empty() {
+                format!("DISPLAY{}", index + 1)
+            } else {
+                clean_name
+            };
+            MonitorInfo {
+                index,
+                name,
+                left: rect.left,
+                top: rect.top,
+                width: (rect.right - rect.left).max(1) as u32,
+                height: (rect.bottom - rect.top).max(1) as u32,
+                is_primary,
+            }
+        })
+        .collect()
+}
+
+fn map_capture_error(error: Error) -> String {
+    tracing::warn!(%error, "Desktop capture failed");
+    let code = match error.code() {
+        E_HANDLE | E_NOINTERFACE | E_NOTIMPL | REGDB_E_CLASSNOTREG => "desktop_ocr.unavailable",
+        code if code == HRESULT::from_win32(ERROR_TIMEOUT.0) => "desktop_ocr.capture_timeout",
+        _ => "desktop_ocr.capture_failed",
+    };
+    code.into()
+}
+
+/// Lists all active monitors with physical pixel bounds (Per-Monitor-Aware-V2).
+pub fn list_monitors() -> Result<Vec<MonitorInfo>, String> {
+    let previous =
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if previous.0.is_null() {
+        return Err(map_capture_error(Error::from_thread()));
+    }
+    let _dpi = DpiContext(previous);
+    let displays = monitors().map_err(map_capture_error)?;
+    Ok(inspect_monitors(&displays))
+}
+
+/// Captures a single selected monitor (defaults to primary when `monitor_index` is None or out of range).
+/// Much faster and sharper than stitching all monitors on multi-display PCs.
+pub fn capture_monitor(
+    monitor_index: Option<usize>,
+    excluded_windows: &[isize],
+) -> Result<(DesktopCapture, usize, Vec<MonitorInfo>), String> {
+    capture_monitor_inner(monitor_index, excluded_windows).map_err(map_capture_error)
+}
+
 /// Captures visible desktop content for local region selection, without changing focus.
 /// Call from a blocking worker. Each monitor has a two-second capture/readback deadline.
 pub fn capture_desktop(excluded_windows: &[isize]) -> Result<DesktopCapture, String> {
-    capture_desktop_inner(excluded_windows).map_err(|error| {
-        tracing::warn!(%error, "Desktop capture failed");
-        let code = match error.code() {
-            E_HANDLE | E_NOINTERFACE | E_NOTIMPL | REGDB_E_CLASSNOTREG => "desktop_ocr.unavailable",
-            code if code == HRESULT::from_win32(ERROR_TIMEOUT.0) => "desktop_ocr.capture_timeout",
-            _ => "desktop_ocr.capture_failed",
-        };
-        code.into()
-    })
+    capture_desktop_inner(excluded_windows).map_err(map_capture_error)
 }
 
 struct Apartment;
@@ -225,6 +309,61 @@ fn desktop_bounds(monitors: &[(HMONITOR, RECT)]) -> windows::core::Result<RECT> 
         return Err(Error::new(E_FAIL, "The desktop is too large to capture"));
     }
     Ok(bounds)
+}
+
+fn capture_monitor_inner(
+    monitor_index: Option<usize>,
+    excluded_windows: &[isize],
+) -> windows::core::Result<(DesktopCapture, usize, Vec<MonitorInfo>)> {
+    static MTA: OnceLock<Result<(), HRESULT>> = OnceLock::new();
+    MTA.get_or_init(|| unsafe {
+        CoIncrementMTAUsage()
+            .map(|_| ())
+            .map_err(|error| error.code())
+    })
+    .map_err(Error::from)?;
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+    let _apartment = Apartment;
+    let previous =
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if previous.0.is_null() {
+        return Err(Error::from_thread());
+    }
+    let _dpi = DpiContext(previous);
+    let displays = monitors()?;
+    let infos = inspect_monitors(&displays);
+    let chosen_idx = monitor_index
+        .filter(|&idx| idx < displays.len())
+        .or_else(|| infos.iter().position(|m| m.is_primary))
+        .unwrap_or(0);
+    let (monitor, rect) = displays[chosen_idx];
+    let width = (rect.right - rect.left).max(1) as u32;
+    let height = (rect.bottom - rect.top).max(1) as u32;
+    let mut capture = DesktopCapture {
+        origin: (rect.left, rect.top),
+        width,
+        height,
+        pixels: vec![0; width as usize * height as usize * 4],
+    };
+    let mut cached = CAPTURE_DEVICE.lock().unwrap();
+    if cached
+        .as_ref()
+        .is_some_and(|graphics| unsafe { graphics.device.GetDeviceRemovedReason().is_err() })
+    {
+        *cached = None;
+    }
+    if cached.is_none() {
+        *cached = Some(CaptureDevice::new()?);
+    }
+    let graphics = cached.as_ref().unwrap();
+    let dxgi: IDXGIDevice = graphics.device.cast()?;
+    let capture_device: IDirect3DDevice =
+        unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()? };
+    let interop: IGraphicsCaptureItemInterop = factory::<GraphicsCaptureItem, _>()?;
+    let _excluded = ExcludedWindows::new(excluded_windows)?;
+    let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor)? };
+    capture_monitor_into(&item, &capture_device, graphics, &rect, &mut capture)?;
+    Ok((capture, chosen_idx, infos))
 }
 
 fn capture_desktop_inner(excluded_windows: &[isize]) -> windows::core::Result<DesktopCapture> {

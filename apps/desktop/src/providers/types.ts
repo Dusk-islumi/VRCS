@@ -12,6 +12,10 @@ export interface AsrSettings {
     package_id: string;
     device: "auto" | "cpu" | "gpu";
   };
+  local_streaming?: {
+    engine: string;
+    threads: number;
+  };
   active_profile_id: string | null;
   service_settings: Record<string, RecognitionServiceSettings>;
 }

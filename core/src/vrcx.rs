@@ -47,18 +47,18 @@ impl VrcxRuntimeStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VrcxRoomContext {
-    world_name: String,
-    members: Vec<VrcxMemberContext>,
+    pub world_name: String,
+    pub members: Vec<VrcxMemberContext>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct VrcxMemberContext {
-    user_id: String,
-    display_name: String,
-    is_self: bool,
-    languages: Vec<String>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VrcxMemberContext {
+    pub user_id: String,
+    pub display_name: String,
+    pub is_self: bool,
+    pub languages: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,6 +91,7 @@ struct ConnectorTask {
 struct Shared {
     status: RwLock<VrcxRuntimeStatus>,
     room: RwLock<Option<VrcxRoomContext>>,
+    world_tx: watch::Sender<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -102,10 +103,12 @@ pub struct VrcxIntegration {
 
 impl VrcxIntegration {
     pub fn new(shutdown: watch::Receiver<bool>) -> Self {
+        let (world_tx, _) = watch::channel(None);
         Self {
             shared: Arc::new(Shared {
                 status: RwLock::new(VrcxRuntimeStatus::disabled()),
                 room: RwLock::new(None),
+                world_tx,
             }),
             task: Arc::new(Mutex::new(None)),
             shutdown,
@@ -142,6 +145,14 @@ impl VrcxIntegration {
 
     pub fn status(&self) -> VrcxRuntimeStatus {
         self.shared.status.read().expect("VRCX status lock").clone()
+    }
+
+    pub(crate) fn room_snapshot(&self) -> Option<VrcxRoomContext> {
+        self.shared.room.read().expect("VRCX room lock").clone()
+    }
+
+    pub(crate) fn subscribe_world(&self) -> watch::Receiver<Option<String>> {
+        self.shared.world_tx.subscribe()
     }
 
     pub fn translation_context_entry(&self) -> Option<TranslationContextEntry> {
@@ -196,6 +207,14 @@ impl VrcxIntegration {
 
     fn clear_room(&self) {
         *self.shared.room.write().expect("VRCX room lock") = None;
+        let _ = self.shared.world_tx.send_if_modified(|current| {
+            if current.is_some() {
+                *current = None;
+                true
+            } else {
+                false
+            }
+        });
     }
 
     fn set_status(&self, status: VrcxRuntimeStatus) {
@@ -284,7 +303,19 @@ async fn run_connection(
                 match message_type(&value) {
                     Some("room.snapshot") => {
                         let room = parse_room_snapshot(&value)?;
+                        let next_world = room
+                            .as_ref()
+                            .map(|r| r.world_name.trim().to_owned())
+                            .filter(|w| !w.is_empty());
                         *shared.room.write().expect("VRCX room lock") = room.clone();
+                        let _ = shared.world_tx.send_if_modified(|current| {
+                            if *current != next_world {
+                                *current = next_world;
+                                true
+                            } else {
+                                false
+                            }
+                        });
                         set_shared_status(
                             shared,
                             status_from_room(app_version.clone(), protocol, &room),
@@ -528,6 +559,14 @@ fn set_shared_status(shared: &Arc<Shared>, status: VrcxRuntimeStatus) {
 
 fn clear_shared_room(shared: &Arc<Shared>) {
     *shared.room.write().expect("VRCX room lock") = None;
+    let _ = shared.world_tx.send_if_modified(|current| {
+        if current.is_some() {
+            *current = None;
+            true
+        } else {
+            false
+        }
+    });
 }
 
 impl From<WireRoom> for VrcxRoomContext {

@@ -11,7 +11,7 @@ import type {
 import type { AsrSettings } from "../providers/types";
 
 export type ModelDownloadSource = "auto" | "official" | "modelscope";
-export type TranslationBackend = "api" | "plamo_local";
+export type TranslationBackend = "api" | "plamo_local" | "opus_mt_local" | "hy_mt_local";
 
 export interface Settings {
   schema_version: 46;
@@ -122,6 +122,7 @@ export interface VisionSettings {
 export interface TranslationSettings {
   model_selection?: ModelSelection;
   mode: "disabled" | "manual" | "automatic";
+  opus_hybrid_draft?: boolean;
   speaker_targets: TranslationTargetSettings[];
   microphone_targets: TranslationTargetSettings[];
   prompt: TranslationPromptSettings;

@@ -2,8 +2,10 @@ import type { IconType } from "@lobehub/icons/es/types";
 import AlibabaCloud from "@lobehub/icons/es/AlibabaCloud/components/Color";
 import DeepL from "@lobehub/icons/es/DeepL/components/Color";
 import DeepSeek from "@lobehub/icons/es/DeepSeek/components/Color";
+import ElevenLabs from "@lobehub/icons/es/ElevenLabs/components/Mono";
 import Gemini from "@lobehub/icons/es/Gemini/components/Color";
 import Groq from "@lobehub/icons/es/Groq/components/Mono";
+import Hunyuan from "@lobehub/icons/es/Hunyuan/components/Color";
 import LmStudio from "@lobehub/icons/es/LmStudio/components/Mono";
 import Microsoft from "@lobehub/icons/es/Microsoft/components/Color";
 import Ollama from "@lobehub/icons/es/Ollama/components/Mono";
@@ -26,6 +28,8 @@ const PROVIDER_ICONS: Record<string, IconType> = {
   openrouter: OpenRouter,
   alibaba_cloud: AlibabaCloud,
   alibaba_token_plan: AlibabaCloud,
+  tencent_tokenhub: Hunyuan,
+  elevenlabs: ElevenLabs,
   qwen_ai: Qwen,
   qwen_cloud: Qwen,
   qwen_local: Qwen,

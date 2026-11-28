@@ -16,11 +16,59 @@ use crate::providers::{self, CAPABILITY_TEXT_TRANSLATION, OPENAI_PROVIDER, Servi
 pub(crate) mod context;
 mod deepl;
 mod dispatcher;
+mod hy_mt;
 mod local_models;
 mod microsoft;
 mod plamo;
 mod plamo_runtime;
 mod prompt;
+mod qwen_mt;
+
+pub const OPUS_MT_MODEL_ID: &str = "opus-mt-en-zh-ct2-int8";
+pub use hy_mt::{HY_MT_MODEL_ID, supports_language as hy_mt_supports_language};
+pub(crate) use hy_mt::{HyMtRuntime, build_prompt as build_hy_mt_prompt};
+
+pub fn opus_mt_supports_language(language: &str) -> bool {
+    matches!(
+        language,
+        "zh-Hans"
+            | "zh-Hant"
+            | "zh"
+            | "zh-CN"
+            | "yue-Hant"
+            | "en"
+            | "ja"
+            | "ko"
+            | "de"
+            | "ru"
+            | "fr"
+            | "es"
+            | "it"
+            | "pt-BR"
+            | "pt-PT"
+            | "nl"
+            | "pl"
+            | "tr"
+            | "vi"
+            | "th"
+            | "id"
+            | "ms"
+            | "ar"
+            | "uk"
+            | "cs"
+            | "sv"
+            | "da"
+            | "fi"
+            | "hu"
+            | "ro"
+            | "el"
+            | "he"
+            | "hi"
+            | "fil"
+            | "bg"
+            | "nb"
+    )
+}
 
 pub use dispatcher::TranslationDispatcher;
 pub(crate) use local_models::LocalTranslationModels;
@@ -70,6 +118,8 @@ pub struct TranslationService {
     llm: LlmClient,
     glossary: Option<Arc<crate::glossary::GlossaryStore>>,
     local: Option<Arc<LocalTranslation>>,
+    hy_mt: Option<Arc<HyMtRuntime>>,
+    local_engine: Option<Arc<crate::local_engine::LocalEngineRuntime>>,
 }
 
 #[derive(Clone)]
@@ -83,18 +133,25 @@ impl TranslationService {
         &self,
         config: &AppConfig,
     ) -> Result<(), TranslationError> {
-        if !capture_requires_local_runtime(config) {
-            return Ok(());
+        if capture_requires_plamo_runtime(config) {
+            let (local, model_path, _lifecycle) = self.checked_local_model().await?;
+            local.runtime.ensure_started(&model_path).await?;
         }
-        let (local, model_path, _lifecycle) = self.checked_local_model().await?;
-        local.runtime.ensure_started(&model_path).await
+        if capture_requires_hy_mt_runtime(config) {
+            let (runtime, model_path) = self.checked_hy_mt_model()?;
+            runtime.ensure_started(&model_path).await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn stop_capture_runtime(&self) -> Result<(), String> {
-        match self.local.as_ref() {
-            Some(local) => local.runtime.stop().await,
-            None => Ok(()),
+        if let Some(local) = self.local.as_ref() {
+            local.runtime.stop().await?;
         }
+        if let Some(hy_mt) = self.hy_mt.as_ref() {
+            hy_mt.stop().await?;
+        }
+        Ok(())
     }
 
     pub(crate) fn ocr_glossary_fingerprint(&self, prompt: &TranslationPromptConfig) -> [u8; 32] {
@@ -132,6 +189,19 @@ impl TranslationService {
         )
     }
 
+    pub(crate) fn with_local_engine(
+        mut self,
+        runtime: Arc<crate::local_engine::LocalEngineRuntime>,
+    ) -> Self {
+        self.local_engine = Some(runtime);
+        self
+    }
+
+    pub(crate) fn with_hy_mt_runtime(mut self, runtime: Arc<HyMtRuntime>) -> Self {
+        self.hy_mt = Some(runtime);
+        self
+    }
+
     fn build(
         glossary: Option<Arc<crate::glossary::GlossaryStore>>,
         local: Option<Arc<LocalTranslation>>,
@@ -145,6 +215,8 @@ impl TranslationService {
             http,
             glossary,
             local,
+            hy_mt: None,
+            local_engine: None,
         })
     }
 
@@ -244,6 +316,24 @@ impl TranslationService {
                 )
                 .await;
         }
+        if target_config.backend == TranslationBackend::OpusMtLocal {
+            return self
+                .translate_opus_mt(target_config, text, source_language, on_progress)
+                .await;
+        }
+        if target_config.backend == TranslationBackend::HyMtLocal {
+            return self
+                .translate_hy_mt(
+                    target_config,
+                    prompt,
+                    text,
+                    source_language,
+                    context,
+                    room_context,
+                    on_progress,
+                )
+                .await;
+        }
         let profile_id = target_config.profile_id.as_deref().ok_or_else(|| {
             error(
                 "translation.not_configured",
@@ -294,6 +384,27 @@ impl TranslationService {
             ServiceAdapter::MicrosoftTextTranslation => {
                 microsoft::translate(&self.http, profile, &api_key, text, source_language, target)
                     .await
+            }
+            ServiceAdapter::AlibabaChatCompletions
+                if qwen_mt::is_qwen_mt_model(&target_config.model) =>
+            {
+                let glossary = self
+                    .glossary
+                    .as_ref()
+                    .map(|glossary| glossary.entries_for_llm())
+                    .unwrap_or_else(|| prompt.glossary.clone());
+                qwen_mt::translate(
+                    &self.http,
+                    profile,
+                    &api_key,
+                    &target_config.model,
+                    text,
+                    source_language,
+                    target,
+                    &glossary,
+                    on_progress,
+                )
+                .await
             }
             ServiceAdapter::OpenAiResponses
             | ServiceAdapter::OpenAiChatCompletions { .. }
@@ -374,6 +485,122 @@ impl TranslationService {
             provider: "plamo_local".into(),
             model: Some(MODEL_ID.into()),
         })
+    }
+
+    async fn translate_opus_mt(
+        &self,
+        target_config: &TranslationTargetConfig,
+        text: &str,
+        source_language: Option<&str>,
+        on_progress: Option<&LlmProgress>,
+    ) -> Result<TranslationResult, TranslationError> {
+        if !opus_mt_supports_language(&target_config.target_language) {
+            return Err(error(
+                "translation.invalid_target_language",
+                format!(
+                    "Local fast MT (OPUS-MT / NLLB-200) does not support target language: {}",
+                    target_config.target_language
+                ),
+                false,
+            ));
+        }
+        let engine = self.local_engine.as_ref().ok_or_else(|| {
+            error(
+                "translation.local_runtime_unavailable",
+                "Local fast MT runtime is unavailable in this process",
+                false,
+            )
+        })?;
+        let detected_src = crate::ocr::game_subtitle::detect_text_language(text, source_language);
+        let (translated, _elapsed_ms, used_model) = engine
+            .translate_local_fast(
+                text,
+                detected_src.as_deref(),
+                &target_config.target_language,
+                1,
+            )
+            .await?;
+        if let Some(progress) = on_progress {
+            progress(&translated);
+        }
+        Ok(TranslationResult {
+            text: translated,
+            source_language: detected_src.or_else(|| source_language.map(str::to_owned)),
+            target_language: target_config.target_language.clone(),
+            provider: "opus_mt_local".into(),
+            model: used_model.or_else(|| Some(OPUS_MT_MODEL_ID.into())),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn translate_hy_mt(
+        &self,
+        target_config: &TranslationTargetConfig,
+        prompt: &TranslationPromptConfig,
+        text: &str,
+        source_language: Option<&str>,
+        context: &[TranslationContextEntry],
+        room_context: Option<&RoomTranslationContext>,
+        on_progress: Option<&LlmProgress>,
+    ) -> Result<TranslationResult, TranslationError> {
+        if !hy_mt_supports_language(&target_config.target_language) {
+            return Err(error(
+                "translation.invalid_target_language",
+                format!(
+                    "HY-MT1.5-1.8B does not support target language: {}",
+                    target_config.target_language
+                ),
+                false,
+            ));
+        }
+        let (runtime, model_path) = self.checked_hy_mt_model()?;
+        runtime.ensure_started(&model_path).await?;
+        let glossary = self
+            .glossary
+            .as_ref()
+            .map(|glossary| glossary.entries_for_llm())
+            .unwrap_or_else(|| prompt.glossary.clone());
+        let detected_src = crate::ocr::game_subtitle::detect_text_language(text, source_language);
+        let translated = runtime
+            .translate(
+                text,
+                detected_src.as_deref(),
+                &target_config.target_language,
+                context,
+                &glossary,
+                room_context,
+                on_progress,
+            )
+            .await?;
+        Ok(TranslationResult {
+            text: translated,
+            source_language: detected_src.or_else(|| source_language.map(str::to_owned)),
+            target_language: target_config.target_language.clone(),
+            provider: "hy_mt_local".into(),
+            model: Some(HY_MT_MODEL_ID.into()),
+        })
+    }
+
+    fn checked_hy_mt_model(&self) -> Result<(Arc<HyMtRuntime>, std::path::PathBuf), TranslationError> {
+        let runtime = self.hy_mt.as_ref().cloned().ok_or_else(|| {
+            error(
+                "translation.local_runtime_unavailable",
+                "Local HY-MT1.5-1.8B runtime is not available in this process",
+                false,
+            )
+        })?;
+        let model_path = self
+            .local_engine
+            .as_ref()
+            .and_then(|engine| engine.find_hy_mt_model_path())
+            .ok_or_else(|| {
+                error(
+                    "translation.local_model_missing",
+                    "Tencent HY-MT1.5-1.8B (GGUF Q4_K_M) is not downloaded yet. Download it in Local Models.",
+                    false,
+                )
+            })?;
+        Ok((runtime, model_path))
     }
 
     async fn checked_local_model(
@@ -492,7 +719,7 @@ impl TranslationService {
     }
 }
 
-pub(crate) fn capture_requires_local_runtime(config: &AppConfig) -> bool {
+fn capture_requires_backend(config: &AppConfig, backend: TranslationBackend) -> bool {
     if config.translation.mode != "automatic" {
         return false;
     }
@@ -501,7 +728,7 @@ pub(crate) fn capture_requires_local_runtime(config: &AppConfig) -> bool {
         targets
             .iter()
             .skip(usize::from(native_live_translation && skip_live_target))
-            .any(|target| target.backend == TranslationBackend::PlamoLocal)
+            .any(|target| target.backend == backend)
     };
     let speaker_active = config.audio.output.mode != "disabled"
         && (config.audio.output.mode != "vrchat_players"
@@ -510,6 +737,19 @@ pub(crate) fn capture_requires_local_runtime(config: &AppConfig) -> bool {
         || (config.audio.microphone.mode != "disabled"
             && uses_local(&config.translation.microphone_targets, true))
         || (config.vrchat_chatbox.enabled && uses_local(&config.translation.speaker_targets, false))
+}
+
+pub(crate) fn capture_requires_plamo_runtime(config: &AppConfig) -> bool {
+    capture_requires_backend(config, TranslationBackend::PlamoLocal)
+}
+
+pub(crate) fn capture_requires_hy_mt_runtime(config: &AppConfig) -> bool {
+    capture_requires_backend(config, TranslationBackend::HyMtLocal)
+}
+
+#[cfg(test)]
+pub(crate) fn capture_requires_local_runtime(config: &AppConfig) -> bool {
+    capture_requires_plamo_runtime(config) || capture_requires_hy_mt_runtime(config)
 }
 
 fn translation_output_token_limit(text: &str, provider: &str, thinking_enabled: bool) -> u32 {

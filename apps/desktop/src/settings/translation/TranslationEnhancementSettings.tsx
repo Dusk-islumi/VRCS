@@ -86,7 +86,7 @@ export function TranslationEnhancementSettings({
   onChange: (patch: Partial<TranslationSettings["prompt"]>) => void;
 }) {
   const { t } = useTranslation();
-  const local = backend === "plamo_local";
+  const local = backend === "plamo_local" || backend === "opus_mt_local";
   const [preview, setPreview] = useState<TranslationPromptPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");

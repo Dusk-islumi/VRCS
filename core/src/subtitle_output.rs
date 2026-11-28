@@ -136,6 +136,19 @@ impl SubtitleLifecyclePublisher {
         });
     }
 
+    #[cfg(any(windows, target_os = "linux", test))]
+    pub(crate) fn subtitles_speaker_updated(
+        &self,
+        subtitle_ids: &[i64],
+        speaker: &crate::models::SpeakerIdentity,
+    ) {
+        self.events.subtitles_speaker_updated(subtitle_ids, speaker);
+        self.osc.subtitles_speaker_updated(subtitle_ids, speaker);
+        let _ = self.presentation.send(PresentationEvent::SpeakerUpdated {
+            speaker: speaker.clone(),
+        });
+    }
+
     pub fn live_translation(&self, source: &str, snapshot: crate::models::LiveTranslation) {
         self.events.live_translation(source, &snapshot);
         let _ = self

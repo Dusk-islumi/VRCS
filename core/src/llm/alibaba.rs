@@ -33,15 +33,22 @@ pub(super) async fn list_models(
     profile: &ApiProfile,
     api_key: &str,
 ) -> Result<Vec<String>, LlmError> {
-    parse_models(
+    let mut models = parse_models(
         http.get(format!("{}/models", base_url(profile)?))
             .timeout(Duration::from_millis(profile.timeout_ms))
             .bearer_auth(api_key),
     )
-    .await
+    .await?;
+    // Ensure DashScope dedicated translation models are always selectable.
+    for mt_model in ["qwen-mt-flash", "qwen-mt-lite", "qwen-mt-plus"] {
+        if !models.iter().any(|existing| existing == mt_model) {
+            models.push(mt_model.to_owned());
+        }
+    }
+    Ok(models)
 }
 
-pub(super) fn base_url(profile: &ApiProfile) -> Result<String, LlmError> {
+pub(crate) fn base_url(profile: &ApiProfile) -> Result<String, LlmError> {
     if matches!(
         profile.provider.as_str(),
         crate::providers::QWEN_AI_PROVIDER | crate::providers::QWEN_CLOUD_PROVIDER

@@ -52,6 +52,8 @@ pub const MICROSOFT_PROVIDER: &str = "microsoft_translator";
 pub const GROQ_PROVIDER: &str = "groq";
 pub const OPENROUTER_PROVIDER: &str = "openrouter";
 pub const DEEPSEEK_PROVIDER: &str = "deepseek";
+pub const TENCENT_TOKENHUB_PROVIDER: &str = "tencent_tokenhub";
+pub const ELEVENLABS_PROVIDER: &str = "elevenlabs";
 pub const MIMO_PROVIDER: &str = "mimo";
 pub const LM_STUDIO_PROVIDER: &str = "lm_studio";
 pub const OLLAMA_PROVIDER: &str = "ollama";
@@ -77,6 +79,7 @@ pub const SERVICE_MIMO_TRANSCRIPTION: &str = "mimo_transcription";
 pub const SERVICE_OPENROUTER_TRANSCRIPTION: &str = "openrouter_transcription";
 pub const SERVICE_GEMINI_TRANSCRIBE: &str = "gemini_transcribe";
 pub const SERVICE_GEMINI_LIVE_TRANSLATE: &str = "gemini_live_translate";
+pub const SERVICE_ELEVENLABS_REALTIME: &str = "elevenlabs_realtime";
 pub const SERVICE_QWEN_LOCAL_TRANSCRIPTION: &str = "qwen_local_transcription";
 
 pub fn is_live_translation(service: &str) -> bool {
@@ -208,6 +211,7 @@ const DEEPSEEK_DIAGNOSTIC_MODELS: &[&str] = &["deepseek-v4-flash", "deepseek-v4-
 const GEMINI_DIAGNOSTIC_MODELS: &[&str] =
     &["gemini-3.7-flash", "gemini-3.6-flash", "gemini-2.5-flash"];
 const ALIBABA_DIAGNOSTIC_MODELS: &[&str] = &["qwen3.6-flash", "qwen3.7-plus", "qwen3.7-max"];
+const TENCENT_TOKENHUB_DIAGNOSTIC_MODELS: &[&str] = &["hy-mt2-lite", "hy-mt2-pro", "hy-mt2-plus"];
 const OPENROUTER_DIAGNOSTIC_MODELS: &[&str] = &[
     "openai/gpt-4o-mini",
     "google/gemini-2.5-flash",
@@ -294,6 +298,7 @@ pub enum ServiceAdapter {
     OpenAiRealtimeTranslate,
     GeminiTranscribe,
     GeminiLiveTranslate,
+    ElevenLabsRealtime,
     OpenAiAudioTranscriptions,
     MimoTranscription,
 }
@@ -600,6 +605,30 @@ const DEEPSEEK_SERVICES: &[ProviderServiceDefinition] = &[multimodal_service(
     SupportLevel::Native,
 )];
 
+const TENCENT_TOKENHUB_SERVICES: &[ProviderServiceDefinition] = &[text_service(
+    "tencent_tokenhub_chat_completions",
+    "Tencent TokenHub Chat Completions",
+    ServiceAdapter::OpenAiChatCompletions {
+        behavior: OpenAiProtocolBehavior::Standard,
+    },
+    SupportLevel::Native,
+)];
+
+const ELEVENLABS_ASR_MODELS: &[&str] = &["scribe_v3_live", "scribe_v2_realtime"];
+
+const ELEVENLABS_SERVICES: &[ProviderServiceDefinition] = &[recognition_service_definition(
+    SERVICE_ELEVENLABS_REALTIME,
+    "ElevenLabs Scribe Realtime",
+    ServiceAdapter::ElevenLabsRealtime,
+    RecognitionServiceSpec {
+        transport: RecognitionTransport::RealtimeStream,
+        partial_results: true,
+        models: ELEVENLABS_ASR_MODELS,
+        context_max_chars: None,
+        support: SupportLevel::Native,
+    },
+)];
+
 const MIMO_SERVICES: &[ProviderServiceDefinition] = &[
     multimodal_service(
         "mimo_chat_completions",
@@ -756,6 +785,8 @@ pub fn catalog() -> Vec<ProviderDefinition> {
         GROQ_PROVIDER,
         OPENROUTER_PROVIDER,
         DEEPSEEK_PROVIDER,
+        TENCENT_TOKENHUB_PROVIDER,
+        ELEVENLABS_PROVIDER,
         MIMO_PROVIDER,
         GEMINI_PROVIDER,
         DEEPL_PROVIDER,
@@ -894,6 +925,36 @@ pub fn definition(provider: &str) -> Option<ProviderDefinition> {
                 LLM_PURPOSES,
                 LLM_TRANSLATION_LANGUAGES,
                 true,
+            ),
+            TENCENT_TOKENHUB_PROVIDER => (
+                "Tencent TokenHub (腾讯混元)",
+                ProviderCategory::CloudProvider,
+                connection(
+                    ApiAuthMode::Bearer,
+                    BaseUrlPolicy::Editable("https://tokenhub.tencentmaas.com/v1"),
+                    &["VRCS_TENCENT_TOKENHUB_API_KEY", "TENCENT_MT_API_KEY"],
+                    &[],
+                    true,
+                ),
+                TENCENT_TOKENHUB_SERVICES,
+                LLM_PURPOSES,
+                LLM_TRANSLATION_LANGUAGES,
+                true,
+            ),
+            ELEVENLABS_PROVIDER => (
+                "ElevenLabs",
+                ProviderCategory::CloudProvider,
+                connection(
+                    ApiAuthMode::Bearer,
+                    BaseUrlPolicy::Editable("https://api.elevenlabs.io/v1"),
+                    &["VRCS_ELEVENLABS_API_KEY", "ELEVENLABS_API_KEY"],
+                    &[],
+                    false,
+                ),
+                ELEVENLABS_SERVICES,
+                ASR_PURPOSES,
+                &[] as &[&str],
+                false,
             ),
             MIMO_PROVIDER => (
                 "Xiaomi MiMo",
@@ -1035,6 +1096,7 @@ pub fn definition(provider: &str) -> Option<ProviderDefinition> {
             OPENAI_PROVIDER => OPENAI_DIAGNOSTIC_MODELS,
             GROQ_PROVIDER => GROQ_DIAGNOSTIC_MODELS,
             DEEPSEEK_PROVIDER => DEEPSEEK_DIAGNOSTIC_MODELS,
+            TENCENT_TOKENHUB_PROVIDER => TENCENT_TOKENHUB_DIAGNOSTIC_MODELS,
             MIMO_PROVIDER => &MIMO_CHAT_MODELS[..2],
             GEMINI_PROVIDER => GEMINI_DIAGNOSTIC_MODELS,
             ALIBABA_PROVIDER
@@ -1085,6 +1147,8 @@ fn provider_id(provider: &str) -> &'static str {
         GROQ_PROVIDER => GROQ_PROVIDER,
         OPENROUTER_PROVIDER => OPENROUTER_PROVIDER,
         DEEPSEEK_PROVIDER => DEEPSEEK_PROVIDER,
+        TENCENT_TOKENHUB_PROVIDER => TENCENT_TOKENHUB_PROVIDER,
+        ELEVENLABS_PROVIDER => ELEVENLABS_PROVIDER,
         MIMO_PROVIDER => MIMO_PROVIDER,
         LM_STUDIO_PROVIDER => LM_STUDIO_PROVIDER,
         OLLAMA_PROVIDER => OLLAMA_PROVIDER,

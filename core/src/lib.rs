@@ -16,6 +16,7 @@ mod glossary;
 mod language_session;
 mod learning;
 mod llm;
+mod local_engine;
 mod microphone_monitor;
 mod models;
 pub mod ocr;
@@ -234,6 +235,8 @@ impl CoreHandle {
         self.state.content.local_translation_models.cancel().await;
         let plamo_stop = self.state.content.plamo_runtime.stop().await;
         let qwen_stop = self.state.capture.qwen_runtime.force_stop().await;
+        self.state.capture.game_ocr.stop().await;
+        self.state.capture.local_engine.stop().await;
         self.model_manager.cancel_all_and_wait().await;
         plamo_stop?;
         qwen_stop?;

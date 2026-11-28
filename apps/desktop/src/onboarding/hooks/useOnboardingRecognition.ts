@@ -50,7 +50,9 @@ export function useOnboardingRecognition({
     settings.asr.active_profile_id ?? "",
   );
   const [selectedServiceId, setSelectedServiceId] = useState(
-    settings.asr.backend === "qwen_local_managed" ? "" : settings.asr.backend,
+    settings.asr.backend === "qwen_local_managed" || settings.asr.backend === "local_streaming_asr"
+      ? ""
+      : settings.asr.backend,
   );
   const [testedSelectionId, setTestedSelectionId] = useState("");
   const [apiEditor, setApiEditor] = useState<ApiProfileEditorDraft | null>(null);

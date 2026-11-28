@@ -54,12 +54,22 @@ impl ModelDirectoryChange {
             self.applied = true;
             move_translation_models(state, self.candidate_path.clone(), lifecycle).await?;
             move_ocr_directory(state, crate::ocr::model_directory(&self.candidate_path)).await?;
+            state
+                .capture
+                .local_engine
+                .set_models_dir(self.candidate_path.clone());
+            state.capture.local_engine.stop().await;
         }
         Ok(())
     }
 
     pub(super) async fn rollback(&mut self, state: &SettingsContext) -> Result<(), String> {
         if self.applied {
+            state
+                .capture
+                .local_engine
+                .set_models_dir(self.previous_path.clone());
+            state.capture.local_engine.stop().await;
             let lifecycle = state
                 .content
                 .local_translation_models

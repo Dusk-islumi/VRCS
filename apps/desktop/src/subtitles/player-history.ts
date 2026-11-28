@@ -94,7 +94,7 @@ export function isAudioTrack(speaker: SpeakerIdentity): boolean {
 }
 
 export function isOtherPlayerSource(source: string | undefined): boolean {
-  return source === undefined || source === "speaker" || source === "vrchat_chatbox";
+  return source === undefined || source === "speaker" || source === "vrchat_chatbox" || source === "game_ocr";
 }
 
 export function historyTrackKey(source: string | undefined, speaker?: SpeakerIdentity | null): string | null {

@@ -26,12 +26,14 @@ export function useSubtitleStream({
       void history.refreshOpenConversation();
     },
     onSubtitle: history.receiveSubtitle,
+    onSubtitlesSpeakerUpdated: history.subtitlesSpeakerUpdated,
     onTranslationStarted: history.translationStarted,
     onTranslationCompleted: history.translationCompleted,
     onTranslationFailed: history.translationFailed,
   }), [
     history.receiveSubtitle,
     history.refreshOpenConversation,
+    history.subtitlesSpeakerUpdated,
     history.translationCompleted,
     history.translationFailed,
     history.translationStarted,

@@ -207,13 +207,22 @@ fn spawn_room_marker_recorder(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut log_rx = state.capture.vrchat_log.subscribe();
+        let mut vrcx_world_rx = state.integrations.vrcx.subscribe_world();
         let mut recording_rx = state.capture.subscribe_capture_requested();
         let mut last_name: Option<String> = None;
         let mut was_recording = false;
         loop {
             let recording = *recording_rx.borrow_and_update();
-            let name = log_rx.borrow_and_update().world_name.clone();
+            let vrcx_world = vrcx_world_rx.borrow_and_update().clone();
+            let log_world = log_rx.borrow_and_update().world_name.clone();
+            let name = vrcx_world.or(log_world);
             let switched = name != last_name;
+            if switched
+                && let Some(world_title) = name.as_deref().map(str::trim).filter(|w| !w.is_empty())
+                && let Err(error) = rotate_conversation_for_world(&state, world_title).await
+            {
+                tracing::warn!(%error, "Could not auto-create conversation on VRChat world change");
+            }
             if recording
                 && name.is_some()
                 && (switched || !was_recording)
@@ -226,6 +235,11 @@ fn spawn_room_marker_recorder(
             was_recording = recording;
             tokio::select! {
                 changed = log_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                changed = vrcx_world_rx.changed() => {
                     if changed.is_err() {
                         break;
                     }
@@ -243,6 +257,24 @@ fn spawn_room_marker_recorder(
             }
         }
     })
+}
+
+async fn rotate_conversation_for_world(
+    state: &AppState,
+    world_name: &str,
+) -> crate::error::AppResult<()> {
+    let title = world_name.to_owned();
+    let catalog_tx = state.content.conversation_catalog_tx.clone();
+    server::db_call(Arc::clone(&state.content.db), move |db| {
+        if !db.speaker_settings()?.auto_new_conversation {
+            return Ok(());
+        }
+        if let Some(catalog) = db.rotate_conversation_if_non_empty(Some(&title))? {
+            let _ = catalog_tx.send(catalog);
+        }
+        Ok(())
+    })
+    .await
 }
 
 async fn record_room_marker(state: &AppState, name: &str) -> crate::error::AppResult<()> {

@@ -186,7 +186,14 @@ pub(super) async fn handle_socket(state: RealtimeContext, socket: WebSocket) {
 fn recognition_payload(event: DomainEvent) -> Option<Value> {
     match event.event_type.as_str() {
         "asr.speaker_updated" => {
-            Some(json!({ "type": "speaker_updated", "speaker": event.payload["speaker"] }))
+            let mut msg = json!({
+                "type": "speaker_updated",
+                "speaker": event.payload["speaker"],
+            });
+            if let Some(ids) = event.payload.get("subtitle_ids") {
+                msg["subtitle_ids"] = ids.clone();
+            }
+            Some(msg)
         }
         "translation.live_updated" => {
             let mut payload = event.payload;

@@ -3,14 +3,30 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::providers::{
-    SERVICE_FUN_ASR_REALTIME, SERVICE_GEMINI_TRANSCRIBE, SERVICE_GROQ_TRANSCRIPTION,
-    SERVICE_MIMO_TRANSCRIPTION, SERVICE_OPENAI_REALTIME, SERVICE_OPENROUTER_TRANSCRIPTION,
-    SERVICE_QWEN_LOCAL_TRANSCRIPTION, SERVICE_QWEN_REALTIME, SERVICE_TOKEN_PLAN_REALTIME,
+    SERVICE_ELEVENLABS_REALTIME, SERVICE_FUN_ASR_REALTIME, SERVICE_GEMINI_TRANSCRIBE,
+    SERVICE_GROQ_TRANSCRIPTION, SERVICE_MIMO_TRANSCRIPTION, SERVICE_OPENAI_REALTIME,
+    SERVICE_OPENROUTER_TRANSCRIPTION, SERVICE_QWEN_LOCAL_TRANSCRIPTION, SERVICE_QWEN_REALTIME,
+    SERVICE_TOKEN_PLAN_REALTIME,
 };
 
 use super::ApiProfile;
 
 pub const QWEN_MANAGED_BACKEND: &str = "qwen_local_managed";
+pub const LOCAL_STREAMING_BACKEND: &str = "local_streaming_asr";
+
+pub const LOCAL_STREAMING_ENGINES: &[&str] = &[
+    "sensevoice_small",
+    "funasr_nano",
+    "parakeet_tdt_en",
+    "parakeet_tdt_v3_eu",
+    "moonshine_v2_medium",
+    "moonshine_v2_small_en",
+    "moonshine_v2_small_ja",
+];
+
+pub fn is_supported_local_streaming_engine(engine: &str) -> bool {
+    LOCAL_STREAMING_ENGINES.contains(&engine)
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AsrConfig {
@@ -20,6 +36,8 @@ pub struct AsrConfig {
     pub language: String,
     #[serde(default)]
     pub managed_qwen: ManagedQwenConfig,
+    #[serde(default)]
+    pub local_streaming: LocalStreamingAsrConfig,
     #[serde(default)]
     pub api_profiles: Vec<ApiProfile>,
     #[serde(default)]
@@ -46,6 +64,32 @@ pub struct ManagedQwenConfig {
     pub package_id: String,
     #[serde(default = "default_device")]
     pub device: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalStreamingAsrConfig {
+    #[serde(default = "default_local_streaming_engine")]
+    pub engine: String,
+    #[serde(default = "default_local_streaming_threads")]
+    pub threads: u32,
+}
+
+fn default_local_streaming_engine() -> String {
+    "sensevoice_small".into()
+}
+
+fn default_local_streaming_threads() -> u32 {
+    6
+}
+
+impl Default for LocalStreamingAsrConfig {
+    fn default() -> Self {
+        Self {
+            engine: default_local_streaming_engine(),
+            threads: default_local_streaming_threads(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +202,13 @@ pub fn default_service_settings() -> BTreeMap<String, RecognitionServiceSettings
                 context: String::new(),
             },
         ),
+        (
+            SERVICE_ELEVENLABS_REALTIME,
+            RecognitionServiceSettings {
+                model: "scribe_v3_live".into(),
+                context: String::new(),
+            },
+        ),
     ]
     .into_iter()
     .map(|(service, settings)| (service.to_string(), settings))
@@ -170,6 +221,7 @@ impl Default for AsrConfig {
             backend: default_asr_backend(),
             language: default_language(),
             managed_qwen: ManagedQwenConfig::default(),
+            local_streaming: LocalStreamingAsrConfig::default(),
             api_profiles: Vec::new(),
             active_profile_id: None,
             service_settings: default_service_settings(),

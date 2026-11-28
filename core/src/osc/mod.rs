@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use rosc::{OscPacket, OscType};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -13,7 +13,7 @@ use crate::chatbox::{ChatboxMessageFormat, ChatboxTranslationOrigin, NewChatboxM
 use crate::config::OscConfig;
 use crate::db::Database;
 use crate::domain_events::DomainEventHub;
-use crate::models::{Subtitle, SubtitleTranslation, now_iso8601};
+use crate::models::{SpeakerIdentity, Subtitle, SubtitleTranslation, now_iso8601};
 
 mod message;
 mod transport;
@@ -25,6 +25,7 @@ use message::{CHATBOX_LIMIT, format_chatbox};
 use transport::CHATBOX_ADDRESS;
 use transport::send_chatbox;
 const TRANSLATION_GRACE: Duration = Duration::from_millis(1_200);
+const VOICEPRINT_GRACE: Duration = Duration::from_millis(320);
 const SEND_INTERVAL: Duration = Duration::from_millis(1_500);
 const LATE_TRANSLATION_TTL: Duration = Duration::from_secs(30);
 const DISPLAY_QUEUE_CAPACITY: usize = 4;
@@ -40,6 +41,89 @@ pub struct OscRuntimeStatus {
     pub last_sent_at: Option<String>,
     pub dropped_messages: u64,
     pub send_gate: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_world_prefix() -> String {
+    "[世界]".into()
+}
+
+/// 将世界音频 / 游戏字幕 OCR / 指定他人语音转发到 VRChat OSC Chatbox 的同传规则。
+/// 持久化保存在 SQLite `osc_relay_settings` 表中，不改动 `AppConfig` schema 契约。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct OscRelaySettings {
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub include_game_ocr: bool,
+    #[serde(default = "default_true")]
+    pub include_world_audio: bool,
+    pub include_player_voices: bool,
+    #[serde(default = "default_true")]
+    pub filter_vrc_players_by_voiceprint: bool,
+    #[serde(default = "default_true")]
+    pub dual_world_audio_enabled: bool,
+    #[serde(default = "default_true")]
+    pub translation_only: bool,
+    #[serde(default = "default_true")]
+    pub allow_when_muted: bool,
+    #[serde(default = "default_world_prefix")]
+    pub world_prefix: String,
+    #[serde(default)]
+    pub allowed_profile_ids: Vec<String>,
+}
+
+impl Default for OscRelaySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            include_game_ocr: true,
+            include_world_audio: true,
+            include_player_voices: false,
+            filter_vrc_players_by_voiceprint: true,
+            dual_world_audio_enabled: true,
+            translation_only: true,
+            allow_when_muted: true,
+            world_prefix: default_world_prefix(),
+            allowed_profile_ids: Vec::new(),
+        }
+    }
+}
+
+impl OscRelaySettings {
+    pub fn sanitized(&self) -> Self {
+        let mut seen = HashSet::new();
+        let allowed_profile_ids = self
+            .allowed_profile_ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty() && seen.insert((*id).to_owned()))
+            .take(64)
+            .map(str::to_owned)
+            .collect();
+        let world_prefix = self
+            .world_prefix
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(20)
+            .collect();
+        Self {
+            enabled: self.enabled,
+            include_game_ocr: self.include_game_ocr,
+            include_world_audio: self.include_world_audio,
+            include_player_voices: self.include_player_voices,
+            filter_vrc_players_by_voiceprint: self.filter_vrc_players_by_voiceprint,
+            dual_world_audio_enabled: self.dual_world_audio_enabled,
+            translation_only: self.translation_only,
+            allow_when_muted: self.allow_when_muted,
+            world_prefix,
+            allowed_profile_ids,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +142,7 @@ pub struct OscChatboxDispatcher {
 enum OscEvent {
     Subtitle {
         generation: u64,
+        is_relay: bool,
         message_id: String,
         subtitle: Subtitle,
         wait_for_translation: bool,
@@ -74,6 +159,11 @@ enum OscEvent {
         subtitle_id: i64,
         target_language: String,
     },
+    SubtitlesSpeakerUpdated {
+        generation: u64,
+        subtitle_ids: Vec<i64>,
+        speaker: SpeakerIdentity,
+    },
     Test {
         automatic_revision: u64,
     },
@@ -87,9 +177,22 @@ enum OscEvent {
 impl OscEvent {
     fn is_current(&self, state: &OscConfigState) -> bool {
         match self {
-            Self::Subtitle { generation, .. }
-            | Self::TranslationCompleted { generation, .. }
-            | Self::TranslationFailed { generation, .. } => *generation == state.automatic_revision,
+            Self::Subtitle {
+                generation,
+                is_relay,
+                ..
+            } => {
+                if *is_relay {
+                    *generation == state.config_revision
+                } else {
+                    *generation == state.automatic_revision
+                }
+            }
+            Self::TranslationCompleted { generation, .. }
+            | Self::TranslationFailed { generation, .. }
+            | Self::SubtitlesSpeakerUpdated { generation, .. } => {
+                *generation == state.config_revision
+            }
             Self::Test { automatic_revision } => *automatic_revision == state.automatic_revision,
             Self::Manual {
                 config_revision, ..
@@ -101,6 +204,7 @@ impl OscEvent {
 #[derive(Clone)]
 struct OscConfigState {
     config: OscConfig,
+    relay: OscRelaySettings,
     config_revision: u64,
     automatic_revision: u64,
     send_gate: SendGate,
@@ -134,6 +238,10 @@ impl SendGate {
 struct PendingMessage {
     message_id: String,
     subtitle_id: Option<i64>,
+    source: String,
+    speaker: Option<SpeakerIdentity>,
+    is_relay: bool,
+    voiceprint_ready_at: Option<Instant>,
     original: String,
     preferred_target: Option<String>,
     desired_target: Option<String>,
@@ -153,6 +261,10 @@ impl PendingMessage {
         Self {
             message_id: self.message_id.clone(),
             subtitle_id: self.subtitle_id,
+            source: self.source.clone(),
+            speaker: self.speaker.clone(),
+            is_relay: self.is_relay,
+            voiceprint_ready_at: None,
             original: self.original.clone(),
             preferred_target: self.preferred_target.clone(),
             desired_target: self.desired_target.clone(),
@@ -216,6 +328,7 @@ impl OscChatboxDispatcher {
         let status = Arc::new(Mutex::new(runtime_status(&config)));
         let (config, config_rx) = watch::channel(OscConfigState {
             send_gate: initial_gate(&config),
+            relay: OscRelaySettings::default(),
             config,
             config_revision: 0,
             automatic_revision: 0,
@@ -251,14 +364,51 @@ impl OscChatboxDispatcher {
         target_languages: Vec<String>,
         message_id: String,
     ) {
-        let Ok(generation) = self.active_generation() else {
-            return;
-        };
-        if subtitle.source != "microphone" {
+        if subtitle.source == "microphone" {
+            let Ok(generation) = self.active_generation() else {
+                return;
+            };
+            self.try_send(OscEvent::Subtitle {
+                generation,
+                is_relay: false,
+                message_id,
+                subtitle,
+                wait_for_translation,
+                target_languages,
+            });
             return;
         }
+        if !matches!(subtitle.source.as_str(), "game_ocr" | "speaker") {
+            return;
+        }
+        let generation = {
+            let state = self.config.borrow();
+            if !state.config.enabled || !state.relay.enabled {
+                return;
+            }
+            if state.send_gate != SendGate::Open && !state.relay.allow_when_muted {
+                return;
+            }
+            if subtitle.source == "game_ocr" && !state.relay.include_game_ocr {
+                return;
+            }
+            if subtitle.source == "speaker" {
+                if is_world_audio_speaker(subtitle.speaker.as_ref()) {
+                    if !state.relay.include_world_audio {
+                        return;
+                    }
+                } else if !state.relay.include_world_audio
+                    && !state.relay.include_player_voices
+                    && state.relay.allowed_profile_ids.is_empty()
+                {
+                    return;
+                }
+            }
+            state.config_revision
+        };
         self.try_send(OscEvent::Subtitle {
             generation,
+            is_relay: true,
             message_id,
             subtitle,
             wait_for_translation,
@@ -272,7 +422,7 @@ impl OscChatboxDispatcher {
         translation: SubtitleTranslation,
         preferred: bool,
     ) {
-        if let Ok(generation) = self.active_generation() {
+        if let Some(generation) = self.active_translation_revision() {
             self.try_send(OscEvent::TranslationCompleted {
                 generation,
                 subtitle_id,
@@ -283,13 +433,45 @@ impl OscChatboxDispatcher {
     }
 
     pub fn translation_failed(&self, subtitle_id: i64, target_language: &str, _preferred: bool) {
-        if let Ok(generation) = self.active_generation() {
+        if let Some(generation) = self.active_translation_revision() {
             self.try_send(OscEvent::TranslationFailed {
                 generation,
                 subtitle_id,
                 target_language: target_language.into(),
             });
         }
+    }
+
+    pub fn subtitles_speaker_updated(&self, subtitle_ids: &[i64], speaker: &SpeakerIdentity) {
+        if subtitle_ids.is_empty() {
+            return;
+        }
+        let generation = {
+            let state = self.config.borrow();
+            if !state.config.enabled || !state.relay.enabled {
+                return;
+            }
+            if state.send_gate != SendGate::Open && !state.relay.allow_when_muted {
+                return;
+            }
+            state.config_revision
+        };
+        self.try_send(OscEvent::SubtitlesSpeakerUpdated {
+            generation,
+            subtitle_ids: subtitle_ids.to_vec(),
+            speaker: speaker.clone(),
+        });
+    }
+
+    pub fn update_relay(&self, relay: OscRelaySettings) {
+        let sanitized = relay.sanitized();
+        self.config.send_modify(|state| {
+            state.relay = sanitized;
+        });
+    }
+
+    pub fn relay(&self) -> OscRelaySettings {
+        self.config.borrow().relay.clone()
     }
 
     pub fn queue_test(&self) -> Result<(), &'static str> {
@@ -379,6 +561,18 @@ impl OscChatboxDispatcher {
             return Err(code);
         }
         Ok(state.automatic_revision)
+    }
+
+    fn active_translation_revision(&self) -> Option<u64> {
+        let state = self.config.borrow();
+        if !state.config.enabled {
+            return None;
+        }
+        if state.send_gate != SendGate::Open && !(state.relay.enabled && state.relay.allow_when_muted)
+        {
+            return None;
+        }
+        Some(state.config_revision)
     }
 
     fn active_manual_revision(&self) -> Result<u64, &'static str> {
@@ -512,8 +706,32 @@ fn reduce_config_change(state: &mut OscWorkerState, next: OscConfigState) -> Vec
         state.last_send = None;
         discard_all_pending(&mut state.queue)
     } else if next.automatic_revision != state.config.automatic_revision {
-        state.current_sent = None;
-        discard_automatic_pending(&mut state.queue)
+        let keep_relay = next.relay.enabled && next.relay.allow_when_muted;
+        if !(keep_relay
+            && state
+                .current_sent
+                .as_ref()
+                .is_some_and(|sent| sent.message.is_relay))
+        {
+            state.current_sent = None;
+        }
+        discard_automatic_pending(&mut state.queue, keep_relay)
+    } else if next.relay != state.config.relay {
+        if !next.relay.enabled {
+            if state
+                .current_sent
+                .as_ref()
+                .is_some_and(|sent| sent.message.is_relay)
+            {
+                state.current_sent = None;
+            }
+            discard_relay_pending(&mut state.queue, |_| false)
+        } else {
+            discard_relay_pending(&mut state.queue, |message| {
+                (message.voiceprint_ready_at.is_some() && message.speaker.is_none())
+                    || relay_allows_message(message, &next.relay)
+            })
+        }
     } else {
         Vec::new()
     };
@@ -539,6 +757,10 @@ fn reduce_received_event(
             PendingMessage {
                 message_id: generated_message_id.expect("test messages have generated IDs"),
                 subtitle_id: None,
+                source: "test".into(),
+                speaker: None,
+                is_relay: false,
+                voiceprint_ready_at: None,
                 original: "VRCS OSC test".into(),
                 preferred_target: None,
                 desired_target: None,
@@ -561,6 +783,10 @@ fn reduce_received_event(
             PendingMessage {
                 message_id: generated_message_id.expect("manual messages have generated IDs"),
                 subtitle_id: None,
+                source: "manual".into(),
+                speaker: None,
+                is_relay: false,
+                voiceprint_ready_at: None,
                 original: String::new(),
                 preferred_target: None,
                 desired_target: None,
@@ -577,6 +803,7 @@ fn reduce_received_event(
             true,
         ),
         OscEvent::Subtitle {
+            is_relay,
             message_id,
             subtitle,
             wait_for_translation,
@@ -586,17 +813,43 @@ fn reduce_received_event(
             let Some(subtitle_id) = subtitle.id else {
                 return Vec::new();
             };
+            let needs_voiceprint = is_relay
+                && subtitle.source == "speaker"
+                && subtitle.speaker.is_none()
+                && (state.config.relay.filter_vrc_players_by_voiceprint
+                    || !state.config.relay.allowed_profile_ids.is_empty());
+            if is_relay
+                && !needs_voiceprint
+                && !relay_allows_source_speaker(
+                    &subtitle.source,
+                    subtitle.speaker.as_ref(),
+                    &state.config.relay,
+                )
+            {
+                return Vec::new();
+            }
+            let voiceprint_ready_at = needs_voiceprint.then(|| now + VOICEPRINT_GRACE);
             let preferred_target = target_languages.first().cloned();
             let desired_target = select_translation_target(
                 &state.config.config.translation_strategy,
                 &target_languages,
                 &mut state.round_robin_index,
             );
+            let translation_ready_at = now
+                + if wait_for_translation {
+                    TRANSLATION_GRACE
+                } else {
+                    Duration::ZERO
+                };
             enqueue_pending(
                 &mut state.queue,
                 PendingMessage {
                     message_id,
                     subtitle_id: Some(subtitle_id),
+                    source: subtitle.source,
+                    speaker: subtitle.speaker,
+                    is_relay,
+                    voiceprint_ready_at,
                     original: subtitle.text,
                     preferred_target,
                     desired_target,
@@ -607,16 +860,57 @@ fn reduce_received_event(
                     expected_targets: target_languages,
                     failed_targets: HashSet::new(),
                     rendered_text: None,
-                    ready_at: now
-                        + if wait_for_translation {
-                            TRANSLATION_GRACE
-                        } else {
-                            Duration::ZERO
-                        },
+                    ready_at: voiceprint_ready_at
+                        .map_or(translation_ready_at, |vp| translation_ready_at.max(vp)),
                     responder: None,
                 },
                 false,
             )
+        }
+        OscEvent::SubtitlesSpeakerUpdated {
+            subtitle_ids,
+            speaker,
+            ..
+        } => {
+            let id_set: HashSet<i64> = subtitle_ids.into_iter().collect();
+            let mut effects = Vec::new();
+            let mut retained = VecDeque::with_capacity(state.queue.len());
+            while let Some(mut message) = state.queue.pop_front() {
+                if message.subtitle_id.is_some_and(|id| id_set.contains(&id)) {
+                    message.speaker = Some(speaker.clone());
+                    message.voiceprint_ready_at = None;
+                    if message.is_relay && !relay_allows_message(&message, &state.config.relay) {
+                        effects.push(OscEffect::DiscardPending(message));
+                        continue;
+                    }
+                    let all_languages =
+                        state.config.config.translation_strategy == "all_languages";
+                    let translation_done = message.expected_targets.is_empty()
+                        || (all_languages && all_targets_resolved(&message))
+                        || (!all_languages
+                            && (selected_translation(&message).is_some()
+                                || message.failed_targets.len() >= message.expected_targets.len()));
+                    if translation_done {
+                        message.ready_at = message.ready_at.min(now);
+                    }
+                }
+                retained.push_back(message);
+            }
+            state.queue = retained;
+            if let Some(sent) = state.current_sent.as_mut()
+                && sent
+                    .message
+                    .subtitle_id
+                    .is_some_and(|id| id_set.contains(&id))
+            {
+                sent.message.speaker = Some(speaker);
+                if sent.message.is_relay
+                    && !relay_allows_message(&sent.message, &state.config.relay)
+                {
+                    state.current_sent = None;
+                }
+            }
+            effects
         }
         OscEvent::TranslationFailed {
             subtitle_id,
@@ -635,7 +929,7 @@ fn reduce_received_event(
                 if (all_languages && all_targets_resolved(message))
                     || (!all_languages && (all_failed || selected_translation(message).is_some()))
                 {
-                    message.ready_at = now;
+                    message.ready_at = message.voiceprint_ready_at.map_or(now, |vp| now.max(vp));
                 }
             }
             Vec::new()
@@ -681,7 +975,7 @@ fn reduce_translation_completed(
                 message.preferred_target = message.expected_targets.first().cloned();
             }
             if all_targets_resolved(message) {
-                message.ready_at = now;
+                message.ready_at = message.voiceprint_ready_at.map_or(now, |vp| now.max(vp));
             }
             true
         });
@@ -748,7 +1042,7 @@ fn reduce_translation_completed(
                         .as_ref()
                         .is_some_and(|target| message.failed_targets.contains(target))))
         {
-            message.ready_at = now;
+            message.ready_at = message.voiceprint_ready_at.map_or(now, |vp| now.max(vp));
         }
     }
     effects
@@ -759,48 +1053,73 @@ fn reduce_tick(state: &mut OscWorkerState, now: Instant) -> Vec<OscEffect> {
         return discard_all_pending(&mut state.queue);
     }
     let mut effects = if state.config.send_gate != SendGate::Open {
-        discard_automatic_pending(&mut state.queue)
+        discard_automatic_pending(
+            &mut state.queue,
+            state.config.relay.enabled && state.config.relay.allow_when_muted,
+        )
     } else {
         Vec::new()
     };
-    let ready = state
-        .queue
-        .front()
-        .is_some_and(|message| message.ready_at <= now);
     let rate_ready = state
         .last_send
         .is_none_or(|sent| now.saturating_duration_since(sent) >= SEND_INTERVAL);
-    if !ready || !rate_ready {
+    if !rate_ready {
         return effects;
     }
-    let Some(message) = state.queue.pop_front() else {
-        return effects;
-    };
-    let translation =
-        selected_translation_text(&message, &state.config.config.translation_strategy);
-    let (rendered_text, truncated) = match message.rendered_text.clone() {
-        Some(text) => (text, false),
-        None => {
-            let preview = format_chatbox_preview(
-                selected_original(&message, &state.config.config.translation_strategy),
-                translation.as_deref(),
-                state.config.config.preserve_original_text,
-                state.config.config.message_format,
-                state.config.config.custom_format.as_deref(),
-            );
-            (preview.text, preview.truncated)
+    while state
+        .queue
+        .front()
+        .is_some_and(|message| message.ready_at <= now)
+    {
+        let Some(message) = state.queue.pop_front() else {
+            break;
+        };
+        if message.is_relay && !relay_allows_message(&message, &state.config.relay) {
+            effects.push(OscEffect::DiscardPending(message));
+            continue;
         }
-    };
-    effects.push(OscEffect::Send(OscSendRequest {
-        message,
-        rendered_text,
-        truncated,
-        port: state.config.config.port,
-        preserve_original_text: state.config.config.preserve_original_text,
-        message_format: state.config.config.message_format,
-        custom_format: state.config.config.custom_format.clone(),
-        translation_strategy: state.config.config.translation_strategy.clone(),
-    }));
+        let translation =
+            selected_translation_text(&message, &state.config.config.translation_strategy);
+        let preserve_original_text = if message.is_relay && state.config.relay.translation_only {
+            false
+        } else {
+            state.config.config.preserve_original_text
+        };
+        let (rendered_text, truncated) = match message.rendered_text.clone() {
+            Some(text) => (text, false),
+            None if message.is_relay => format_relay_chatbox(
+                &message,
+                translation.as_deref(),
+                &state.config.config,
+                &state.config.relay,
+            ),
+            None => {
+                let preview = format_chatbox_preview(
+                    selected_original(&message, &state.config.config.translation_strategy),
+                    translation.as_deref(),
+                    preserve_original_text,
+                    state.config.config.message_format,
+                    state.config.config.custom_format.as_deref(),
+                );
+                (preview.text, preview.truncated)
+            }
+        };
+        if rendered_text.trim().is_empty() {
+            effects.push(OscEffect::DiscardPending(message));
+            continue;
+        }
+        effects.push(OscEffect::Send(OscSendRequest {
+            message,
+            rendered_text,
+            truncated,
+            port: state.config.config.port,
+            preserve_original_text,
+            message_format: state.config.config.message_format,
+            custom_format: state.config.config.custom_format.clone(),
+            translation_strategy: state.config.config.translation_strategy.clone(),
+        }));
+        break;
+    }
     effects
 }
 
@@ -873,11 +1192,14 @@ fn discard_all_pending(queue: &mut VecDeque<PendingMessage>) -> Vec<OscEffect> {
     queue.drain(..).map(OscEffect::DiscardPending).collect()
 }
 
-fn discard_automatic_pending(queue: &mut VecDeque<PendingMessage>) -> Vec<OscEffect> {
+fn discard_automatic_pending(
+    queue: &mut VecDeque<PendingMessage>,
+    keep_relay: bool,
+) -> Vec<OscEffect> {
     let mut retained = VecDeque::with_capacity(queue.len());
     let mut effects = Vec::new();
     while let Some(message) = queue.pop_front() {
-        if message.responder.is_some() {
+        if message.responder.is_some() || (keep_relay && message.is_relay) {
             retained.push_back(message);
         } else {
             effects.push(OscEffect::DiscardPending(message));
@@ -885,6 +1207,166 @@ fn discard_automatic_pending(queue: &mut VecDeque<PendingMessage>) -> Vec<OscEff
     }
     *queue = retained;
     effects
+}
+
+fn discard_relay_pending(
+    queue: &mut VecDeque<PendingMessage>,
+    keep: impl Fn(&PendingMessage) -> bool,
+) -> Vec<OscEffect> {
+    let mut retained = VecDeque::with_capacity(queue.len());
+    let mut effects = Vec::new();
+    while let Some(message) = queue.pop_front() {
+        if !message.is_relay || keep(&message) {
+            retained.push_back(message);
+        } else {
+            effects.push(OscEffect::DiscardPending(message));
+        }
+    }
+    *queue = retained;
+    effects
+}
+
+fn is_world_audio_speaker(speaker: Option<&SpeakerIdentity>) -> bool {
+    speaker.is_some_and(|s| s.id == crate::pipeline::WORLD_AUDIO_SPEAKER_ID)
+}
+
+fn is_auto_speaker_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.starts_with("发言人 #") || trimmed.starts_with("Speaker #")
+}
+
+fn is_identified_vrc_or_named_player(speaker: &SpeakerIdentity) -> bool {
+    if speaker.id == crate::pipeline::WORLD_AUDIO_SPEAKER_ID {
+        return false;
+    }
+    if speaker
+        .user_id
+        .as_deref()
+        .is_some_and(|uid| !uid.trim().is_empty())
+    {
+        return true;
+    }
+    if speaker.id.starts_with("vrc:")
+        || speaker.id.starts_with("player:")
+        || speaker.id.starts_with("track:")
+    {
+        return true;
+    }
+    if let Some(name) = speaker
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        let lower = name.to_lowercase();
+        if lower.contains("世界")
+            || lower.contains("旁白")
+            || lower.contains("world")
+            || lower.contains("npc")
+            || lower.contains("bgm")
+        {
+            return false;
+        }
+        if !is_auto_speaker_name(name) {
+            return true;
+        }
+    }
+    false
+}
+
+fn relay_allows_source_speaker(
+    source: &str,
+    speaker: Option<&SpeakerIdentity>,
+    relay: &OscRelaySettings,
+) -> bool {
+    if !relay.enabled {
+        return false;
+    }
+    match source {
+        "game_ocr" => relay.include_game_ocr,
+        "speaker" => {
+            if is_world_audio_speaker(speaker) {
+                return relay.include_world_audio;
+            }
+            if !relay.allowed_profile_ids.is_empty() {
+                return speaker.is_some_and(|s| relay.allowed_profile_ids.contains(&s.id));
+            }
+            if speaker.is_some_and(is_identified_vrc_or_named_player) {
+                if relay.include_player_voices {
+                    true
+                } else if relay.filter_vrc_players_by_voiceprint {
+                    false
+                } else {
+                    relay.include_world_audio
+                }
+            } else {
+                relay.include_world_audio || relay.include_player_voices
+            }
+        }
+        _ => false,
+    }
+}
+
+fn relay_allows_message(message: &PendingMessage, relay: &OscRelaySettings) -> bool {
+    if !message.is_relay {
+        return true;
+    }
+    relay_allows_source_speaker(&message.source, message.speaker.as_ref(), relay)
+}
+
+fn format_relay_chatbox(
+    message: &PendingMessage,
+    translation: Option<&str>,
+    osc_config: &OscConfig,
+    relay: &OscRelaySettings,
+) -> (String, bool) {
+    let preserve_original = if relay.translation_only {
+        false
+    } else {
+        osc_config.preserve_original_text
+    };
+    let preview = format_chatbox_preview(
+        selected_original(message, &osc_config.translation_strategy),
+        translation,
+        preserve_original,
+        osc_config.message_format,
+        osc_config.custom_format.as_deref(),
+    );
+    let prefix = if message.source == "game_ocr"
+        || is_world_audio_speaker(message.speaker.as_ref())
+        || !message
+            .speaker
+            .as_ref()
+            .is_some_and(is_identified_vrc_or_named_player)
+    {
+        relay.world_prefix.trim().to_owned()
+    } else if let Some(name) = message
+        .speaker
+        .as_ref()
+        .and_then(|s| s.display_name.as_deref())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        format!("[{}]", name.chars().take(16).collect::<String>())
+    } else {
+        String::new()
+    };
+    if prefix.is_empty() || preview.text.is_empty() {
+        return (preview.text, preview.truncated);
+    }
+    let combined = format!("{prefix} {}", preview.text);
+    let limit = crate::chatbox::CHATBOX_LIMIT;
+    if combined.chars().count() <= limit {
+        return (combined, preview.truncated);
+    }
+    let prefix_chars = prefix.chars().count();
+    let budget = limit.saturating_sub(prefix_chars + 1);
+    if budget <= 1 {
+        let clipped: String = combined.chars().take(limit).collect();
+        return (clipped, true);
+    }
+    let body: String = preview.text.chars().take(budget - 1).collect();
+    (format!("{prefix} {body}…"), true)
 }
 
 enum SendExecution {
@@ -929,7 +1411,13 @@ async fn execute_send(
 
 fn next_tick_deadline(state: &OscWorkerState) -> Option<Instant> {
     let front = state.queue.front()?;
-    if !state.config.config.enabled || state.config.send_gate != SendGate::Open {
+    if !state.config.config.enabled {
+        return Some(Instant::now());
+    }
+    if state.config.send_gate != SendGate::Open
+        && front.responder.is_none()
+        && !(front.is_relay && state.config.relay.enabled && state.config.relay.allow_when_muted)
+    {
         return Some(Instant::now());
     }
     Some(match state.last_send {
@@ -1110,7 +1598,11 @@ async fn record_automatic_message(record: AutomaticMessageRecord<'_>) {
         .flatten();
     let status_is_sent = outcome.status == "sent";
     let record = NewChatboxMessage {
-        source: "microphone".into(),
+        source: if message.source.is_empty() {
+            "microphone".into()
+        } else {
+            message.source.clone()
+        },
         original: selected_original(message, formatting.translation_strategy).into(),
         translation,
         source_language: None,
@@ -1306,6 +1798,7 @@ mod tests {
                 translation_strategy: "preferred_only".into(),
                 ..OscConfig::default()
             },
+            relay: OscRelaySettings::default(),
             config_revision: 0,
             automatic_revision: 0,
             send_gate: SendGate::Open,
@@ -1316,6 +1809,10 @@ mod tests {
         PendingMessage {
             message_id: "message-test".into(),
             subtitle_id: Some(1),
+            source: "microphone".into(),
+            speaker: None,
+            is_relay: false,
+            voiceprint_ready_at: None,
             original: "こんにちは".into(),
             preferred_target: targets.first().map(|target| (*target).into()),
             desired_target: None,
@@ -1336,6 +1833,10 @@ mod tests {
         PendingMessage {
             message_id: format!("manual-{text}"),
             subtitle_id: None,
+            source: "manual".into(),
+            speaker: None,
+            is_relay: false,
+            voiceprint_ready_at: None,
             original: String::new(),
             preferred_target: None,
             desired_target: None,
@@ -1362,6 +1863,7 @@ mod tests {
             state,
             OscEvent::Subtitle {
                 generation: 0,
+                is_relay: false,
                 message_id: format!("utterance-{id}"),
                 subtitle: subtitle(id, "microphone", text),
                 wait_for_translation: true,
@@ -1847,6 +2349,10 @@ mod tests {
             message: PendingMessage {
                 message_id: message_id.into(),
                 subtitle_id: Some(1),
+                source: "microphone".into(),
+                speaker: None,
+                is_relay: false,
+                voiceprint_ready_at: None,
                 original: "こんにちは".into(),
                 preferred_target: Some("en".into()),
                 desired_target: Some("en".into()),
@@ -2344,5 +2850,148 @@ mod tests {
             };
             assert_eq!(message.args[0], OscType::String(expected.into()));
         }
+    }
+
+    #[tokio::test]
+    async fn osc_relay_sends_game_ocr_and_world_audio_even_when_muted() {
+        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let dispatcher = OscChatboxDispatcher::new(OscConfig {
+            enabled: true,
+            port: receiver.local_addr().unwrap().port(),
+            mute_sync_enabled: true,
+            preserve_original_text: true,
+            translation_strategy: "preferred_only".into(),
+            ..OscConfig::default()
+        });
+        dispatcher.update_mute_status(Some(true));
+        dispatcher.update_relay(OscRelaySettings {
+            enabled: true,
+            include_game_ocr: true,
+            include_world_audio: true,
+            translation_only: true,
+            allow_when_muted: true,
+            world_prefix: "[世界]".into(),
+            ..OscRelaySettings::default()
+        });
+
+        dispatcher.publish_subtitle(subtitle(201, "game_ocr", "Welcome to the cinema"), true);
+        dispatcher.translation_completed(201, translation("zh-Hans", "欢迎来到影院"), true);
+
+        let mut buffer = [0u8; 512];
+        let (length, _) =
+            tokio::time::timeout(Duration::from_secs(2), receiver.recv_from(&mut buffer))
+                .await
+                .expect("game_ocr relay should send even when self mic is muted")
+                .unwrap();
+        let (_, packet) = rosc::decoder::decode_udp(&buffer[..length]).unwrap();
+        let OscPacket::Message(message) = packet else {
+            panic!("expected OSC message")
+        };
+        assert_eq!(
+            message.args[0],
+            OscType::String("[世界] 欢迎来到影院".into())
+        );
+    }
+
+    #[test]
+    fn osc_relay_scheme2_filters_vrc_bound_player_after_voiceprint_update() {
+        let now = Instant::now();
+        let mut cfg = config_state();
+        cfg.relay = OscRelaySettings {
+            enabled: true,
+            include_world_audio: true,
+            include_player_voices: false,
+            filter_vrc_players_by_voiceprint: true,
+            translation_only: true,
+            world_prefix: "[世界]".into(),
+            ..OscRelaySettings::default()
+        };
+        let mut state = OscWorkerState::new(cfg);
+
+        // 1. Unknown speaker clip arrives from loopback -> waits VOICEPRINT_GRACE
+        reduce_received_event(
+            &mut state,
+            OscEvent::Subtitle {
+                generation: 0,
+                is_relay: true,
+                message_id: "relay-1".into(),
+                subtitle: subtitle(301, "speaker", "Hey guys"),
+                wait_for_translation: true,
+                target_languages: vec!["zh-Hans".into()],
+            },
+            now,
+            None,
+        );
+        // Fast translation arrives at +50ms -> still waits until VOICEPRINT_GRACE
+        reduce_translation_completed(
+            &mut state,
+            301,
+            translation("zh-Hans", "大家好"),
+            true,
+            now + Duration::from_millis(50),
+        );
+        assert!(reduce_tick(&mut state, now + Duration::from_millis(100)).is_empty());
+
+        // CAM++ identifies this clip as VRC-bound player "Alice" -> immediately discarded!
+        reduce_received_event(
+            &mut state,
+            OscEvent::SubtitlesSpeakerUpdated {
+                generation: 0,
+                subtitle_ids: vec![301],
+                speaker: SpeakerIdentity {
+                    id: "prof-alice".into(),
+                    index: 1,
+                    display_name: Some("Alice".into()),
+                    user_id: Some("usr_00000000-0000-4000-8000-000000000001".into()),
+                },
+            },
+            now + Duration::from_millis(120),
+            None,
+        );
+        assert!(state.queue.is_empty());
+
+        // 2. Scheme 1 dual-path world audio track -> passes straight through without player filtering!
+        let mut world_sub = subtitle(302, "speaker", "The door is opening");
+        world_sub.speaker = Some(SpeakerIdentity {
+            id: crate::pipeline::WORLD_AUDIO_SPEAKER_ID.into(),
+            index: 999,
+            display_name: Some("世界音频".into()),
+            user_id: None,
+        });
+        reduce_received_event(
+            &mut state,
+            OscEvent::Subtitle {
+                generation: 0,
+                is_relay: true,
+                message_id: "relay-2".into(),
+                subtitle: world_sub,
+                wait_for_translation: true,
+                target_languages: vec!["zh-Hans".into()],
+            },
+            now + Duration::from_millis(150),
+            None,
+        );
+        reduce_translation_completed(
+            &mut state,
+            302,
+            translation("zh-Hans", "门正在打开"),
+            true,
+            now + Duration::from_millis(180),
+        );
+        assert_eq!(
+            send_next(&mut state, now + Duration::from_millis(180)),
+            "[世界] 门正在打开"
+        );
+    }
+
+    #[test]
+    fn player_voice_activity_gate_suppresses_and_dedups_world_track() {
+        let gate = crate::pipeline::PlayerVoiceActivityGate::new(200);
+        assert!(!gate.is_suppressed());
+        gate.mark_active();
+        assert!(gate.is_suppressed());
+        gate.record_player_text("Hello, world!");
+        assert!(gate.is_duplicate_of_recent_player("hello world"));
+        assert!(!gate.is_duplicate_of_recent_player("The movie starts now"));
     }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Cloud, Cpu, Pencil, RefreshCw } from "lucide-react";
+import { Cloud, Cpu, Languages, Pencil, RefreshCw, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { profileSupportsCapability } from "../../providers/provider-catalog";
@@ -29,6 +29,8 @@ export interface ModelChoice extends ModelSelection {
 
 export function modelBindingLabel(value: ModelBinding, profiles: ApiProfileView[], empty: string): string {
   if (value.backend === "plamo_local") return "PLaMo 3 Translate 0.8B";
+  if (value.backend === "opus_mt_local") return "OPUS-MT + NLLB-200 (CPU)";
+  if (value.backend === "hy_mt_local") return "Tencent HY-MT1.5-1.8B (CPU)";
   if (!value.profile_id) return empty;
   const profile = profiles.find((item) => item.id === value.profile_id);
   return [profile?.name ?? value.profile_id, value.model].filter(Boolean).join(" / ");
@@ -67,23 +69,27 @@ function TranslationBackendToggle({ value, profiles, disabled = false, iconOnly 
   const compatible = profiles.filter((profile) => profileSupportsCapability(profile, "text_translation"));
   return <div className={`theme-toggle-group translation-backend-toggle${iconOnly ? " icon-only" : ""}`}
     role="group" aria-label={t("settings.translation.backend")}>
-    {(["api", "plamo_local"] as const).map((backend) => {
+    {(["api", "opus_mt_local", "hy_mt_local", "plamo_local"] as const).map((backend) => {
       const label = t(`settings.translation.backends.${backend}`);
+      const currentBackend = value.backend ?? "api";
+      const needsLlama = backend === "plamo_local" || backend === "hy_mt_local";
       return <button key={backend} type="button" aria-label={label}
-        aria-pressed={(value.backend ?? "api") === backend}
-        className={(value.backend ?? "api") === backend ? "active" : ""}
-        disabled={disabled || (backend === "plamo_local" && !core?.inference.local_translation.supported)}
-        title={backend === "plamo_local" && !core?.inference.local_translation.supported
+        aria-pressed={currentBackend === backend}
+        className={currentBackend === backend ? "active" : ""}
+        disabled={disabled || (needsLlama && !core?.inference.local_translation.supported)}
+        title={needsLlama && !core?.inference.local_translation.supported
           ? t("platform.local_translation_unavailable") : undefined}
         data-tooltip={iconOnly ? label : undefined}
         onClick={() => {
-          if ((value.backend ?? "api") === backend) return;
-          if (backend === "plamo_local") {
-            apiBinding.current = {
-              backend: "api",
-              profile_id: value.profile_id,
-              model: value.model,
-            };
+          if (currentBackend === backend) return;
+          if (backend === "plamo_local" || backend === "opus_mt_local" || backend === "hy_mt_local") {
+            if (currentBackend === "api") {
+              apiBinding.current = {
+                backend: "api",
+                profile_id: value.profile_id,
+                model: value.model,
+              };
+            }
             onChange(switchTranslationBackend(value, backend));
           } else {
             onChange({
@@ -97,7 +103,15 @@ function TranslationBackendToggle({ value, profiles, disabled = false, iconOnly 
             });
           }
         }}>
-        {iconOnly ? (backend === "api" ? <Cloud size={14} /> : <Cpu size={14} />) : label}
+        {iconOnly
+          ? (backend === "api"
+            ? <Cloud size={14} />
+            : backend === "opus_mt_local"
+              ? <Zap size={14} />
+              : backend === "hy_mt_local"
+                ? <Languages size={14} />
+                : <Cpu size={14} />)
+          : label}
       </button>;
     })}
   </div>;
@@ -161,7 +175,10 @@ export function ModelBindingEditor({
 }) {
   const { t } = useTranslation();
   const { core } = usePlatformCapabilities();
-  const local = capability === "text_translation" && value.backend === "plamo_local";
+  const isPlamo = capability === "text_translation" && value.backend === "plamo_local";
+  const isOpusMt = capability === "text_translation" && value.backend === "opus_mt_local";
+  const isHyMt = capability === "text_translation" && value.backend === "hy_mt_local";
+  const local = isPlamo || isOpusMt || isHyMt;
   const compatible = profiles.filter((profile) => profileSupportsCapability(profile, capability));
   const selected = compatible.find((profile) => profile.id === value.profile_id);
   const usesModels = capability !== "text_translation" || Boolean(selected?.capabilities.supports_model_listing);
@@ -191,11 +208,22 @@ export function ModelBindingEditor({
       <span>{t("settings.translation.backend")}</span>
       <TranslationBackendToggle iconOnly value={value} profiles={profiles} disabled={disabled} onChange={onChange} />
     </div>}
-    {local && <div className="model-selection-inherited-card" role="status">
+    {isPlamo && <div className="model-selection-inherited-card" role="status">
       <span>{t("settings.translation.localModel")}</span>
       <strong>PLaMo 3 Translate 0.8B · CPU</strong>
     </div>}
-    {local && <CapabilityNotice capability={core?.inference.local_translation} />}
+    {isPlamo && <CapabilityNotice capability={core?.inference.local_translation} />}
+    {isOpusMt && <div className="model-selection-inherited-card" role="status">
+      <span>{t("settings.translation.localModel")}</span>
+      <strong>OPUS-MT + NLLB-200 INT8 · CPU (0 VRAM)</strong>
+      <small>{t("settings.translation.opusLocalModelNote")}</small>
+    </div>}
+    {isHyMt && <div className="model-selection-inherited-card" role="status">
+      <span>{t("settings.translation.localModel")}</span>
+      <strong>Tencent HY-MT1.5-1.8B Q4_K_M · CPU (0 VRAM)</strong>
+      <small>{t("settings.translation.hyMtLocalModelNote")}</small>
+    </div>}
+    {isHyMt && <CapabilityNotice capability={core?.inference.local_translation} />}
     {!local && !hideBinding && <div className="field">
       <span>{t("settings.translation.profile")}</span>
       <DropdownField label={t("settings.translation.profile")} value={value.profile_id ?? ""}
@@ -268,7 +296,8 @@ export function ModelSelectionField({ label, dialogLabel, icon, code, value, fal
   const unavailable = Boolean(resolved.profile_id && (!profile || !profileSupportsCapability(profile, capability)
     || (profile.status && profile.status !== "ready")));
   const draftResolved = resolveModelSelection(draft, fallback);
-  const draftLocal = capability === "text_translation" && draftResolved.backend === "plamo_local";
+  const draftLocal = capability === "text_translation"
+    && (draftResolved.backend === "plamo_local" || draftResolved.backend === "opus_mt_local");
   const draftProfile = profiles.find((item) => item.id === draftResolved.profile_id);
   const modelRequired = !draftLocal && (capability !== "text_translation" || draftProfile?.capabilities.supports_model_listing);
   const canSave = draftLocal || Boolean(draftProfile && profileSupportsCapability(draftProfile, capability)
@@ -285,7 +314,7 @@ export function ModelSelectionField({ label, dialogLabel, icon, code, value, fal
         </div>
       </div>
       <div className="model-selection-summary">
-        <span className={unavailable ? "api-model-catalog-error" : !resolved.profile_id ? "model-selection-unconfigured" : undefined}>
+        <span className={unavailable ? "api-model-catalog-error" : !(resolved.profile_id || resolved.backend === "plamo_local" || resolved.backend === "opus_mt_local") ? "model-selection-unconfigured" : undefined}>
           {modelBindingLabel(resolved, profiles, t("settings.apiManagement.notConfigured"))}
         </span>
         <div className="model-selection-badges">

@@ -1,3 +1,4 @@
+mod elevenlabs;
 mod fun_asr;
 mod gemini;
 mod gemini_live_translate;
@@ -141,6 +142,7 @@ pub(super) enum Provider {
     OpenAiLiveTranslate,
     Gemini,
     GeminiLiveTranslate,
+    ElevenLabs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,10 +160,10 @@ pub(super) enum InitializationEvent {
 
 impl Provider {
     pub(super) fn audio_packet_samples(self) -> usize {
-        if self == Self::OpenAiLiveTranslate {
-            3200
-        } else {
-            1600
+        match self {
+            Self::OpenAiLiveTranslate => 3200,
+            Self::ElevenLabs => 1280, // 80ms @ 16kHz for lower streaming latency
+            _ => 1600,
         }
     }
 
@@ -218,6 +220,7 @@ impl Provider {
             ServiceAdapter::OpenAiRealtimeTranslate => Ok(Self::OpenAiLiveTranslate),
             ServiceAdapter::GeminiTranscribe => Ok(Self::Gemini),
             ServiceAdapter::GeminiLiveTranslate => Ok(Self::GeminiLiveTranslate),
+            ServiceAdapter::ElevenLabsRealtime => Ok(Self::ElevenLabs),
             _ => Err(format!(
                 "Service {service_id} does not have a realtime recognition adapter"
             )),
@@ -228,6 +231,7 @@ impl Provider {
         self,
         config: &AsrConfig,
         profile: &ApiProfile,
+        silence_seconds: f64,
         key: &str,
     ) -> Result<Request<()>, String> {
         match self {
@@ -237,6 +241,7 @@ impl Provider {
             Self::OpenAi => openai::build_request(key),
             Self::OpenAiLiveTranslate => openai_live_translate::build_request(config, key),
             Self::Gemini | Self::GeminiLiveTranslate => gemini::build_request(key),
+            Self::ElevenLabs => elevenlabs::build_request(config, profile, silence_seconds, key),
         }
     }
 
@@ -246,7 +251,7 @@ impl Provider {
 
     pub(super) fn segmentation_mode(self) -> SegmentationMode {
         match self {
-            Self::Qwen | Self::TokenPlan | Self::OpenAi | Self::Gemini => {
+            Self::Qwen | Self::TokenPlan | Self::OpenAi | Self::Gemini | Self::ElevenLabs => {
                 SegmentationMode::LocalCommit
             }
             Self::FunAsr => SegmentationMode::ServerVad,
@@ -275,6 +280,7 @@ impl Provider {
             Self::OpenAiLiveTranslate => openai_live_translate::session_update(config),
             Self::Gemini => gemini::setup(config),
             Self::GeminiLiveTranslate => gemini_live_translate::setup(config),
+            Self::ElevenLabs => Ok(Value::Null),
         }
     }
 
@@ -306,6 +312,7 @@ impl Provider {
             },
             Self::Gemini | Self::GeminiLiveTranslate => gemini::initialization_event(value),
             Self::OpenAiLiveTranslate => openai_live_translate::initialization_event(value, update),
+            Self::ElevenLabs => elevenlabs::initialization_event(value),
         }
     }
 
@@ -337,6 +344,7 @@ impl Provider {
             Self::GeminiLiveTranslate => {
                 gemini_live_translate::normalize_event(config, value, &mut state.live_translation)
             }
+            Self::ElevenLabs => elevenlabs::normalize_event(config, value, state),
         }
     }
 
@@ -347,6 +355,7 @@ impl Provider {
             Self::OpenAi => openai::audio_message(samples),
             Self::OpenAiLiveTranslate => openai_live_translate::audio_message(samples),
             Self::Gemini | Self::GeminiLiveTranslate => gemini::audio_message(samples),
+            Self::ElevenLabs => elevenlabs::audio_message(samples),
         }
     }
 
@@ -355,6 +364,7 @@ impl Provider {
             Self::Qwen | Self::TokenPlan => Some(qwen::commit_message()),
             Self::OpenAi => Some(openai::commit_message()),
             Self::Gemini => Some(gemini::commit_message()),
+            Self::ElevenLabs => Some(elevenlabs::commit_message()),
             Self::FunAsr
             | Self::GeminiLiveTranslate
             | Self::OpenAiLiveTranslate
@@ -371,6 +381,7 @@ impl Provider {
             )),
             Self::OpenAi => None,
             Self::Gemini => None,
+            Self::ElevenLabs => Some(elevenlabs::commit_message()),
             Self::GeminiLiveTranslate => Some(gemini::commit_message()),
             Self::OpenAiLiveTranslate => Some(Message::Text(
                 serde_json::json!({"type": "session.close"})
@@ -391,7 +402,7 @@ impl Provider {
             }
             Self::OpenAi => false,
             Self::OpenAiLiveTranslate => value["type"].as_str() == Some("session.closed"),
-            Self::Gemini | Self::GeminiLiveTranslate => false,
+            Self::Gemini | Self::GeminiLiveTranslate | Self::ElevenLabs => false,
         }
     }
 

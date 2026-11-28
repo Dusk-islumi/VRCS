@@ -34,6 +34,7 @@ pub(super) struct ResumeBuffer {
     pub ready: bool,
     pub closed: bool,
     realtime: bool,
+    pending_commit: bool,
     last_audio: Option<tokio::time::Instant>,
 }
 
@@ -60,6 +61,9 @@ impl ResumeBuffer {
                 return;
             }
             StreamingInput::Commit(result) => {
+                if self.ready && !self.audio.is_empty() {
+                    self.pending_commit = true;
+                }
                 let _ = result.send(Ok(()));
                 return;
             }
@@ -90,11 +94,18 @@ impl ResumeBuffer {
                 .is_none_or(|last| last.elapsed().as_secs() >= 3)
         {
             self.audio.clear();
+            self.pending_commit = false;
         }
         self.samples = 0;
+        let commit = std::mem::take(&mut self.pending_commit);
+        let commit_item = commit.then(|| {
+            let (tx, _rx) = tokio::sync::oneshot::channel();
+            StreamingInput::Commit(tx)
+        });
         self.audio
             .drain(..)
             .map(|(samples, speech)| StreamingInput::AudioActivity(samples, speech))
+            .chain(commit_item)
     }
 }
 

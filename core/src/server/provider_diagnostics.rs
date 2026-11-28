@@ -223,6 +223,7 @@ async fn test_recognition_service(
         | ServiceAdapter::OpenAiRealtime
         | ServiceAdapter::GeminiTranscribe
         | ServiceAdapter::GeminiLiveTranslate
+        | ServiceAdapter::ElevenLabsRealtime
         | ServiceAdapter::OpenAiRealtimeTranslate => {
             asr::streaming_test_backend(config, &profile.id, Some(service.id))
                 .map_err(diagnostic_invalid)?;

@@ -6,6 +6,15 @@
     VRCS 是面向 VRChat 的字幕、翻译、语言学习与 AI 工具。
 </p>
 
+> [!NOTE]
+> **二次开发分支声明（AGPL-3.0-only）** — 本仓库（`Dusk-islumi/VRCS`）是基于上游原项目 [Dreaminko/VRCS](https://github.com/Dreaminko/VRCS)（`v0.4.1`）的二次修改分支，修改日期 `2026-11-28`，继续遵循原项目的 [AGPL-3.0-only](LICENSE) 开源协议并完整保留原作者版权与第三方声明。
+>
+> 本分支主要新增与增强功能：
+> - **本地流式语音识别与声纹引擎**（`local-engine/`）：支持 Sherpa-ONNX（FunASR Nano / SenseVoice / Parakeet）与 Moonshine v2 本地流式识别、麦克风独立中文 ASR 引擎，以及 CAM++ 说话人声纹提取与聚类。
+> - **人物声纹库与对话音频导出**：实时字幕快速指派发言人并同步声纹库与 VRChat User ID、重复声纹一键合并整理、以及整段对话 / 勾选单人语音 WAV 拼接导出。
+> - **游戏字幕 OCR 与 VR 视野追踪**：支持固定字幕区（`fixed_hud`）与移动字幕自动追踪（`auto_track`）双模式，并与语音识别结果智能去重。
+> - **OSC 世界音频同传 & UniText 联动**：支持方案 1（网络分玩家 + 门控双路世界音轨）与方案 2（游戏字幕 OCR + 声纹角色过滤），支持自己闭麦时继续同传，并已将游戏 OCR 与双路世界音频接入 UniText 模型 Shader 字幕板。
+
 <p align="center">
     <img src="https://img.shields.io/github/v/release/Dreaminko/VRCS" alt="GitHub Release" />
     <img src="https://img.shields.io/github/license/Dreaminko/VRCS" alt="GitHub License" />

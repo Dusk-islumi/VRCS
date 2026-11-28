@@ -6,6 +6,7 @@ use crate::providers::{self, RecognitionTransport, ServiceAdapter};
 
 use super::ModelManager;
 use super::SharedAudio;
+use super::local_streaming::LocalStreamingSession;
 use super::qwen_models::{is_installed, package_dir, package_spec};
 use super::qwen_runtime::{QwenConnection, QwenRuntime};
 use super::read_credential;
@@ -16,6 +17,7 @@ use super::{mimo, openai_audio_transcriptions};
 pub enum CloudRecognitionSession {
     Realtime(StreamingSession),
     Segmented(SegmentedUploadSession),
+    LocalStream(LocalStreamingSession),
 }
 
 impl CloudRecognitionSession {
@@ -23,6 +25,7 @@ impl CloudRecognitionSession {
         match self {
             Self::Realtime(session) => session.send(samples).await,
             Self::Segmented(session) => session.send(samples).await,
+            Self::LocalStream(session) => session.send(samples).await,
         }
     }
 
@@ -47,6 +50,7 @@ impl CloudRecognitionSession {
                 session.discard_pending().await;
                 Ok(None)
             }
+            Self::LocalStream(session) => session.commit(valid_segment).await.map(|()| None),
         }
     }
 
@@ -54,6 +58,7 @@ impl CloudRecognitionSession {
         match self {
             Self::Realtime(session) => session.segmentation_mode(),
             Self::Segmented(session) => session.segmentation_mode(),
+            Self::LocalStream(session) => session.segmentation_mode(),
         }
     }
 
@@ -61,6 +66,7 @@ impl CloudRecognitionSession {
         match self {
             Self::Realtime(session) => session.recv().await,
             Self::Segmented(session) => session.recv().await,
+            Self::LocalStream(session) => session.recv().await,
         }
     }
 
@@ -68,6 +74,7 @@ impl CloudRecognitionSession {
         match self {
             Self::Realtime(session) => session.cancel(),
             Self::Segmented(session) => session.cancel(),
+            Self::LocalStream(session) => session.cancel(),
         }
     }
 
@@ -75,6 +82,7 @@ impl CloudRecognitionSession {
         match self {
             Self::Realtime(session) => session.stop().await,
             Self::Segmented(session) => session.stop().await,
+            Self::LocalStream(session) => session.stop().await,
         }
     }
 
@@ -82,6 +90,7 @@ impl CloudRecognitionSession {
         match self {
             Self::Realtime(session) => session.stop_and_drain().await,
             Self::Segmented(session) => session.stop_and_drain().await,
+            Self::LocalStream(session) => session.stop_and_drain().await,
         }
     }
 }
@@ -186,6 +195,15 @@ pub(crate) async fn spawn_managed_qwen_session(
     Ok(CloudRecognitionSession::Segmented(
         SegmentedUploadSession::spawn_managed_qwen(connection, runtime, config.language),
     ))
+}
+
+pub(crate) async fn spawn_local_streaming_session(
+    config: AsrConfig,
+    runtime: Arc<crate::local_engine::LocalEngineRuntime>,
+) -> Result<CloudRecognitionSession, String> {
+    LocalStreamingSession::spawn(config, runtime)
+        .await
+        .map(CloudRecognitionSession::LocalStream)
 }
 
 pub(crate) async fn prepare_managed_qwen(

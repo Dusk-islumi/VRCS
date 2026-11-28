@@ -242,10 +242,12 @@ mod tests {
                 "api_profiles",
                 "backend",
                 "language",
+                "local_streaming",
                 "managed_qwen",
                 "service_settings",
             ],
         );
+        assert_keys(&value["asr"]["local_streaming"], ["engine", "threads"]);
         assert_keys(&value["asr"]["managed_qwen"], ["device", "package_id"]);
         assert_keys(
             &value["asr"]["service_settings"]["qwen_realtime"],
@@ -274,6 +276,7 @@ mod tests {
                 "microphone_targets",
                 "mode",
                 "model_selection",
+                "opus_hybrid_draft",
                 "prompt",
                 "speaker_targets",
             ],

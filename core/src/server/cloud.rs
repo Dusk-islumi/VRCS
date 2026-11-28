@@ -217,6 +217,7 @@ fn adapter_id(adapter: ServiceAdapter) -> &'static str {
         ServiceAdapter::OpenAiRealtime => "openai_realtime",
         ServiceAdapter::GeminiTranscribe => "gemini_transcribe",
         ServiceAdapter::GeminiLiveTranslate => "gemini_live_translate",
+        ServiceAdapter::ElevenLabsRealtime => "elevenlabs_realtime",
         ServiceAdapter::OpenAiRealtimeTranslate => "openai_realtime_translate",
         ServiceAdapter::OpenAiAudioTranscriptions => "openai_audio_transcriptions",
         ServiceAdapter::MimoTranscription => "mimo_transcription",
@@ -240,6 +241,7 @@ async fn profile_value_resolved(
     let provider = providers::definition(&profile.provider)
         .ok_or_else(|| format!("Unsupported API provider: {}", profile.provider))?;
     let active = config.asr.backend != crate::config::QWEN_MANAGED_BACKEND
+        && config.asr.backend != crate::config::LOCAL_STREAMING_BACKEND
         && config.asr.active_profile_id.as_deref() == Some(profile.id.as_str())
         && providers::resolve_profile_service(profile, &config.asr.backend).is_ok();
     let translation_active = uses_global_translation_profile(config, &profile.id);

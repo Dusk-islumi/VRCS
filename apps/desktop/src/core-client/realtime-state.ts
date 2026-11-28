@@ -105,12 +105,33 @@ export function publishLivePartial(partial: LiveTranscription) {
   const previous = livePartials.get(partial.source) ?? EMPTY_LIVE_PARTIALS;
   const current = previous.find((item) => item.utterance_id === partial.utterance_id
     && (item.speaker?.id ?? null) === (partial.speaker?.id ?? null));
+  // 保留同一句已由 OPUS-MT 混血草稿或流式翻译生成的译文，避免下一次纯原文
+  // RecognitionPartial 到达时把 translation 抹空造成“一会儿有翻译一会儿没翻译”的闪烁。
+  const preservedTranslation = partial.translation?.trim()
+    ? partial.translation
+    : current?.translation;
+  const preservedTargetLanguage = partial.target_language ?? current?.target_language;
+  const preservedPreview = partial.conversation_preview
+    ? {
+        ...partial.conversation_preview,
+        translation: partial.conversation_preview.translation?.trim()
+          ? partial.conversation_preview.translation
+          : (current?.conversation_preview?.translation || preservedTranslation || ""),
+      }
+    : partial.conversation_preview;
+  const merged: LiveTranscription = {
+    ...partial,
+    ...(preservedTranslation ? { translation: preservedTranslation } : {}),
+    ...(preservedTargetLanguage ? { target_language: preservedTargetLanguage } : {}),
+    ...(preservedPreview !== undefined ? { conversation_preview: preservedPreview } : {}),
+    received_at: current?.received_at ?? Date.now(),
+  };
   // One preview per player, plus the legacy unlabelled source. Arrays are stable
   // between updates for useSyncExternalStore. Completion/close events remove
   // previews; do not silently hide players when capture has no concurrency cap.
   livePartials.set(partial.source, [
     ...previous.filter((item) => (item.speaker?.id ?? null) !== (partial.speaker?.id ?? null)),
-    { ...partial, received_at: current?.received_at ?? Date.now() },
+    merged,
   ]);
   notifyKey(livePartialListeners, partial.source);
 }

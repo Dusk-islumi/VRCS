@@ -5,6 +5,7 @@ pub mod desktop_capture;
 
 mod assets;
 mod cache;
+pub(crate) mod game_subtitle;
 mod layout;
 mod local;
 mod processors;
@@ -12,6 +13,9 @@ mod progress;
 mod tasks;
 
 pub use assets::{ModelState, ModelStatus};
+pub(crate) use game_subtitle::{
+    GameOcrConfig, GameSubtitleOcrController, OcrRegion, SubtitleRaceArbiter,
+};
 pub(crate) use local::{LocalOcrRuntime, OcrExecutionStatus};
 pub use progress::PipelineProgress;
 pub use tasks::{

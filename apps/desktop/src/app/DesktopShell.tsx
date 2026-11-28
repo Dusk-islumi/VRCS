@@ -23,10 +23,12 @@ import { UpdateNotice } from "../updates/UpdateNotice";
 import { SelectionToolOverlays } from "./SelectionToolOverlays";
 import type { AppWorkspace } from "./useAppWorkspace";
 import { openDesktopVision } from "../vision/api";
+import { LiveModToolbarControls } from "../ocr/GameOcrRaceControl";
 import { PlayerHistoryControls } from "../subtitles/components/PlayerHistoryControls";
 import { applyPlayerProximity, applyPlayerSourceAction, applyPlayerSourceMode, applyPlayerViewPriority, sourceMode } from "../subtitles/player-controls";
 
 let learningWorkspaceModule: Promise<typeof import("../learning/components/LearningWorkspace")> | undefined;
+let speakersWorkspaceModule: Promise<typeof import("../speakers/SpeakersWorkspace")> | undefined;
 let settingsPanelModule: Promise<typeof import("../settings/SettingsPanel")> | undefined;
 
 function loadLearningWorkspace() {
@@ -35,6 +37,14 @@ function loadLearningWorkspace() {
     throw error;
   });
   return learningWorkspaceModule;
+}
+
+function loadSpeakersWorkspace() {
+  speakersWorkspaceModule ??= import("../speakers/SpeakersWorkspace").catch((error) => {
+    speakersWorkspaceModule = undefined;
+    throw error;
+  });
+  return speakersWorkspaceModule;
 }
 
 function loadSettingsPanel() {
@@ -48,12 +58,16 @@ function loadSettingsPanel() {
 const LearningWorkspace = lazy(() => loadLearningWorkspace().then(
   ({ LearningWorkspace }) => ({ default: LearningWorkspace }),
 ));
+const SpeakersWorkspace = lazy(() => loadSpeakersWorkspace().then(
+  ({ SpeakersWorkspace }) => ({ default: SpeakersWorkspace }),
+));
 const SettingsPanel = lazy(() => loadSettingsPanel().then(
   ({ SettingsPanel }) => ({ default: SettingsPanel }),
 ));
 
 function preloadPage(page: Page) {
   if (page === "learning") void loadLearningWorkspace().catch(() => undefined);
+  if (page === "speakers") void loadSpeakersWorkspace().catch(() => undefined);
   if (page === "settings") void loadSettingsPanel().catch(() => undefined);
 }
 
@@ -246,29 +260,49 @@ export function DesktopShell({
               apiProfiles={providers.catalog.profiles}
               providerDefinitions={providers.catalog.providerDefinitions}
               controls={
-                <PlayerHistoryControls
-                  subtitles={conversations.selectedSubtitles}
-                  useLiveHealth
-                  enabled={settings.value?.audio.output.mode === "vrchat_players" && runtime.capabilities.core?.audio.player_audio.available === true}
-                  proximityEnabled={
-                    (settings.value?.audio.output.mode === "vrchat_players" && runtime.capabilities.core?.audio.player_audio.available === true)
-                    || (settings.value?.audio.output.player_audio?.enabled === true
-                      && settings.value?.vrchat_chatbox?.enabled === true
-                      && runtime.capabilities.core?.chatbox.network_receive.available === true)
-                  }
-                  selectedUserNames={settings.value?.audio.output.player_audio?.selected_user_names}
-                  sourceOverrides={settings.value?.audio.output.player_audio?.source_overrides}
-                  sourceMode={sourceMode(settings.value?.audio.output.player_audio)}
-                  proximity={settings.value?.audio.output.player_audio?.proximity}
-                  viewPriority={settings.value?.audio.output.player_audio?.view_priority ?? { enabled: false, horizontal_fov_deg: 120 }}
-                  defaultLanguages={playerDisplay.defaultLanguages}
-                  preferences={playerDisplay.preferences}
-                  onPreferences={playerDisplay.update}
-                  onSource={(action, speaker) => settings.update(current => applyPlayerSourceAction(current, action, speaker))}
-                  onSourceMode={(mode) => settings.update(current => applyPlayerSourceMode(current, mode))}
-                  onProximityChange={(radius_m) => settings.update(current => applyPlayerProximity(current, radius_m))}
-                  onViewPriorityChange={(enabled, horizontal_fov_deg) => settings.update(current => applyPlayerViewPriority(current, enabled, horizontal_fov_deg))}
-                />}
+                <>
+                  <LiveModToolbarControls
+                    translationMode={settings.value?.translation.mode}
+                    onToggleTranslation={settings.value ? () => {
+                      void settings.update((current) => ({
+                        ...current,
+                        translation: {
+                          ...current.translation,
+                          mode: current.translation.mode === "automatic" ? "manual" : "automatic",
+                        },
+                      }));
+                    } : undefined}
+                    conversationId={conversations.selectedConversation?.id ?? conversations.activeConversation?.id ?? null}
+                    onConversationSpeakersUpdated={() => {
+                      const cid = conversations.selectedConversation?.id ?? conversations.activeConversation?.id;
+                      if (cid) void subtitles.openConversation(cid);
+                    }}
+                  />
+                  <PlayerHistoryControls
+                    subtitles={conversations.selectedSubtitles}
+                    useLiveHealth
+                    enabled={settings.value?.audio.output.mode === "vrchat_players" && runtime.capabilities.core?.audio.player_audio.available === true}
+                    proximityEnabled={
+                      (settings.value?.audio.output.mode === "vrchat_players" && runtime.capabilities.core?.audio.player_audio.available === true)
+                      || (settings.value?.audio.output.player_audio?.enabled === true
+                        && settings.value?.vrchat_chatbox?.enabled === true
+                        && runtime.capabilities.core?.chatbox.network_receive.available === true)
+                    }
+                    selectedUserNames={settings.value?.audio.output.player_audio?.selected_user_names}
+                    sourceOverrides={settings.value?.audio.output.player_audio?.source_overrides}
+                    sourceMode={sourceMode(settings.value?.audio.output.player_audio)}
+                    proximity={settings.value?.audio.output.player_audio?.proximity}
+                    viewPriority={settings.value?.audio.output.player_audio?.view_priority ?? { enabled: false, horizontal_fov_deg: 120 }}
+                    defaultLanguages={playerDisplay.defaultLanguages}
+                    preferences={playerDisplay.preferences}
+                    onPreferences={playerDisplay.update}
+                    onSource={(action, speaker) => settings.update(current => applyPlayerSourceAction(current, action, speaker))}
+                    onSourceMode={(mode) => settings.update(current => applyPlayerSourceMode(current, mode))}
+                    onProximityChange={(radius_m) => settings.update(current => applyPlayerProximity(current, radius_m))}
+                    onViewPriorityChange={(enabled, horizontal_fov_deg) => settings.update(current => applyPlayerViewPriority(current, enabled, horizontal_fov_deg))}
+                  />
+                </>
+              }
             />
           }
         >
@@ -330,6 +364,12 @@ export function DesktopShell({
                   focusedSubtitleId={subtitles.focusedSubtitleId}
                 />
               </>
+            )}
+
+            {page === "speakers" && (
+              <Suspense fallback={<PageLoading />}>
+                <SpeakersWorkspace locale={locale} />
+              </Suspense>
             )}
 
             {page === "learning" && features?.learning && (

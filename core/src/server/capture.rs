@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::audio;
-use crate::config::{AppConfig, AsrConfig, QWEN_MANAGED_BACKEND};
+use crate::config::{AppConfig, AsrConfig, LOCAL_STREAMING_BACKEND, QWEN_MANAGED_BACKEND};
 use crate::error::AppError;
 use crate::pipeline::PipelineDependencies;
 use crate::player_audio::{AudioEvent, session::NetworkConsumers};
@@ -165,7 +165,15 @@ fn asr_config_runtime_changed(current: &AsrConfig, candidate: &AsrConfig) -> boo
         return true;
     }
 
-    let backend_config_changed = current.backend != QWEN_MANAGED_BACKEND
+    if (current.backend == LOCAL_STREAMING_BACKEND || candidate.backend == LOCAL_STREAMING_BACKEND)
+        && current.local_streaming != candidate.local_streaming
+    {
+        return true;
+    }
+
+    let is_local =
+        current.backend == QWEN_MANAGED_BACKEND || current.backend == LOCAL_STREAMING_BACKEND;
+    let backend_config_changed = !is_local
         && current.service_settings.get(&current.backend)
             != candidate.service_settings.get(&current.backend);
     backend_config_changed
@@ -180,7 +188,7 @@ fn asr_profile_runtime_config(profile: &crate::config::ApiProfile) -> crate::con
 }
 
 fn active_asr_profile(config: &AsrConfig) -> Option<&crate::config::ApiProfile> {
-    if config.backend == QWEN_MANAGED_BACKEND {
+    if config.backend == QWEN_MANAGED_BACKEND || config.backend == LOCAL_STREAMING_BACKEND {
         return None;
     }
     let profile_id = config.active_profile_id.as_deref()?;
@@ -195,6 +203,7 @@ fn active_asr_profile(config: &AsrConfig) -> Option<&crate::config::ApiProfile> 
 
 pub(crate) fn uses_asr_profile(config: &AppConfig, profile_id: &str) -> bool {
     config.asr.backend != QWEN_MANAGED_BACKEND
+        && config.asr.backend != LOCAL_STREAMING_BACKEND
         && config.asr.active_profile_id.as_deref() == Some(profile_id)
 }
 
@@ -341,11 +350,70 @@ pub(crate) async fn validate_capture_config(
                 "The selected Qwen ASR package is not installed",
             ));
         }
+    } else if config.asr.backend == LOCAL_STREAMING_BACKEND {
+        let engine = config.asr.local_streaming.engine.clone();
+        let installed = state
+            .capture
+            .local_engine
+            .is_model_installed(&engine)
+            .await
+            .map_err(|detail| {
+                api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "local_engine.unavailable",
+                    detail,
+                )
+            })?;
+        if !installed {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "asr.local_streaming.not_installed",
+                format!(
+                    "The selected local streaming ASR model ({engine}) is not installed. Download it first in Recognition settings."
+                ),
+            ));
+        }
     } else {
         let asr = config.asr.clone();
         crate::credentials::blocking(move || crate::asr::validate_cloud_connection(&asr))
             .await
             .map_err(|error| api_error(StatusCode::CONFLICT, "asr.cloud_profile_invalid", error))?;
+    }
+    if config.audio.microphone.mode != "disabled" {
+        let mic_engine = state
+            .content
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| db.speaker_settings().ok())
+            .map(|s| s.microphone_asr_engine)
+            .unwrap_or_else(|| "auto_chinese".into());
+        if matches!(
+            mic_engine.as_str(),
+            "funasr_nano" | "sensevoice_small" | "moonshine_v2_medium"
+        ) {
+            let installed = state
+                .capture
+                .local_engine
+                .is_model_installed(&mic_engine)
+                .await
+                .map_err(|detail| {
+                    api_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "local_engine.unavailable",
+                        detail,
+                    )
+                })?;
+            if !installed {
+                return Err(api_error(
+                    StatusCode::CONFLICT,
+                    "asr.local_streaming.not_installed",
+                    format!(
+                        "The selected microphone ASR model ({mic_engine}) is not installed. Download it first in Recognition settings."
+                    ),
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -405,6 +473,22 @@ fn asr_context_source(state: &CaptureContext) -> crate::asr::AsrContextSource {
     )
 }
 
+pub(crate) fn is_non_chinese_asr(asr: &AsrConfig) -> bool {
+    if asr.backend == LOCAL_STREAMING_BACKEND {
+        matches!(
+            asr.local_streaming.engine.as_str(),
+            "parakeet_tdt_en"
+                | "parakeet_tdt_v3_eu"
+                | "moonshine_v2_small_en"
+                | "moonshine_v2_small_ja"
+        ) || (asr.local_streaming.engine == "moonshine_v2_medium"
+            && !asr.language.eq_ignore_ascii_case("zh"))
+    } else {
+        let lang = asr.language.trim().to_ascii_lowercase();
+        !lang.is_empty() && lang != "auto" && !lang.starts_with("zh")
+    }
+}
+
 fn effective_asr_config(config: &AppConfig, source: &str) -> AsrConfig {
     let mut asr = config.asr.clone();
     if crate::providers::is_live_translation(&asr.backend) {
@@ -418,7 +502,104 @@ fn effective_asr_config(config: &AppConfig, source: &str) -> AsrConfig {
     asr
 }
 
+async fn effective_asr_config_for_capture(
+    state: &CaptureContext,
+    config: &AppConfig,
+    source: &str,
+) -> AsrConfig {
+    let mut asr = effective_asr_config(config, source);
+    if source != "microphone" {
+        return asr;
+    }
+    let mic_engine = state
+        .content
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.speaker_settings().ok())
+        .map(|s| s.microphone_asr_engine)
+        .unwrap_or_else(|| "auto_chinese".into());
+    if mic_engine == "follow" {
+        return asr;
+    }
+    let chosen: Option<&str> = match mic_engine.as_str() {
+        "auto_chinese" => {
+            if !is_non_chinese_asr(&asr) {
+                None
+            } else if state
+                .capture
+                .local_engine
+                .is_model_installed("funasr_nano")
+                .await
+                .unwrap_or(false)
+            {
+                Some("funasr_nano")
+            } else if state
+                .capture
+                .local_engine
+                .is_model_installed("sensevoice_small")
+                .await
+                .unwrap_or(false)
+            {
+                Some("sensevoice_small")
+            } else {
+                None
+            }
+        }
+        "funasr_nano" => Some("funasr_nano"),
+        "sensevoice_small" => Some("sensevoice_small"),
+        "moonshine_v2_medium" => Some("moonshine_v2_medium"),
+        _ => None,
+    };
+    if let Some(engine) = chosen {
+        tracing::info!(
+            speaker_backend = %asr.backend,
+            speaker_engine = %asr.local_streaming.engine,
+            mic_engine = engine,
+            mode = %mic_engine,
+            "Using independent local Chinese-capable ASR model for microphone track"
+        );
+        asr.backend = LOCAL_STREAMING_BACKEND.to_owned();
+        asr.local_streaming.engine = engine.to_owned();
+        asr.language = if engine == "moonshine_v2_medium" {
+            "zh".to_owned()
+        } else {
+            "auto".to_owned()
+        };
+    }
+    asr
+}
+
+pub(crate) async fn reload_microphone_pipeline(state: &CaptureContext) -> ApiResult<()> {
+    let _control = state.capture.capture_control.lock().await;
+    if !state.capture.capture_requested.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let global = state.config.config.read().expect("config lock").clone();
+    let config = state
+        .config
+        .language_session
+        .read()
+        .expect("language session lock")
+        .apply_to(&global);
+    if config.audio.microphone.mode == "disabled" {
+        return Ok(());
+    }
+    let plan = CaptureReloadPlan {
+        microphone: true,
+        ..CaptureReloadPlan::default()
+    };
+    stop_pipelines(state, plan).await;
+    start_pipelines(state, &config, plan).await
+}
+
 fn pipeline_dependencies(state: &CaptureContext) -> PipelineDependencies {
+    let recordings_dir = state
+        .config
+        .config_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("recordings");
     PipelineDependencies::new(
         Arc::clone(&state.content.db),
         state.capture.live_tx.clone(),
@@ -432,7 +613,11 @@ fn pipeline_dependencies(state: &CaptureContext) -> PipelineDependencies {
         Arc::clone(&state.capture.qwen_runtime),
         Arc::clone(&state.capture.model_manager),
     )
+    .with_local_engine(Arc::clone(&state.capture.local_engine))
     .with_room_context(state.capture.room_context.reader())
+    .with_vrcx(state.integrations.vrcx.clone())
+    .with_recordings_dir(recordings_dir)
+    .with_race_arbiter(state.capture.game_ocr.arbiter())
     .with_asr_context_source(asr_context_source(state))
 }
 
@@ -468,7 +653,7 @@ async fn start_speaker_pipeline(
                 )
             })?;
             let status = state.capture.network_session.lock().await.shared_status();
-            return state
+            let device = state
                 .capture
                 .speaker_pipeline
                 .lock()
@@ -479,18 +664,24 @@ async fn start_speaker_pipeline(
                     status,
                     output.trigger_threshold_dbfs,
                     &config.vad,
-                    asr,
-                    pipeline_dependencies(state),
+                    asr.clone(),
+                    pipeline_dependencies(state).with_world_audio_gate(
+                        Arc::clone(&state.capture.player_voice_gate),
+                        false,
+                    ),
                 )
                 .await
-                .map(Some)
                 .map_err(|error| {
                     api_error(
                         StatusCode::SERVICE_UNAVAILABLE,
                         error.code(),
                         error.to_string(),
                     )
-                });
+                })?;
+            if state.integrations.osc.relay().dual_world_audio_enabled {
+                start_dual_world_audio_pipeline(state, config, asr).await;
+            }
+            return Ok(Some(device));
         }
     }
     state
@@ -531,7 +722,7 @@ async fn start_microphone_pipeline(
     let microphone_id = (config.audio.microphone.mode == "device")
         .then_some(config.audio.microphone.device_id)
         .flatten();
-    let asr = effective_asr_config(config, "microphone");
+    let asr = effective_asr_config_for_capture(state, config, "microphone").await;
     state
         .capture
         .microphone_pipeline
@@ -760,13 +951,105 @@ pub(crate) async fn stop_pipelines(state: &CaptureContext, plan: CaptureReloadPl
     match (plan.speaker, plan.microphone) {
         (true, true) => {
             let mut speaker = state.capture.speaker_pipeline.lock().await;
+            let mut world = state.capture.world_audio_pipeline.lock().await;
             let mut microphone = state.capture.microphone_pipeline.lock().await;
-            tokio::join!(speaker.stop(), microphone.stop());
+            tokio::join!(speaker.stop(), world.stop(), microphone.stop());
         }
-        (true, false) => state.capture.speaker_pipeline.lock().await.stop().await,
+        (true, false) => {
+            let mut speaker = state.capture.speaker_pipeline.lock().await;
+            let mut world = state.capture.world_audio_pipeline.lock().await;
+            tokio::join!(speaker.stop(), world.stop());
+        }
         (false, true) => state.capture.microphone_pipeline.lock().await.stop().await,
         (false, false) => {}
     }
+}
+
+async fn start_dual_world_audio_pipeline(
+    state: &CaptureContext,
+    config: &AppConfig,
+    asr: AsrConfig,
+) {
+    let mut world = state.capture.world_audio_pipeline.lock().await;
+    if world.running() {
+        return;
+    }
+    let deps = pipeline_dependencies(state)
+        .with_world_audio_gate(Arc::clone(&state.capture.player_voice_gate), true);
+    let threshold = Some(config.audio.output.trigger_threshold_dbfs);
+    let vrchat_attempt = world
+        .start(
+            config.audio.sample_rate,
+            None,
+            None,
+            Some("VRChat.exe"),
+            threshold,
+            &config.vad,
+            asr.clone(),
+            deps.clone(),
+        )
+        .await;
+    match vrchat_attempt {
+        Ok(device) => {
+            tracing::info!(
+                device = %device.name,
+                "Started dual-path gated world audio pipeline (VRChat process audio)"
+            );
+        }
+        Err(first_err) => {
+            tracing::info!(
+                %first_err,
+                "VRChat process audio unavailable for dual-path world audio; falling back to default system loopback"
+            );
+            if let Err(fallback_err) = world
+                .start(
+                    config.audio.sample_rate,
+                    None,
+                    None,
+                    None,
+                    threshold,
+                    &config.vad,
+                    asr,
+                    deps,
+                )
+                .await
+            {
+                tracing::warn!(
+                    %fallback_err,
+                    "Dual-path gated world audio pipeline could not start"
+                );
+            }
+        }
+    }
+}
+
+pub(crate) async fn sync_dual_world_audio_pipeline(state: &CaptureContext) {
+    let _control = state.capture.capture_control.lock().await;
+    if !state.capture.capture_requested.load(Ordering::SeqCst) {
+        state.capture.world_audio_pipeline.lock().await.stop().await;
+        return;
+    }
+    let global = state.config.config.read().expect("config lock").clone();
+    let config = state
+        .config
+        .language_session
+        .read()
+        .expect("language session lock")
+        .apply_to(&global);
+    let should_run = config.audio.output.mode == "vrchat_players"
+        && state.integrations.osc.relay().dual_world_audio_enabled
+        && state.capture.speaker_pipeline.lock().await.running();
+    let is_running = state.capture.world_audio_pipeline.lock().await.running();
+    if should_run && !is_running {
+        let asr = effective_asr_config(&config, "speaker");
+        start_dual_world_audio_pipeline(state, &config, asr).await;
+    } else if !should_run && is_running {
+        state.capture.world_audio_pipeline.lock().await.stop().await;
+    }
+}
+
+pub(crate) async fn world_audio_running(state: &CaptureContext) -> bool {
+    state.capture.world_audio_pipeline.lock().await.running()
 }
 
 pub(crate) async fn start_pipelines(
@@ -818,6 +1101,7 @@ pub(super) async fn capture_start(
     validate_platform_capture(&global)?;
     if has_audio_sources(&config)
         && config.asr.backend != QWEN_MANAGED_BACKEND
+        && config.asr.backend != LOCAL_STREAMING_BACKEND
         && let Some(profile) = active_asr_profile(&config.asr).cloned()
     {
         tokio::task::spawn_blocking(move || {
@@ -1390,6 +1674,36 @@ mod tests {
         candidate.vrchat_context.include_world_name = false;
 
         assert!(CaptureReloadPlan::between(&current, &candidate).is_empty());
+    }
+
+    #[test]
+    fn detects_non_chinese_asr_configs_for_independent_mic_fallback() {
+        use super::{AsrConfig, LOCAL_STREAMING_BACKEND, is_non_chinese_asr};
+        let mut asr = AsrConfig::default();
+        asr.backend = LOCAL_STREAMING_BACKEND.into();
+        asr.local_streaming.engine = "parakeet_tdt_en".into();
+        assert!(is_non_chinese_asr(&asr));
+
+        asr.local_streaming.engine = "moonshine_v2_small_ja".into();
+        assert!(is_non_chinese_asr(&asr));
+
+        asr.local_streaming.engine = "funasr_nano".into();
+        assert!(!is_non_chinese_asr(&asr));
+
+        asr.local_streaming.engine = "sensevoice_small".into();
+        assert!(!is_non_chinese_asr(&asr));
+
+        asr.local_streaming.engine = "moonshine_v2_medium".into();
+        asr.language = "en".into();
+        assert!(is_non_chinese_asr(&asr));
+        asr.language = "zh".into();
+        assert!(!is_non_chinese_asr(&asr));
+
+        asr.backend = SERVICE_OPENAI_REALTIME.into();
+        asr.language = "auto".into();
+        assert!(!is_non_chinese_asr(&asr));
+        asr.language = "en".into();
+        assert!(is_non_chinese_asr(&asr));
     }
 
     #[test]

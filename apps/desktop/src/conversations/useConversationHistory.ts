@@ -14,6 +14,7 @@ import {
 } from "../subtitles/subtitle-stream";
 import { clearTranslationPartial } from "../core-client/realtime-state";
 import type {
+  SpeakerIdentity,
   Subtitle,
   SubtitleTranslation,
 } from "../subtitles/types";
@@ -297,6 +298,23 @@ export function useConversationHistory({
     setSubtitles((current) => upsertSubtitleHistory(current, subtitle));
   }, []);
 
+  const subtitlesSpeakerUpdated = useCallback((
+    subtitleIds: number[],
+    speaker: SpeakerIdentity,
+  ) => {
+    if (!subtitleIds.length) return;
+    const targets = new Set(subtitleIds);
+    setSubtitles((current) => {
+      let changed = false;
+      const next = current.map((item) => {
+        if (item.id === null || !targets.has(item.id)) return item;
+        changed = true;
+        return { ...item, speaker };
+      });
+      return changed ? next : current;
+    });
+  }, []);
+
   const translationStarted = useCallback((subtitleId: number) => {
     setSubtitles((current) => withoutTranslationPartial(current, subtitleId));
     setTranslatingSubtitleIds((current) => current.includes(subtitleId)
@@ -369,6 +387,7 @@ export function useConversationHistory({
     refreshOpenConversation,
     loadOlderSubtitles,
     receiveSubtitle,
+    subtitlesSpeakerUpdated,
     translationStarted,
     translationCompleted,
     translationFailed,

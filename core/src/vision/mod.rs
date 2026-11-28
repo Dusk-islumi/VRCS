@@ -159,7 +159,9 @@ impl VisionService {
         let api_key = credential(profile)?;
         let question_asr = snapshot.asr.clone();
         crate::asr::validate_question_backend(&question_asr)?;
-        if question_asr.backend != crate::config::QWEN_MANAGED_BACKEND {
+        if question_asr.backend != crate::config::QWEN_MANAGED_BACKEND
+            && question_asr.backend != crate::config::LOCAL_STREAMING_BACKEND
+        {
             crate::asr::validate_cloud_connection(&question_asr)?;
         }
         let silence_seconds = if question_asr.backend == providers::SERVICE_FUN_ASR_REALTIME {
@@ -196,9 +198,13 @@ impl VisionService {
             let _qwen_lease = qwen_lease;
             let result = async {
             let work = crate::asr::recognize_live_question(
-                question_asr, reader, silence_seconds,
+                question_asr,
+                reader,
+                silence_seconds,
                 question_runtime,
-                Arc::clone(&service.state.capture.model_manager), task_draft,
+                Arc::clone(&service.state.capture.model_manager),
+                Arc::clone(&service.state.capture.local_engine),
+                task_draft,
             );
             tokio::pin!(work);
             let started = std::time::Instant::now();

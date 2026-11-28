@@ -42,6 +42,16 @@ impl RuntimeAssembly {
         database
             .set_subtitle_history_max_bytes(plan.config.storage.subtitle_history_max_bytes)
             .map_err(|error| format!("Failed to apply subtitle history storage quota: {error}"))?;
+        // 每次新启动 VRCS 时，若上一次活跃对话已有发言内容且开启了自动新对话，则开启干净的新会话。
+        #[cfg(not(test))]
+        if database
+            .speaker_settings()
+            .map(|s| s.auto_new_conversation)
+            .unwrap_or(true)
+            && let Err(error) = database.rotate_conversation_if_non_empty(None)
+        {
+            tracing::warn!(%error, "Could not auto-start a fresh conversation on startup");
+        }
 
         let (vad_runtime, vad_prepare_task) = prepare_vad(&plan, preparation).await;
         let shared_ocr_directory = crate::ocr::model_directory(&plan.asr_model_dir);
@@ -82,6 +92,9 @@ impl RuntimeAssembly {
             Arc::clone(&db),
             domain_events.clone(),
         );
+        if let Ok(relay) = db.lock().expect("database lock").osc_relay_settings() {
+            osc.update_relay(relay);
+        }
         let subtitle_output = subtitle_output::SubtitleLifecyclePublisher::with_domain_events(
             subtitles_tx,
             translation_tx,
@@ -98,12 +111,17 @@ impl RuntimeAssembly {
             Arc::clone(&config_runtime.download_sources),
         )?);
         let plamo_runtime = Arc::new(translation::PlamoRuntime::new(qwen_runtime_dir.clone()));
-        let translation_service =
-            Arc::new(translation::TranslationService::with_local_translation(
+        let hy_mt_runtime = Arc::new(translation::HyMtRuntime::new(qwen_runtime_dir.clone()));
+        let local_engine = crate::local_engine::LocalEngineRuntime::new(plan.asr_model_dir.clone());
+        let translation_service = Arc::new(
+            translation::TranslationService::with_local_translation(
                 Arc::clone(&glossary),
                 Arc::clone(&plamo_runtime),
                 Arc::clone(&local_translation_models),
-            )?);
+            )?
+            .with_hy_mt_runtime(hy_mt_runtime)
+            .with_local_engine(Arc::clone(&local_engine)),
+        );
         let learning_service = Arc::new(learning::LearningService::new()?);
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -150,6 +168,7 @@ impl RuntimeAssembly {
 
         let capture_runtime = CaptureRuntime::new(CaptureRuntimeInput {
             qwen_runtime_dir,
+            local_engine,
             live_tx,
             vad_runtime: vad_runtime.clone(),
             model_manager: Arc::clone(&model_manager),

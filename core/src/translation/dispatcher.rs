@@ -6,8 +6,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
 use tokio::task::JoinSet;
 
 use crate::config::{
-    ApiProfile, AppConfig, TranslationBackend, TranslationPromptConfig, TranslationTargetConfig,
-    VrchatContextConfig,
+    ApiProfile, AppConfig, TranslationPromptConfig, TranslationTargetConfig, VrchatContextConfig,
 };
 use crate::db::Database;
 use crate::db::conversations::{CatalogRefresh, ConversationCatalog};
@@ -30,6 +29,7 @@ fn retry_delay(error: &super::TranslationError) -> Option<Duration> {
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+    use crate::config::TranslationBackend;
     use std::collections::HashSet;
 
     #[test]
@@ -283,7 +283,7 @@ fn resources(job: &TranslationJob) -> (usize, usize) {
     let local = job
         .targets
         .iter()
-        .filter(|target| target.backend == TranslationBackend::PlamoLocal)
+        .filter(|target| target.backend.is_local())
         .count();
     (job.targets.len() - local, local)
 }
@@ -449,7 +449,7 @@ impl TranslationDispatcher {
                     let player_id = player(&job).map(str::to_owned);
                     let shared_context = Arc::new(tokio::sync::OnceCell::new());
                     for (index, target) in job.targets.iter().cloned().enumerate() {
-                        let budget = if target.backend == TranslationBackend::PlamoLocal {
+                        let budget = if target.backend.is_local() {
                             &local
                         } else {
                             &remote

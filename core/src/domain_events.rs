@@ -112,6 +112,21 @@ impl DomainEventHub {
         });
     }
 
+    #[cfg(any(windows, target_os = "linux", test))]
+    pub fn subtitles_speaker_updated(
+        &self,
+        subtitle_ids: &[i64],
+        speaker: &crate::models::SpeakerIdentity,
+    ) {
+        self.publish_ui_and_external(|| {
+            let mut payload = json!({ "speaker": speaker });
+            if !subtitle_ids.is_empty() {
+                payload["subtitle_ids"] = json!(subtitle_ids);
+            }
+            DomainEvent::new("asr.speaker_updated", &speaker.id, "speaker", payload)
+        });
+    }
+
     pub fn asr_final(&self, message_id: &str, subtitle: &Subtitle) {
         self.publish_ui_and_external(|| {
             DomainEvent::new(

@@ -19,6 +19,8 @@ mod openai_compatible;
 pub mod openrouter;
 mod reasoning;
 
+pub(crate) use alibaba::base_url as alibaba_base_url;
+
 #[derive(Debug, Clone)]
 pub struct LlmRequest<'a> {
     pub model: &'a str,
@@ -340,6 +342,17 @@ impl LlmClient {
             }
             providers::GROQ_PROVIDER | providers::DEEPSEEK_PROVIDER | providers::MIMO_PROVIDER => {
                 openai_compatible::list_model_catalog(&self.http, profile, api_key).await?
+            }
+            providers::TENCENT_TOKENHUB_PROVIDER => {
+                let mut catalog = openai_compatible::list_model_catalog(&self.http, profile, api_key)
+                    .await
+                    .unwrap_or_default();
+                for hy_model in ["hy-mt2-lite", "hy-mt2-pro", "hy-mt2-plus"] {
+                    if !catalog.models.iter().any(|m| m == hy_model) {
+                        catalog.models.insert(0, hy_model.to_owned());
+                    }
+                }
+                catalog
             }
             _ => model_catalog::ModelCatalog {
                 models: self.list_provider_models(profile, api_key).await?,

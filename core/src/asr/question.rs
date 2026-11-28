@@ -1,12 +1,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::config::{AsrConfig, QWEN_MANAGED_BACKEND};
+use crate::config::{AsrConfig, LOCAL_STREAMING_BACKEND, QWEN_MANAGED_BACKEND};
 use crate::providers::{self, ServiceAdapter};
 
 use super::{
     CloudEvent, CloudRecognitionSession, ModelManager, QwenRuntime, SharedAudio, share_audio,
-    spawn_cloud_recognition_session, spawn_managed_qwen_session,
+    spawn_cloud_recognition_session, spawn_local_streaming_session, spawn_managed_qwen_session,
 };
 
 const MIN_SPEECH_POWER: f64 = 1e-8;
@@ -31,7 +31,7 @@ pub(super) fn validate_audio(samples: &[f32]) -> Result<(), String> {
 }
 
 pub(crate) fn validate_backend(config: &AsrConfig) -> Result<(), String> {
-    if config.backend == QWEN_MANAGED_BACKEND {
+    if config.backend == QWEN_MANAGED_BACKEND || config.backend == LOCAL_STREAMING_BACKEND {
         return Ok(());
     }
     let (_, service) = providers::recognition_service(&config.backend)
@@ -41,6 +41,7 @@ pub(crate) fn validate_backend(config: &AsrConfig) -> Result<(), String> {
         | ServiceAdapter::MimoTranscription
         | ServiceAdapter::QwenRealtime
         | ServiceAdapter::FunAsrRealtime
+        | ServiceAdapter::ElevenLabsRealtime
         | ServiceAdapter::QwenLiveTranslate
         | ServiceAdapter::OpenAiRealtimeTranslate => Ok(()),
         ServiceAdapter::GeminiLiveTranslate => Err(
@@ -104,6 +105,7 @@ pub(crate) async fn recognize_live_question(
     silence_seconds: f64,
     runtime: Arc<QwenRuntime>,
     manager: Arc<ModelManager>,
+    local_engine: Arc<crate::local_engine::LocalEngineRuntime>,
     draft: QuestionDraft,
 ) -> Result<String, String> {
     validate_backend(&config)?;
@@ -117,6 +119,8 @@ pub(crate) async fn recognize_live_question(
     }
     let session = if config.backend == QWEN_MANAGED_BACKEND {
         spawn_managed_qwen_session(config, runtime, manager).await?
+    } else if config.backend == LOCAL_STREAMING_BACKEND {
+        spawn_local_streaming_session(config, local_engine).await?
     } else {
         spawn_cloud_recognition_session(config, silence_seconds).await?
     };
@@ -173,6 +177,45 @@ pub(super) async fn recognize_live_session(
             let text = recognize_snapshot(upload, share_audio(samples), false).await?;
             *draft.lock().expect("question draft lock") = text.clone();
             Ok(text)
+        }
+        CloudRecognitionSession::LocalStream(local) => {
+            let mut power_sum = 0.0_f64;
+            let mut sample_count = 0usize;
+            while let Some(chunk) = reader.next().await? {
+                for &sample in chunk.iter() {
+                    if !sample.is_finite() {
+                        return Err("Question audio contains non-finite samples".into());
+                    }
+                    power_sum += f64::from(sample).powi(2);
+                }
+                sample_count += chunk.len();
+                local.send(share_audio(chunk)).await?;
+            }
+            if sample_count == 0 {
+                return Err("Question audio is empty".into());
+            }
+            if power_sum / sample_count as f64 <= MIN_SPEECH_POWER {
+                return Err("Question audio is silent".into());
+            }
+            local.commit(true).await?;
+            let mut transcript = Transcript::default();
+            let mut events = Vec::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            while tokio::time::Instant::now() < deadline {
+                match tokio::time::timeout(Duration::from_secs(5), local.recv()).await {
+                    Ok(Some(event)) => {
+                        transcript.update(&event);
+                        *draft.lock().expect("question draft lock") = transcript.draft();
+                        let done = matches!(event, CloudEvent::Final { .. } | CloudEvent::Failed { .. });
+                        events.push(event);
+                        if done {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            merge_finals(events)
         }
     }
 }
@@ -241,6 +284,19 @@ pub(super) async fn recognize_session(
                     break events;
                 }
             }
+        }
+        CloudRecognitionSession::LocalStream(local) => {
+            local.send(samples).await?;
+            local.commit(true).await?;
+            let mut events = Vec::new();
+            while let Some(event) = local.recv().await {
+                let done = matches!(event, CloudEvent::Final { .. } | CloudEvent::Failed { .. });
+                events.push(event);
+                if done {
+                    break;
+                }
+            }
+            events
         }
     };
     merge_finals(events)
