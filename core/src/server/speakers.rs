@@ -10,7 +10,7 @@ use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::db::speakers::{SceneMember, SpeakerProfilePatch, SpeakerSettings};
+use crate::mod_ext::db::speakers::{SceneMember, SpeakerProfilePatch, SpeakerSettings};
 use crate::models::{Subtitle, SubtitleTranslation, now_iso8601};
 use crate::pipeline::capture_scene_context;
 
@@ -399,7 +399,7 @@ async fn sync_wav_voiceprints_into_profile(
             continue;
         };
         let Ok(Ok((samples, sample_rate))) =
-            tokio::task::spawn_blocking(move || crate::db::speakers::read_wav_pcm_f32(&full_path))
+            tokio::task::spawn_blocking(move || crate::mod_ext::db::speakers::read_wav_pcm_f32(&full_path))
                 .await
         else {
             continue;
@@ -526,7 +526,7 @@ pub(super) async fn assign_subtitle(
                 };
                 let Ok(Ok((samples, sample_rate))) =
                     tokio::task::spawn_blocking(move || {
-                        crate::db::speakers::read_wav_pcm_f32(&full_path)
+                        crate::mod_ext::db::speakers::read_wav_pcm_f32(&full_path)
                     })
                     .await
                 else {
@@ -540,10 +540,10 @@ pub(super) async fn assign_subtitle(
                 else {
                     continue;
                 };
-                let Some(norm_emb) = crate::db::speakers::l2_normalize(&emb) else {
+                let Some(norm_emb) = crate::mod_ext::db::speakers::l2_normalize(&emb) else {
                     continue;
                 };
-                if crate::db::speakers::cosine_similarity(&centroid, &norm_emb) >= threshold {
+                if crate::mod_ext::db::speakers::cosine_similarity(&centroid, &norm_emb) >= threshold {
                     let pid_m = pid.clone();
                     let id_m = speaker_identity.clone();
                     let sids_m = sids.clone();
@@ -688,7 +688,7 @@ pub(super) async fn export_conversation_audio(
         .collect();
     let gap_ms = query.gap_ms.min(2_000);
     let wav_bytes = tokio::task::spawn_blocking(move || {
-        crate::db::speakers::stitch_wav_files(&full_paths, 16_000, gap_ms)
+        crate::mod_ext::db::speakers::stitch_wav_files(&full_paths, 16_000, gap_ms)
     })
     .await
     .map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, "speakers.audio_export_failed", err.to_string()))?
@@ -732,7 +732,7 @@ pub(super) async fn export_speaker_audio(
         .collect();
     let gap_ms = query.gap_ms.min(2_000);
     let wav_bytes = tokio::task::spawn_blocking(move || {
-        crate::db::speakers::stitch_wav_files(&full_paths, 16_000, gap_ms)
+        crate::mod_ext::db::speakers::stitch_wav_files(&full_paths, 16_000, gap_ms)
     })
     .await
     .map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, "speakers.audio_export_failed", err.to_string()))?
@@ -926,7 +926,7 @@ pub(super) async fn identify_test(
             let saved = db.add_subtitle(&subtitle)?;
             let sid = saved.id.expect("saved subtitle id");
             if db.speaker_settings()?.save_audio_recordings
-                && let Ok(rel_path) = crate::db::speakers::save_utterance_wav(
+                && let Ok(rel_path) = crate::mod_ext::db::speakers::save_utterance_wav(
                     &recordings_dir,
                     saved.conversation_id.as_deref().unwrap_or("default"),
                     sid,

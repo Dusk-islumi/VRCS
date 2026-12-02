@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::Database;
+use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::{SpeakerIdentity, SubtitleTranslation, now_iso8601};
 
@@ -574,7 +574,7 @@ pub(crate) fn save_utterance_wav(
 impl Database {
     pub fn speaker_settings(&self) -> AppResult<SpeakerSettings> {
         let row = self
-            .conn
+            .conn()
             .query_row(
                 "SELECT enabled, match_threshold, save_audio_recordings, auto_new_conversation, microphone_asr_engine
                  FROM speaker_settings WHERE singleton = 1",
@@ -605,7 +605,7 @@ impl Database {
             auto_new_conversation: settings.auto_new_conversation,
             microphone_asr_engine: sanitize_mic_asr_engine(&settings.microphone_asr_engine),
         };
-        self.conn.execute(
+        self.conn().execute(
             "INSERT INTO speaker_settings(singleton, enabled, match_threshold, save_audio_recordings, auto_new_conversation, microphone_asr_engine)
              VALUES (1, ?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(singleton) DO UPDATE SET
@@ -627,7 +627,7 @@ impl Database {
 
     pub fn osc_relay_settings(&self) -> AppResult<crate::osc::OscRelaySettings> {
         let raw: Option<String> = self
-            .conn
+            .conn()
             .query_row(
                 "SELECT settings_json FROM osc_relay_settings WHERE singleton = 1",
                 [],
@@ -646,7 +646,7 @@ impl Database {
         let cleaned = settings.sanitized();
         let json = serde_json::to_string(&cleaned)
             .map_err(|err| AppError::internal(format!("Could not serialize OSC relay settings: {err}")))?;
-        self.conn.execute(
+        self.conn().execute(
             "INSERT INTO osc_relay_settings(singleton, settings_json)
              VALUES (1, ?1)
              ON CONFLICT(singleton) DO UPDATE SET settings_json = excluded.settings_json",
@@ -706,7 +706,7 @@ impl Database {
              ORDER BY p.last_seen_at DESC, p.created_at DESC"
         };
 
-        let mut stmt = self.conn.prepare(sql)?;
+        let mut stmt = self.conn().prepare(sql)?;
         let mapper = |row: &rusqlite::Row<'_>| {
             Ok(SpeakerProfileSummary {
                 id: row.get(0)?,
@@ -735,7 +735,7 @@ impl Database {
     }
 
     pub fn speaker_profile(&self, id: &str) -> AppResult<Option<SpeakerProfileSummary>> {
-        self.conn
+        self.conn()
             .query_row(
                 "SELECT p.id, p.display_name, p.vrchat_user_id, p.notes, p.color,
                         p.sample_count, p.embedding IS NOT NULL,
@@ -789,13 +789,13 @@ impl Database {
         let user_id = normalize_vrchat_user_id(vrchat_user_id);
         let notes = notes.unwrap_or_default().trim().chars().take(1000).collect::<String>();
         let count: i64 =
-            self.conn
+            self.conn()
                 .query_row("SELECT COUNT(*) FROM speaker_profiles", [], |row| row.get(0))?;
         let chosen_color = clean_opt_text(color, 32)
             .unwrap_or_else(|| SPEAKER_COLORS[(count as usize) % SPEAKER_COLORS.len()].to_owned());
         let id = format!("spk_{}", uuid::Uuid::new_v4().simple());
         let now = now_iso8601();
-        self.conn.execute(
+        self.conn().execute(
             "INSERT INTO speaker_profiles(
                 id, display_name, vrchat_user_id, notes, color, embedding,
                 sample_count, last_world_name, created_at, updated_at, last_seen_at
@@ -837,7 +837,7 @@ impl Database {
         let identity_json =
             serde_json::to_string(&identity).expect("serializable speaker identity");
 
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn().unchecked_transaction()?;
         tx.execute(
             "UPDATE speaker_profiles
              SET display_name = ?1, vrchat_user_id = ?2, notes = ?3, color = ?4, updated_at = ?5
@@ -857,7 +857,7 @@ impl Database {
     }
 
     pub fn delete_speaker_profile(&self, id: &str) -> AppResult<bool> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn().unchecked_transaction()?;
         tx.execute(
             "UPDATE subtitles SET speaker_profile_id = NULL WHERE speaker_profile_id = ?1",
             params![id],
@@ -910,7 +910,7 @@ impl Database {
         let identity_json =
             serde_json::to_string(&identity).expect("serializable speaker identity");
 
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn().unchecked_transaction()?;
         tx.execute(
             "UPDATE speaker_profiles
              SET vrchat_user_id = ?1,
@@ -968,7 +968,7 @@ impl Database {
             None => (inc, 1),
         };
         let now = now_iso8601();
-        self.conn.execute(
+        self.conn().execute(
             "UPDATE speaker_profiles
              SET embedding = ?1,
                  sample_count = ?2,
@@ -986,7 +986,7 @@ impl Database {
         conversation_id: &str,
     ) -> AppResult<ConversationAudioSummary> {
         let conv_title: String = self
-            .conn
+            .conn()
             .query_row(
                 "SELECT COALESCE(custom_title, summary_title, automatic_title, 'Conversation')
                  FROM conversations WHERE id = ?1",
@@ -996,7 +996,7 @@ impl Database {
             .optional()?
             .unwrap_or_else(|| "Conversation".into());
 
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT s.id, s.source, s.speaker_profile_id, s.audio_path,
                     p.display_name, p.color, (p.embedding IS NOT NULL), COALESCE(p.sample_count, 0)
              FROM subtitles AS s
@@ -1123,7 +1123,7 @@ impl Database {
         speaker_keys: Option<&[String]>,
     ) -> AppResult<(String, Vec<String>)> {
         let conv_title: String = self
-            .conn
+            .conn()
             .query_row(
                 "SELECT COALESCE(custom_title, summary_title, automatic_title, 'conversation')
                  FROM conversations WHERE id = ?1",
@@ -1137,7 +1137,7 @@ impl Database {
             .filter(|keys| !keys.is_empty())
             .map(|keys| keys.iter().map(String::as_str).collect());
 
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT source, speaker_profile_id, audio_path
              FROM subtitles
              WHERE conversation_id = ?1
@@ -1184,7 +1184,7 @@ impl Database {
             .speaker_profile(profile_id)?
             .ok_or_else(|| AppError::validation("Speaker profile not found"))?;
         let world_filter = clean_opt_text(world_name, 128);
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT audio_path
              FROM subtitles
              WHERE speaker_profile_id = ?1
@@ -1229,14 +1229,14 @@ impl Database {
             .map_err(|err| AppError::internal(format!("Could not serialize speaker: {err}")))?;
 
         let mut stmt = if from_key == "unassigned" {
-            self.conn.prepare(
+            self.conn().prepare(
                 "SELECT id, audio_path FROM subtitles
                  WHERE conversation_id = ?1 AND source <> 'microphone' AND source <> 'world'
                    AND speaker_profile_id IS NULL
                  ORDER BY id ASC",
             )?
         } else {
-            self.conn.prepare(
+            self.conn().prepare(
                 "SELECT id, audio_path FROM subtitles
                  WHERE conversation_id = ?1 AND speaker_profile_id = ?2
                  ORDER BY id ASC",
@@ -1259,7 +1259,7 @@ impl Database {
         let mut updated_ids = Vec::with_capacity(items.len());
         let mut audio_paths = Vec::new();
         for (sid, ap) in &items {
-            self.conn.execute(
+            self.conn().execute(
                 "UPDATE subtitles SET speaker_profile_id = ?1, speaker = ?2 WHERE id = ?3",
                 params![to_profile_id, &speaker_json, sid],
             )?;
@@ -1277,7 +1277,7 @@ impl Database {
         &self,
         subtitle_id: i64,
     ) -> AppResult<Option<(String, Option<String>, Option<String>)>> {
-        self.conn
+        self.conn()
             .query_row(
                 "SELECT conversation_id, speaker_profile_id, audio_path
                  FROM subtitles WHERE id = ?1",
@@ -1293,7 +1293,7 @@ impl Database {
         conversation_id: &str,
         profile_id: &str,
     ) -> AppResult<Vec<i64>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT id FROM subtitles
              WHERE conversation_id = ?1 AND speaker_profile_id = ?2
              ORDER BY id ASC",
@@ -1305,7 +1305,7 @@ impl Database {
     }
 
     pub fn recent_profile_subtitle_ids(&self, profile_id: &str, limit: usize) -> AppResult<Vec<i64>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT id FROM subtitles
              WHERE speaker_profile_id = ?1
              ORDER BY id DESC
@@ -1323,7 +1323,7 @@ impl Database {
         exclude_subtitle_id: i64,
         limit: usize,
     ) -> AppResult<Vec<(i64, String)>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT id, audio_path FROM subtitles
              WHERE conversation_id = ?1
                AND id <> ?2
@@ -1354,7 +1354,7 @@ impl Database {
     }
 
     fn raw_profile_by_display_name(&self, name: &str) -> AppResult<Option<RawProfile>> {
-        self.conn
+        self.conn()
             .query_row(
                 "SELECT id, display_name, vrchat_user_id, notes, embedding, sample_count, last_world_name
                  FROM speaker_profiles
@@ -1553,7 +1553,7 @@ impl Database {
         let created =
             self.create_speaker_profile(&final_name, clean_uid.as_deref(), None, None)?;
         if let Some(world) = clean_world {
-            let _ = self.conn.execute(
+            let _ = self.conn().execute(
                 "UPDATE speaker_profiles SET last_world_name = ?1 WHERE id = ?2",
                 params![world, &created.id],
             );
@@ -1576,7 +1576,7 @@ impl Database {
         subtitle_id: i64,
         profile_id: Option<&str>,
     ) -> AppResult<Option<SpeakerIdentity>> {
-        let exists = self.conn.query_row(
+        let exists = self.conn().query_row(
             "SELECT EXISTS(SELECT 1 FROM subtitles WHERE id = ?1)",
             params![subtitle_id],
             |row| row.get::<_, bool>(0),
@@ -1600,7 +1600,7 @@ impl Database {
                 Ok(Some(identity))
             }
             None => {
-                self.conn.execute(
+                self.conn().execute(
                     "UPDATE subtitles SET speaker_profile_id = NULL WHERE id = ?1",
                     params![subtitle_id],
                 )?;
@@ -1669,7 +1669,7 @@ impl Database {
                 (Some(prev), None) => (Some(prev.to_vec()), existing.sample_count),
                 (None, None) => (None, existing.sample_count),
             };
-            self.conn.execute(
+            self.conn().execute(
                 "UPDATE speaker_profiles
                  SET display_name = ?1,
                      embedding = ?2,
@@ -1774,7 +1774,7 @@ impl Database {
                         }
                         _ => matched.display_name.clone(),
                     };
-                    self.conn.execute(
+                    self.conn().execute(
                         "UPDATE speaker_profiles
                          SET display_name = ?1,
                              vrchat_user_id = ?2,
@@ -1826,7 +1826,7 @@ impl Database {
         }
 
         if let Some((matched, raw_score)) = best_gray_zone {
-            let _ = self.conn.execute(
+            let _ = self.conn().execute(
                 "UPDATE speaker_profiles SET last_seen_at = ?1 WHERE id = ?2",
                 params![now, &matched.id],
             );
@@ -1869,7 +1869,7 @@ impl Database {
         let color = SPEAKER_COLORS[((next_num - 1) as usize) % SPEAKER_COLORS.len()].to_owned();
         let id = format!("spk_{}", uuid::Uuid::new_v4().simple());
         let sample_count = i64::from(incoming.is_some());
-        self.conn.execute(
+        self.conn().execute(
             "INSERT INTO speaker_profiles(
                 id, display_name, vrchat_user_id, notes, color, embedding,
                 sample_count, last_world_name, created_at, updated_at, last_seen_at
@@ -1952,7 +1952,7 @@ impl Database {
             .clamp(MIN_MATCH_THRESHOLD, MAX_MATCH_THRESHOLD);
 
         // 1) 删除 0 条发言且未手工命名/未绑 VRC/无备注的自动幽灵档案
-        let mut empty_stmt = self.conn.prepare(
+        let mut empty_stmt = self.conn().prepare(
             "SELECT p.id, p.display_name
              FROM speaker_profiles AS p
              WHERE p.vrchat_user_id IS NULL
@@ -2043,7 +2043,7 @@ impl Database {
         }
 
         let remaining_count: i64 =
-            self.conn
+            self.conn()
                 .query_row("SELECT COUNT(*) FROM speaker_profiles", [], |row| row.get(0))?;
 
         Ok(ConsolidateSpeakersReport {
@@ -2067,7 +2067,7 @@ impl Database {
         };
 
         // 统计此人出现过的全部世界
-        let mut world_stmt = self.conn.prepare(
+        let mut world_stmt = self.conn().prepare(
             "SELECT world_name, COUNT(*) AS cnt, MAX(created_at) AS last_seen
              FROM subtitles
              WHERE speaker_profile_id = ?1 AND world_name IS NOT NULL AND world_name <> ''
@@ -2085,7 +2085,7 @@ impl Database {
             .collect::<Result<Vec<_>, _>>()?;
 
         // 统计同场出现的好友（从 room_members JSON 汇总）
-        let mut co_stmt = self.conn.prepare(
+        let mut co_stmt = self.conn().prepare(
             "SELECT room_members FROM subtitles
              WHERE speaker_profile_id = ?1 AND room_members IS NOT NULL AND room_members <> ''
              ORDER BY id DESC LIMIT 400",
@@ -2138,7 +2138,7 @@ impl Database {
             .filter(|q| !q.is_empty())
             .map(|q| format!("%{}%", q.to_lowercase()));
 
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT s.id, s.conversation_id,
                     COALESCE(c.custom_title, c.summary_title, c.automatic_title),
                     s.text, s.language, s.source, s.created_at,
@@ -2203,7 +2203,7 @@ impl Database {
             .map(str::trim)
             .filter(|q| !q.is_empty())
             .map(|q| format!("%{}%", q.to_lowercase()));
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT s.world_name,
                     COUNT(*) AS utterance_count,
                     COUNT(DISTINCT s.speaker_profile_id) AS speaker_count,
@@ -2227,7 +2227,7 @@ impl Database {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
-        let mut sp_stmt = self.conn.prepare(
+        let mut sp_stmt = self.conn().prepare(
             "SELECT DISTINCT p.display_name
              FROM subtitles AS s
              INNER JOIN speaker_profiles AS p ON p.id = s.speaker_profile_id
@@ -2258,7 +2258,7 @@ impl Database {
             .filter(|q| !q.is_empty())
             .map(|q| format!("%{}%", q.to_lowercase()));
 
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT s.id, s.conversation_id,
                     COALESCE(c.custom_title, c.summary_title, c.automatic_title),
                     s.text, s.language, s.source, s.created_at,
@@ -2326,7 +2326,7 @@ impl Database {
     }
 
     fn raw_profile(&self, id: &str) -> AppResult<Option<RawProfile>> {
-        self.conn
+        self.conn()
             .query_row(
                 "SELECT id, display_name, vrchat_user_id, notes, embedding, sample_count, last_world_name
                  FROM speaker_profiles WHERE id = ?1",
@@ -2350,7 +2350,7 @@ impl Database {
     }
 
     fn raw_profile_by_vrchat_uid(&self, uid: &str) -> AppResult<Option<RawProfile>> {
-        self.conn
+        self.conn()
             .query_row(
                 "SELECT id, display_name, vrchat_user_id, notes, embedding, sample_count, last_world_name
                  FROM speaker_profiles WHERE vrchat_user_id = ?1 LIMIT 1",
@@ -2374,7 +2374,7 @@ impl Database {
     }
 
     fn all_raw_profiles_with_embedding(&self) -> AppResult<Vec<RawProfile>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn().prepare(
             "SELECT id, display_name, vrchat_user_id, notes, embedding, sample_count, last_world_name,
                     (CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', substr(last_seen_at, 1, 19)) AS INTEGER))
              FROM speaker_profiles WHERE embedding IS NOT NULL",
@@ -2398,7 +2398,7 @@ impl Database {
     }
 
     fn profile_ordinal(&self, id: &str) -> AppResult<u64> {
-        let idx: i64 = self.conn.query_row(
+        let idx: i64 = self.conn().query_row(
             "SELECT COUNT(*) FROM speaker_profiles
              WHERE created_at <= (SELECT created_at FROM speaker_profiles WHERE id = ?1)",
             params![id],
@@ -2409,14 +2409,14 @@ impl Database {
 
     fn next_speaker_number(&self) -> AppResult<i64> {
         let mut n = self
-            .conn
+            .conn()
             .query_row("SELECT COUNT(*) FROM speaker_profiles", [], |row| {
                 row.get::<_, i64>(0)
             })?
             + 1;
         loop {
             let candidate = format!("发言人 #{n}");
-            let taken = self.conn.query_row(
+            let taken = self.conn().query_row(
                 "SELECT EXISTS(SELECT 1 FROM speaker_profiles WHERE display_name = ?1)",
                 params![candidate],
                 |row| row.get::<_, bool>(0),

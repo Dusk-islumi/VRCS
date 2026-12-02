@@ -62,7 +62,7 @@ pub(super) async fn subtitles(
             "Unsupported subtitle source filter",
         ));
     }
-    let filter = crate::db::subtitle_search::SubtitleSearchFilter {
+    let filter = crate::mod_ext::db::search::SubtitleSearchFilter {
         query: (length > 0).then_some(query),
         speaker_profile_id: clean_opt(input.speaker_profile_id, 128),
         speaker_name: clean_opt(input.speaker_name, 128),

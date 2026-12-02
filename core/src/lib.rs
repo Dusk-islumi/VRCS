@@ -18,6 +18,7 @@ mod learning;
 mod llm;
 mod local_engine;
 mod microphone_monitor;
+pub(crate) mod mod_ext;
 mod models;
 pub mod ocr;
 mod osc;

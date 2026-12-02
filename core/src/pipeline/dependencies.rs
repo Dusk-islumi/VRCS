@@ -1844,7 +1844,7 @@ impl PipelineDependencies {
                 let ids_for_wav = subtitle_ids.clone();
                 let db = Arc::clone(&database);
                 let _ = tokio::task::spawn_blocking(move || {
-                    if let Ok(rel_path) = crate::db::speakers::save_utterance_wav(
+                    if let Ok(rel_path) = crate::mod_ext::db::speakers::save_utterance_wav(
                         &rec_dir,
                         &conv,
                         primary_subtitle_id,
@@ -2299,8 +2299,8 @@ pub(crate) fn split_long_multi_sentence_text(raw: &str) -> Vec<String> {
 pub(crate) fn capture_scene_context(
     vrcx: Option<&crate::vrcx::VrcxIntegration>,
     room: &crate::room_context::RoomContextSnapshot,
-) -> (Option<String>, Vec<crate::db::speakers::SceneMember>) {
-    use crate::db::speakers::SceneMember;
+) -> (Option<String>, Vec<crate::mod_ext::db::speakers::SceneMember>) {
+    use crate::mod_ext::db::speakers::SceneMember;
     let vrcx_room = vrcx.and_then(|v| v.room_snapshot());
     let vrcx_world = vrcx_room
         .as_ref()

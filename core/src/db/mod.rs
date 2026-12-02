@@ -12,9 +12,8 @@ mod chatbox;
 pub(crate) mod conversations;
 mod dictionary;
 mod learning;
-pub(crate) mod speakers;
 mod storage;
-pub(crate) mod subtitle_search;
+mod subtitle_search;
 mod subtitles;
 mod translation_context;
 mod translations;
@@ -26,7 +25,7 @@ const SEED_ENTRIES: [(&str, &str, &str); 4] = [
     ("ありがとう", "ja", "谢谢"),
 ];
 
-const LATEST_SCHEMA_VERSION: u32 = 16;
+const LATEST_SCHEMA_VERSION: u32 = 11;
 
 const MIGRATION_1_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS subtitles (
@@ -181,7 +180,23 @@ impl Database {
         Ok(database)
     }
 
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
+    pub(crate) fn load_subtitles_by_ids(
+        &self,
+        ids: &[i64],
+    ) -> AppResult<std::collections::HashMap<i64, crate::models::Subtitle>> {
+        self.subtitles_by_ids(ids)
+    }
+
     fn initialize(&mut self) -> AppResult<()> {
+        crate::mod_ext::db::reconcile_legacy_mod_user_version(&mut self.conn)?;
         let mut version = self
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?;
@@ -307,103 +322,6 @@ impl Database {
             transaction.commit()?;
         }
 
-        if version < 12 {
-            let transaction = self.conn.transaction()?;
-            transaction.execute_batch(
-                "CREATE TABLE IF NOT EXISTS speaker_profiles (
-                     id TEXT PRIMARY KEY,
-                     display_name TEXT NOT NULL,
-                     vrchat_user_id TEXT,
-                     notes TEXT NOT NULL DEFAULT '',
-                     color TEXT NOT NULL DEFAULT '#60a5fa',
-                     embedding BLOB,
-                     sample_count INTEGER NOT NULL DEFAULT 0,
-                     last_world_name TEXT,
-                     created_at TEXT NOT NULL,
-                     updated_at TEXT NOT NULL,
-                     last_seen_at TEXT NOT NULL
-                 );
-                 CREATE TABLE IF NOT EXISTS speaker_settings (
-                     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-                     enabled INTEGER NOT NULL DEFAULT 1,
-                     match_threshold REAL NOT NULL DEFAULT 0.42
-                 );
-                 INSERT OR IGNORE INTO speaker_settings(singleton, enabled, match_threshold)
-                     VALUES (1, 1, 0.42);",
-            )?;
-            ensure_column(&transaction, "subtitles", "speaker_profile_id", "TEXT")?;
-            ensure_column(&transaction, "subtitles", "world_name", "TEXT")?;
-            ensure_column(&transaction, "subtitles", "room_members", "TEXT")?;
-            transaction.execute_batch(
-                "CREATE INDEX IF NOT EXISTS idx_subtitles_speaker_profile
-                     ON subtitles(speaker_profile_id, id DESC);
-                 CREATE INDEX IF NOT EXISTS idx_subtitles_world_name
-                     ON subtitles(world_name, id DESC);
-                 CREATE INDEX IF NOT EXISTS idx_speaker_profiles_vrchat_uid
-                     ON speaker_profiles(vrchat_user_id)
-                     WHERE vrchat_user_id IS NOT NULL;",
-            )?;
-            transaction.pragma_update(None, "user_version", 12)?;
-            transaction.commit()?;
-        }
-
-        if version < 13 {
-            let transaction = self.conn.transaction()?;
-            ensure_column(&transaction, "subtitles", "audio_path", "TEXT")?;
-            ensure_column(
-                &transaction,
-                "speaker_settings",
-                "save_audio_recordings",
-                "INTEGER NOT NULL DEFAULT 1",
-            )?;
-            ensure_column(
-                &transaction,
-                "speaker_settings",
-                "auto_new_conversation",
-                "INTEGER NOT NULL DEFAULT 1",
-            )?;
-            transaction.pragma_update(None, "user_version", 13)?;
-            transaction.commit()?;
-        }
-
-        if version < 14 {
-            let transaction = self.conn.transaction()?;
-            ensure_column(
-                &transaction,
-                "speaker_settings",
-                "microphone_asr_engine",
-                "TEXT NOT NULL DEFAULT 'auto_chinese'",
-            )?;
-            transaction.pragma_update(None, "user_version", 14)?;
-            transaction.commit()?;
-        }
-
-        if version < 15 {
-            let transaction = self.conn.transaction()?;
-            // 旧默认阈值 (0.50 / 0.56 / 0.64) 对 3D-Speaker CAM++ 在真实游戏/短句音频下偏严，
-            // 会把同一人的短句拆成多个「发言人 #N」；一次性校准到实测最优默认阈值 0.42。
-            transaction.execute(
-                "UPDATE speaker_settings
-                 SET match_threshold = 0.42
-                 WHERE singleton = 1 AND match_threshold >= 0.49",
-                [],
-            )?;
-            transaction.pragma_update(None, "user_version", 15)?;
-            transaction.commit()?;
-        }
-
-        if version < 16 {
-            let transaction = self.conn.transaction()?;
-            transaction.execute_batch(
-                "CREATE TABLE IF NOT EXISTS osc_relay_settings (
-                     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-                     settings_json TEXT NOT NULL
-                 );",
-            )?;
-            transaction.pragma_update(None, "user_version", 16)?;
-            transaction.commit()?;
-        }
-
         self.conn.execute(
             "UPDATE conversations SET title_generation_status = 'failed',
                  title_generation_error_code = 'conversations.title_interrupted',
@@ -424,6 +342,7 @@ impl Database {
             )?;
         }
         seed_tx.commit()?;
+        crate::mod_ext::db::migrate_mod_schema(&mut self.conn)?;
         Ok(())
     }
 

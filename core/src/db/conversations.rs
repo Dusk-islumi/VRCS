@@ -79,53 +79,6 @@ impl Database {
         Ok((result, job))
     }
 
-    /// 当当前活跃会话包含真实对话（非 world 标记）时结束旧会话并自动新建一个新会话；
-    /// 若提供了新世界名称，会将其记为新会话的初始自动标题。
-    pub(crate) fn rotate_conversation_if_non_empty(
-        &mut self,
-        initial_title: Option<&str>,
-    ) -> AppResult<Option<ConversationCatalog>> {
-        let clean_title = initial_title
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(64).collect::<String>());
-        let transaction = self.conn.transaction()?;
-        let active = active_conversation(&transaction)?;
-        let real_count: u64 = transaction.query_row(
-            "SELECT COUNT(*) FROM subtitles WHERE conversation_id = ?1 AND source <> 'world'",
-            [&active.id],
-            |row| row.get(0),
-        )?;
-        if real_count > 0 {
-            let now = now_iso8601();
-            transaction.execute(
-                "UPDATE conversations SET ended_at = ?1 WHERE id = ?2",
-                params![now, active.id],
-            )?;
-            let new_id = insert_active(&transaction, &now)?;
-            if let Some(title) = clean_title {
-                transaction.execute(
-                    "UPDATE conversations SET automatic_title = ?1 WHERE id = ?2",
-                    params![title, new_id],
-                )?;
-            }
-            let result = catalog(&transaction)?;
-            transaction.commit()?;
-            Ok(Some(result))
-        } else if let Some(title) = clean_title {
-            let updated = transaction.execute(
-                "UPDATE conversations SET automatic_title = ?1 WHERE id = ?2 AND automatic_title IS NULL",
-                params![title, active.id],
-            )?;
-            let result = (updated > 0).then(|| catalog(&transaction)).transpose()?;
-            transaction.commit()?;
-            Ok(result)
-        } else {
-            transaction.commit()?;
-            Ok(None)
-        }
-    }
-
     pub(crate) fn request_conversation_title(
         &mut self,
         id: &str,
