@@ -24,7 +24,7 @@ import {
 } from "../conversations/conversations";
 import { ConversationIconView } from "../conversations/ConversationSidebarItems";
 import { speakersApi, type SpeakerProfileSummary } from "../speakers/api";
-import { subtitlesApi } from "../subtitles/api";
+import { modSearchApi } from "../mod/search/api";
 import {
   isSubtitleSearchable,
   mergeSubtitleSearchHits,
@@ -175,7 +175,7 @@ export function GlobalSearchModal({
       controllerRef.current = controller;
       setLoading(true);
       try {
-        const page = await subtitlesApi.search(trimmedQuery, {
+        const page = await modSearchApi.search(trimmedQuery, {
           limit: SEARCH_PAGE_SIZE,
           speakerProfileId: selectedSpeaker?.id ?? null,
           source: sourceFilter === "all" ? null : sourceFilter,
@@ -212,7 +212,7 @@ export function GlobalSearchModal({
     controllerRef.current = controller;
     setLoadingMore(true);
     try {
-      const page = await subtitlesApi.search(trimmedQuery, {
+      const page = await modSearchApi.search(trimmedQuery, {
         limit: SEARCH_PAGE_SIZE,
         offset: items.length,
         speakerProfileId: selectedSpeaker?.id ?? null,

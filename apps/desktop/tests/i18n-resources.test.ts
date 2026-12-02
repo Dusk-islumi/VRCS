@@ -5,6 +5,7 @@ import test from "node:test";
 import { createInstance } from "i18next";
 
 import { validateLocalization } from "../../../scripts/check-i18n.mjs";
+import { deepMergeTranslations } from "../src/mod/i18n/register.ts";
 
 type JsonObject = Record<string, unknown>;
 
@@ -15,9 +16,13 @@ const localeNames = readdirSync(localeDirectory)
   .sort();
 
 function loadLocale(name: string): JsonObject {
-  return JSON.parse(
+  const base = JSON.parse(
     readFileSync(new URL(`../src/i18n/locales/${name}.json`, import.meta.url), "utf8"),
   ) as JsonObject;
+  const mod = JSON.parse(
+    readFileSync(new URL(`../src/mod/i18n/locales/${name}.json`, import.meta.url), "utf8"),
+  ) as JsonObject;
+  return { ...base, translation: deepMergeTranslations(base.translation as JsonObject, mod) };
 }
 
 function leaves(value: unknown, prefix = ""): Map<string, string> {

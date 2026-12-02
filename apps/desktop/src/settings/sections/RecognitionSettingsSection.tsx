@@ -108,7 +108,6 @@ export function RecognitionSettingsSection({
           draft={draft}
           disabled={false}
           onUpdateAsr={actions.updateAsr}
-          onUpdateLocalStreaming={actions.updateLocalStreaming}
         />}
         {usesManagedQwen && <ManagedQwenSettings
           draft={draft}

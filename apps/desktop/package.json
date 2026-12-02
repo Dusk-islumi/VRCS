@@ -10,7 +10,7 @@
     "prepare:vulkan": "powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/prepare-vulkan-runtime.ps1",
     "build": "tsc && vite build",
     "typecheck:tests": "tsc -p tsconfig.tests.json",
-    "test": "npm run typecheck:tests && node --test tests/*.test.ts",
+    "test": "npm run typecheck:tests && node --test tests/*.test.ts tests/mod/*.test.ts",
     "tauri": "node ../../scripts/run-tauri.mjs"
   },
   "dependencies": {

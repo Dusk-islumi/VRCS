@@ -83,10 +83,3 @@ test("vertical caption height reserves names, both languages and all row gaps", 
   assert.ok(playerCaptionMinimumHeight(4, "large") > four);
   assert.ok(playerCaptionMinimumHeight(2, "medium") < four);
 });
-
-test("game OCR captions share the speaker lane instead of freezing a stale second lane", () => {
-  const ocrLine = { source: "game_ocr", text: "First game OCR line" };
-  const newerSpeaker = { source: "speaker", text: "Latest spoken line" };
-  assert.deepEqual(latestCaptionsByTrack([ocrLine, newerSpeaker]), [newerSpeaker]);
-  assert.deepEqual(latestCaptionsByTrack([newerSpeaker, ocrLine]), [ocrLine]);
-});

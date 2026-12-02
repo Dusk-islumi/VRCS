@@ -153,20 +153,6 @@ export function useAsrModels({
     }));
   };
 
-  const updateLocalStreaming = (patch: Partial<{ engine: string; threads: number }>) => {
-    draftController.applySettings((current) => ({
-      ...current,
-      asr: {
-        ...current.asr,
-        local_streaming: {
-          engine: current.asr.local_streaming?.engine ?? "sensevoice_small",
-          threads: current.asr.local_streaming?.threads ?? 6,
-          ...patch,
-        },
-      },
-    }));
-  };
-
   const updateVad = <K extends keyof Settings["vad"]>(
     key: K,
     value: Settings["vad"][K],
@@ -248,7 +234,6 @@ export function useAsrModels({
     updateRecognitionSource,
     updateRecognitionService,
     updateManagedQwen,
-    updateLocalStreaming,
     updateVad,
     updateModelDirectory,
     chooseModelDirectory,

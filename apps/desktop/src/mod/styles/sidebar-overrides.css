@@ -1,0 +1,52 @@
+/* VRCS-mod conversation sidebar visual overrides (loaded after upstream conversation-sidebar.css) */
+.conversation-sidebar-header {
+  height: 44px;
+  gap: 6px;
+  padding: 0 2px 0 10px;
+}
+.conversation-sidebar-header > .conversation-sidebar-brand {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conversation-sidebar-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.sidebar-icon-button {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+}
+@media (hover: hover) {
+  .sidebar-icon-button:hover {
+    color: var(--text);
+    background: var(--surface-subtle);
+  }
+}
+.new-conversation-button {
+  height: 42px;
+  flex: 0 0 42px;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: var(--control-shadow);
+  transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, transform 140ms ease-out;
+}
+@media (hover: hover) {
+  .new-conversation-button:hover {
+    color: var(--primary-ink);
+    background: var(--primary-softer);
+    border-color: var(--primary);
+  }
+}

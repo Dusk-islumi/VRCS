@@ -2,6 +2,7 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import * as catalog from "./catalog";
+import { mergeModLocaleTranslation } from "../mod/i18n/register";
 import {
   loadUiLanguagePreference,
   resolveUiLocale,
@@ -16,14 +17,14 @@ async function loadLocaleTranslation(locale: string): Promise<Record<string, unk
     | ((targetLocale: string) => Promise<{ translation: Record<string, unknown> }>)
     | undefined;
   if (typeof loadLocaleResource === "function") {
-    return (await loadLocaleResource(locale)).translation;
+    return mergeModLocaleTranslation(locale, (await loadLocaleResource(locale)).translation);
   }
   const bundled = Reflect.get(catalog, "localeResources") as
     | Record<string, { translation: Record<string, unknown> }>
     | undefined;
   const translation = bundled?.[locale]?.translation;
   if (!translation) throw new Error(`Unsupported locale: ${locale}`);
-  return translation;
+  return mergeModLocaleTranslation(locale, translation);
 }
 
 function applyDocumentLocale(locale: UiLocale): void {

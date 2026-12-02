@@ -74,12 +74,10 @@ export function LocalStreamingSettings({
   draft,
   disabled,
   onUpdateAsr,
-  onUpdateLocalStreaming,
 }: {
   draft: Settings;
   disabled: boolean;
   onUpdateAsr: <K extends keyof Settings["asr"]>(key: K, value: Settings["asr"][K]) => void;
-  onUpdateLocalStreaming: (patch: Partial<{ engine: string; threads: number }>) => void;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "zh-CN";
@@ -117,6 +115,13 @@ export function LocalStreamingSettings({
   }, [anyBusy, downloadingId, loadModels]);
 
   const currentConfig = draft.asr.local_streaming ?? { engine: "sensevoice_small", threads: 6 };
+  const updateLocalStreaming = (patch: Partial<{ engine: string; threads: number }>) => {
+    onUpdateAsr("local_streaming", {
+      engine: currentConfig.engine ?? "sensevoice_small",
+      threads: currentConfig.threads ?? 6,
+      ...patch,
+    });
+  };
   const selectedEngine = currentConfig.engine || "sensevoice_small";
   const activeMeta = models.find((m) => m.id === selectedEngine)
     ?? FALLBACK_ASR_MODELS.find((m) => m.id === selectedEngine)
@@ -139,7 +144,7 @@ export function LocalStreamingSettings({
   });
 
   const handleEngineChange = (nextEngine: string) => {
-    onUpdateLocalStreaming({ engine: nextEngine });
+    updateLocalStreaming({ engine: nextEngine });
     const meta = models.find((m) => m.id === nextEngine)
       ?? FALLBACK_ASR_MODELS.find((m) => m.id === nextEngine);
     if (!meta) return;
@@ -271,7 +276,7 @@ export function LocalStreamingSettings({
             { value: "12", label: "12 Threads (极速)" },
           ]}
           disabled={disabled}
-          onChange={(value) => onUpdateLocalStreaming({ threads: Number(value) || 6 })}
+          onChange={(value) => updateLocalStreaming({ threads: Number(value) || 6 })}
         />
       </div>
     </div>

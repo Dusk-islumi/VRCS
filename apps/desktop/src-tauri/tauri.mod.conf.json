@@ -25,7 +25,7 @@
       "nsis": {
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false,
-        "installerHooks": "installer-hooks.nsh"
+        "installerHooks": "installer-hooks.mod.nsh"
       }
     }
   }

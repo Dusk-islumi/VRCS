@@ -40,7 +40,6 @@ export type RecognitionActions = {
     key: K,
     value: Settings["asr"]["managed_qwen"][K],
   ) => void;
-  updateLocalStreaming: (patch: Partial<{ engine: string; threads: number }>) => void;
   updateVad: <K extends keyof Settings["vad"]>(key: K, value: Settings["vad"][K]) => void;
   setModelDirectoryText: (value: string) => void;
   updateModelDirectory: (value: string) => void;

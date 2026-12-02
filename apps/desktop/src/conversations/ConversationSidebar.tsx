@@ -2,11 +2,8 @@ import { memo, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { MessageSquare, MessageSquarePlus, PanelLeftClose, Search, Trash2 } from "lucide-react";
 import { ConfirmDialog } from "../app/components/ConfirmDialog";
-import {
-  groupConversationsByTime,
-  type ConversationIcon,
-  type ConversationSummary,
-} from "./conversations";
+import type { ConversationIcon, ConversationSummary } from "./conversations";
+import { groupConversationsByTime } from "../mod/conversations/time-groups";
 import {
   DEFAULT_CONVERSATION_SIDEBAR_WIDTH,
   MAX_CONVERSATION_SIDEBAR_WIDTH,

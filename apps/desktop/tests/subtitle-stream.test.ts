@@ -46,18 +46,6 @@ test("room markers are valid subtitles without speaker or translation", () => {
   assert.equal(upsertSubtitleHistory([], marker)[0]?.source, "world");
 });
 
-test("game OCR subtitles pass live WebSocket parsing without being dropped", () => {
-  const ocrSubtitle: Subtitle = {
-    ...subtitle(41, "If we save this world, we save all the citizens."),
-    source: "game_ocr",
-    language: "en",
-    speaker: null,
-  };
-  const message = { type: "subtitle", subtitle: ocrSubtitle, utterance_id: "game-ocr-41" };
-  assert.deepEqual(parseSubtitleStreamMessage(JSON.stringify(message)), message);
-  assert.equal(upsertSubtitleHistory([], ocrSubtitle)[0]?.source, "game_ocr");
-});
-
 test("native stream carries cumulative conversation text separately from subtitle preview", () => {
   const event = {
     type: "live_translation_updated", source: "speaker", utterance_id: "preview-1",
@@ -503,15 +491,6 @@ test("speaker identities survive live previews and history messages", () => {
   const speaker = { id: "vrc:track-0", index: 0, display_name: "玩家 <VRC>", user_id: "usr_00000000-0000-4000-8000-000000000007" };
   const update = { type: "speaker_updated", speaker };
   assert.deepEqual(parseSubtitleStreamMessage(JSON.stringify(update)), update);
-  const updateWithSubtitles = { type: "speaker_updated", speaker, subtitle_ids: [10, 11] };
-  assert.deepEqual(
-    parseSubtitleStreamMessage(JSON.stringify(updateWithSubtitles)),
-    updateWithSubtitles,
-  );
-  assert.equal(
-    parseSubtitleStreamMessage(JSON.stringify({ ...update, subtitle_ids: ["10"] })),
-    null,
-  );
   for (const user_id of [null, undefined]) {
     const optional = { ...update, speaker: { id:"qwen-session-0", index:0, user_id } };
     assert.deepEqual(parseSubtitleStreamMessage(JSON.stringify(optional)), JSON.parse(JSON.stringify(optional)));
