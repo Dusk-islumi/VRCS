@@ -441,6 +441,13 @@
       "expandSidebar": "会話サイドバーを展開",
       "collapseSidebar": "会話サイドバーを折りたたむ",
       "create": "新しい会話",
+      "startNew": "新しい会話を開始",
+      "timeGroups": {
+        "today": "今日",
+        "last7Days": "7 日以内",
+        "last30Days": "30 日以内",
+        "older": "それ以前"
+      },
       "current": "現在",
       "previous": "過去の会話",
       "empty": "過去の会話はありません",
@@ -2687,6 +2694,33 @@
       "unitextDiscovering": "アバター検出待ち…",
       "unitextOff": "オフ",
       "unitextDesc": "VRCS は UniText アバターシェーダー字幕を標準サポートしており、ゲーム字幕 OCR とデュアル・ワールド音声にも対応しました。「設定 → 接続 → UniText」で「相手の音声を含める」を有効にすると、アバターの胸元や横の字幕板に直接表示できます。"
+    },
+    "globalSearch": {
+      "title": "グローバル検索",
+      "openTooltip": "グローバル検索 (Ctrl+K)",
+      "placeholder": "会話・話者・原文・訳文を検索…",
+      "placeholderWithSpeaker": "「{{name}}」の発言からキーワード検索（空欄で一覧表示）…",
+      "clearSpeaker": "話者フィルターを解除",
+      "sourceFilterLabel": "ソースで絞り込み",
+      "sourceAll": "すべて",
+      "sourceSpeaker": "他人の音声",
+      "sourceSelf": "自分",
+      "sourceGameOcr": "ゲーム OCR",
+      "filterBySpeaker": "話者で絞り込み",
+      "bySpeaker": "話者",
+      "guideTitle": "すべての会話を横断検索",
+      "guideDesc": "キーワードで会話や字幕を一括検索できます。上の話者を選ぶと「その人がその言葉を言ったか」をすぐ確認できます。",
+      "sectionSpeakers": "話者 · {{count}} 人",
+      "speakerUtterances": "{{count}} 件の発言",
+      "filterOnlySpeaker": "この人の発言だけ検索",
+      "openProfile": "プロフィールを開く",
+      "sectionConversations": "会話タイトル · {{count}} 件",
+      "sectionSubtitles": "該当する発言 · {{count}} 件を表示",
+      "sectionSpeakerKeywordHits": "「{{name}}」の該当発言 · {{count}} 件を表示",
+      "sectionSpeakerRecent": "「{{name}}」の最近の発言 · {{count}} 件を表示",
+      "speakerNoSay": "「{{name}}」の履歴に「{{query}}」を含む発言は見つかりませんでした。",
+      "speakerNoRecords": "「{{name}}」の発言履歴はまだありません。",
+      "unknownSpeaker": "未設定の話者"
     }
   }
 }

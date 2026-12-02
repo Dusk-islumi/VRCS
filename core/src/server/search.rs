@@ -15,9 +15,25 @@ const MAX_OFFSET: u32 = 10_000;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct SubtitleSearchQuery {
+    #[serde(default)]
     q: String,
+    speaker_profile_id: Option<String>,
+    speaker_name: Option<String>,
+    source: Option<String>,
+    world_name: Option<String>,
     limit: Option<String>,
     offset: Option<String>,
+}
+
+fn clean_opt(value: Option<String>, max_chars: usize) -> Option<String> {
+    value.and_then(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.chars().take(max_chars).collect())
+        }
+    })
 }
 
 pub(super) async fn subtitles(
@@ -26,7 +42,34 @@ pub(super) async fn subtitles(
 ) -> ApiResult<Json<Value>> {
     let query = input.q.trim().to_string();
     let length = query.chars().count();
-    if length == 0 || length > MAX_QUERY_CHARS {
+    if length > MAX_QUERY_CHARS {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "subtitles.search.invalid_query",
+            format!("Search query must contain 1 to {MAX_QUERY_CHARS} characters"),
+        ));
+    }
+    let source = clean_opt(input.source, 32);
+    if let Some(ref src) = source
+        && !matches!(
+            src.as_str(),
+            "microphone" | "speaker" | "game_ocr" | "vrchat_chatbox"
+        )
+    {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "subtitles.search.invalid_source",
+            "Unsupported subtitle source filter",
+        ));
+    }
+    let filter = crate::db::subtitle_search::SubtitleSearchFilter {
+        query: (length > 0).then_some(query),
+        speaker_profile_id: clean_opt(input.speaker_profile_id, 128),
+        speaker_name: clean_opt(input.speaker_name, 128),
+        source,
+        world_name: clean_opt(input.world_name, 128),
+    };
+    if filter.query.is_none() && !filter.has_filters() {
         return Err(api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "subtitles.search.invalid_query",
@@ -36,7 +79,7 @@ pub(super) async fn subtitles(
     let limit = parse_bounded(input.limit.as_deref(), DEFAULT_LIMIT, MAX_LIMIT, "limit")?;
     let offset = parse_bounded(input.offset.as_deref(), 0, MAX_OFFSET, "offset")?;
     let page = db_call(Arc::clone(&state.db), move |db| {
-        db.search_subtitles(&query, limit, offset)
+        db.search_subtitles_filtered(&filter, limit, offset)
     })
     .await
     .map_err(|error| {

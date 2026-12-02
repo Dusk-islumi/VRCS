@@ -90,7 +90,13 @@ function buildMarkdownTranscript(title: string, items: SpeakerTimelineItem[], lo
   return lines.join("\n");
 }
 
-export function SpeakersWorkspace({ locale }: { locale: string }) {
+export function SpeakersWorkspace({
+  locale,
+  initialSpeakerId = null,
+}: {
+  locale: string;
+  initialSpeakerId?: string | null;
+}) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<SidebarTab>("speakers");
   const [profiles, setProfiles] = useState<SpeakerProfileSummary[]>([]);
@@ -149,8 +155,14 @@ export function SpeakersWorkspace({ locale }: { locale: string }) {
   const [loadingList, setLoadingList] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [selectedSpeakerId, setSelectedSpeakerId] = useState<string | null>(null);
+  const [selectedSpeakerId, setSelectedSpeakerId] = useState<string | null>(initialSpeakerId);
   const [selectedWorldName, setSelectedWorldName] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!initialSpeakerId) return;
+    setTab("speakers");
+    setSelectedSpeakerId(initialSpeakerId);
+  }, [initialSpeakerId]);
 
   const [speakerTimeline, setSpeakerTimeline] = useState<SpeakerTimelineResponse | null>(null);
   const [worldFilter, setWorldFilter] = useState<string>("");

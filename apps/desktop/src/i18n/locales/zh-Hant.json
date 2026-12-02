@@ -441,6 +441,13 @@
       "expandSidebar": "展開對話側欄",
       "collapseSidebar": "收起對話側欄",
       "create": "建立新對話",
+      "startNew": "開啟新對話",
+      "timeGroups": {
+        "today": "今天",
+        "last7Days": "7 天內",
+        "last30Days": "30 天內",
+        "older": "更早"
+      },
       "current": "目前",
       "previous": "先前對話",
       "empty": "沒有先前對話",
@@ -2687,6 +2694,33 @@
       "unitextDiscovering": "等待模型連線…",
       "unitextOff": "未開啟",
       "unitextDesc": "VRCS 已內建 UniText 模型 Shader 字幕支援，且已接入遊戲 OCR 與雙路世界音訊。在「設定 → 連線 → UniText」啟用並開啟「包含他人語音」後，裝有 UniText 的模型即可把世界譯文直接顯示在模型身旁／胸前字幕板上。"
+    },
+    "globalSearch": {
+      "title": "全域搜尋",
+      "openTooltip": "全域搜尋 (Ctrl+K)",
+      "placeholder": "搜尋對話、人物、原文或譯文…",
+      "placeholderWithSpeaker": "在「{{name}}」的發言中搜尋關鍵字（留空查看全部）…",
+      "clearSpeaker": "取消人物篩選",
+      "sourceFilterLabel": "依來源篩選",
+      "sourceAll": "全部",
+      "sourceSpeaker": "他人語音",
+      "sourceSelf": "我自己",
+      "sourceGameOcr": "遊戲 OCR",
+      "filterBySpeaker": "依人物篩選",
+      "bySpeaker": "依人物",
+      "guideTitle": "跨對話全域搜尋",
+      "guideDesc": "輸入任意關鍵字搜尋所有對話與字幕；也可以點選上方人物，直接查詢「這個人有沒有說過這句話」。",
+      "sectionSpeakers": "人物 · {{count}} 位",
+      "speakerUtterances": "{{count}} 條發言",
+      "filterOnlySpeaker": "只看 Ta 說過的話",
+      "openProfile": "開啟檔案",
+      "sectionConversations": "對話標題 · {{count}} 筆",
+      "sectionSubtitles": "全部發言記錄 · 已顯示 {{count}} 筆",
+      "sectionSpeakerKeywordHits": "「{{name}}」的相關發言 · 已顯示 {{count}} 筆",
+      "sectionSpeakerRecent": "「{{name}}」的近期發言 · 已顯示 {{count}} 筆",
+      "speakerNoSay": "在「{{name}}」的歷史記錄中，找不到包含「{{query}}」的發言。",
+      "speakerNoRecords": "「{{name}}」目前沒有歷史發言記錄。",
+      "unknownSpeaker": "未命名發言人"
     }
   }
 }

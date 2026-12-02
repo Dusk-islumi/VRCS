@@ -13,6 +13,7 @@ import { WorkspaceFrame } from "./components/WorkspaceFrame";
 import { ChatboxComposer } from "../chatbox/ChatboxComposer";
 import { ConversationSidebar } from "../conversations/ConversationSidebar";
 import { useLiveConversationScroll } from "../conversations/useLiveConversationScroll";
+import { GlobalSearchModal } from "../search/GlobalSearchModal";
 
 import type { SettingsCategory } from "../settings/settings-types";
 import { BottomDock } from "../shell/BottomDock";
@@ -133,10 +134,25 @@ export function DesktopShell({
       && profile.capabilities.supports_text_generation));
   const [sidebarResizing, setSidebarResizing] = useState(false);
   const [visionOpenError, setVisionOpenError] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [initialSpeakerId, setInitialSpeakerId] = useState<string | null>(null);
   const openVision = () => {
     setVisionOpenError(false);
     void openDesktopVision().catch(() => setVisionOpenError(true));
   };
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLocaleLowerCase();
+      if (key === "k" || (key === "f" && page === "live")) {
+        event.preventDefault();
+        setGlobalSearchOpen((current) => (key === "k" ? !current : true));
+      }
+    };
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, [page]);
   const chatboxButtonRef = useRef<HTMLButtonElement | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const previewSidebarWidth = useCallback((width: number) => {
@@ -235,9 +251,7 @@ export function DesktopShell({
             onGenerateTitle={conversations.generateTitle}
             titleConfigured={titleConfigured}
             onOpenTitleSettings={openTitleSettings}
-            onSelectAt={selectConversationAt}
-            onFocusSearch={conversations.search.focus}
-            search={conversations.search}
+            onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
           />
         )}
         {page === "live" && conversations.sidebarOpen && (
@@ -368,7 +382,7 @@ export function DesktopShell({
 
             {page === "speakers" && (
               <Suspense fallback={<PageLoading />}>
-                <SpeakersWorkspace locale={locale} />
+                <SpeakersWorkspace locale={locale} initialSpeakerId={initialSpeakerId} />
               </Suspense>
             )}
 
@@ -517,6 +531,24 @@ export function DesktopShell({
         updater={integrations.updater}
         transcriptionRunning={runtime.health?.capture_requested ?? false}
         hideError={page === "settings"}
+      />
+      <GlobalSearchModal
+        open={globalSearchOpen}
+        coreReady={runtime.ready}
+        conversations={conversations.conversations}
+        onClose={() => setGlobalSearchOpen(false)}
+        onSelectConversation={(conversationId) => {
+          if (page !== "live") setPage("live");
+          selectConversation(conversationId);
+        }}
+        onSelectSubtitle={(conversationId, subtitleId) => {
+          if (page !== "live") setPage("live");
+          selectConversationAt(conversationId, subtitleId);
+        }}
+        onOpenSpeakerProfile={(profileId) => {
+          setInitialSpeakerId(profileId);
+          setPage("speakers");
+        }}
       />
       <UpdateDetailsDialog
         updater={integrations.updater}

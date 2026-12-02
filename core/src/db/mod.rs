@@ -14,7 +14,7 @@ mod dictionary;
 mod learning;
 pub(crate) mod speakers;
 mod storage;
-mod subtitle_search;
+pub(crate) mod subtitle_search;
 mod subtitles;
 mod translation_context;
 mod translations;

@@ -441,6 +441,13 @@
       "expandSidebar": "展开对话侧栏",
       "collapseSidebar": "收起对话侧栏",
       "create": "新建对话",
+      "startNew": "开启新对话",
+      "timeGroups": {
+        "today": "今天",
+        "last7Days": "7 天内",
+        "last30Days": "30 天内",
+        "older": "更早"
+      },
       "current": "当前",
       "previous": "此前对话",
       "empty": "暂无此前对话",
@@ -2687,6 +2694,33 @@
       "unitextDiscovering": "等待模型连接…",
       "unitextOff": "未开启",
       "unitextDesc": "VRCS 已内置 UniText 模型 Shader 字幕支持，并已接入游戏 OCR 与双路世界音频。在「设置 → 连接 → UniText」启用并开启「包含他人语音」后，装有 UniText 的模型可直接把世界译文贴在模型身侧/胸前字幕板上给别人看。"
+    },
+    "globalSearch": {
+      "title": "全局搜索",
+      "openTooltip": "全局搜索 (Ctrl+K)",
+      "placeholder": "搜索对话、人物、原文或译文…",
+      "placeholderWithSpeaker": "在「{{name}}」的发言里搜索关键词（留空查看全部）…",
+      "clearSpeaker": "取消人物筛选",
+      "sourceFilterLabel": "按来源筛选",
+      "sourceAll": "全部",
+      "sourceSpeaker": "他人语音",
+      "sourceSelf": "我自己",
+      "sourceGameOcr": "游戏 OCR",
+      "filterBySpeaker": "按人物筛选",
+      "bySpeaker": "按人物",
+      "guideTitle": "跨对话全局搜索",
+      "guideDesc": "输入任意关键词搜索全部对话与字幕；也可以点击上方人物，直接查找“某个人有没有说过这句话”。",
+      "sectionSpeakers": "人物 · {{count}} 位",
+      "speakerUtterances": "{{count}} 条发言",
+      "filterOnlySpeaker": "只看 Ta 说过的话",
+      "openProfile": "打开档案",
+      "sectionConversations": "对话标题 · {{count}} 条",
+      "sectionSubtitles": "全部发言记录 · 已显示 {{count}} 条",
+      "sectionSpeakerKeywordHits": "「{{name}}」的相关发言 · 已显示 {{count}} 条",
+      "sectionSpeakerRecent": "「{{name}}」的近期发言 · 已显示 {{count}} 条",
+      "speakerNoSay": "在「{{name}}」的历史记录中，没有找到包含「{{query}}」的发言。",
+      "speakerNoRecords": "「{{name}}」暂无历史发言记录。",
+      "unknownSpeaker": "未命名发言人"
     }
   }
 }

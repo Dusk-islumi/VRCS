@@ -86,17 +86,6 @@ export function useConversationWorkspace({
   }, []);
 
   useEffect(() => {
-    if (page !== "live") return;
-    const handleShortcut = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLocaleLowerCase() !== "f") return;
-      event.preventDefault();
-      focusSearch();
-    };
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, [focusSearch, page]);
-
-  useEffect(() => {
     localStorage.setItem(SIDEBAR_OPEN_KEY, String(sidebarOpen));
   }, [sidebarOpen]);
 

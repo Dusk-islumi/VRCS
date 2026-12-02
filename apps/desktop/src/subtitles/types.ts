@@ -46,6 +46,8 @@ export interface SubtitleSearchHit {
   subtitle: Subtitle;
   matched_field: "original" | "translation";
   matched_text: string;
+  world_name?: string | null;
+  speaker_profile_id?: string | null;
 }
 
 export interface SubtitleSearchPage {

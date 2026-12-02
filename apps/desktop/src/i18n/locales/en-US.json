@@ -441,6 +441,13 @@
       "expandSidebar": "Expand conversation sidebar",
       "collapseSidebar": "Collapse conversation sidebar",
       "create": "New conversation",
+      "startNew": "New chat",
+      "timeGroups": {
+        "today": "Today",
+        "last7Days": "Last 7 days",
+        "last30Days": "Last 30 days",
+        "older": "Older"
+      },
       "current": "Current",
       "previous": "Previous",
       "empty": "No previous conversations",
@@ -2687,6 +2694,33 @@
       "unitextDiscovering": "Waiting for avatar…",
       "unitextOff": "Off",
       "unitextDesc": "VRCS already includes UniText avatar shader prop support and now feeds Game OCR and dual-path world audio into it. Enable UniText + Include speaker audio in Settings → Connections → UniText to display subtitles directly on your avatar's shader board."
+    },
+    "globalSearch": {
+      "title": "Global search",
+      "openTooltip": "Global search (Ctrl+K)",
+      "placeholder": "Search conversations, speakers, originals, or translations…",
+      "placeholderWithSpeaker": "Search what {{name}} said (leave empty to list recent)…",
+      "clearSpeaker": "Clear speaker filter",
+      "sourceFilterLabel": "Filter by source",
+      "sourceAll": "All",
+      "sourceSpeaker": "Others",
+      "sourceSelf": "Me",
+      "sourceGameOcr": "Game OCR",
+      "filterBySpeaker": "Filter by speaker",
+      "bySpeaker": "Speaker",
+      "guideTitle": "Search across all conversations",
+      "guideDesc": "Type keywords to search every conversation and subtitle, or pick a speaker above to check whether someone ever said a phrase.",
+      "sectionSpeakers": "Speakers · {{count}}",
+      "speakerUtterances": "{{count}} utterances",
+      "filterOnlySpeaker": "Search only their lines",
+      "openProfile": "Open profile",
+      "sectionConversations": "Conversations · {{count}}",
+      "sectionSubtitles": "Matching lines · {{count}} shown",
+      "sectionSpeakerKeywordHits": "{{name}}'s matching lines · {{count}} shown",
+      "sectionSpeakerRecent": "{{name}}'s recent lines · {{count}} shown",
+      "speakerNoSay": "No records found of {{name}} saying “{{query}}”.",
+      "speakerNoRecords": "No recorded utterances for {{name}} yet.",
+      "unknownSpeaker": "Unnamed speaker"
     }
   }
 }
