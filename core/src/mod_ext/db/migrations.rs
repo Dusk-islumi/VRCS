@@ -1,4 +1,4 @@
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use crate::error::{AppError, AppResult};
 
@@ -23,21 +23,37 @@ INSERT OR IGNORE INTO mod_schema_version(singleton, version) VALUES (1, 0);
 /// into `12..=16` back to upstream `user_version = 11`, recording their corresponding
 /// version (`1..=5`) in `mod_schema_version`.
 ///
-/// Strictly refuses to downgrade any database whose `user_version` is in `12..=16`
-/// unless the exact progressive mod schema signatures for that version are present,
-/// ensuring a future upstream v12+ database is never misidentified or downgraded.
+/// Safety guarantees:
+/// 1. Once `mod_schema_version` exists, dual-version decoupling is complete and
+///    `PRAGMA user_version` is 100% owned by upstream — never downgrade again.
+/// 2. For databases without `mod_schema_version`, strictly requires exact progressive mod
+///    schema signatures for `user_version`, ensuring a future pure upstream v12+ database
+///    is never misidentified or downgraded.
+/// 3. Re-validates inside a `TransactionBehavior::Immediate` transaction to prevent TOCTOU
+///    races on concurrent startup.
 pub(crate) fn reconcile_legacy_mod_user_version(conn: &mut Connection) -> AppResult<()> {
     let user_version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if !(LEGACY_MOD_MIN_USER_VERSION..=LEGACY_MOD_MAX_USER_VERSION).contains(&user_version) {
         return Ok(());
     }
-
+    if table_exists(conn, "mod_schema_version")? {
+        return Ok(());
+    }
     if !matches_legacy_mod_signature(conn, user_version)? {
         return Ok(());
     }
 
-    let inferred_mod_version = user_version - UPSTREAM_BASE_SCHEMA_VERSION;
-    let transaction = conn.transaction()?;
+    let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx_user_version: u32 =
+        transaction.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if !(LEGACY_MOD_MIN_USER_VERSION..=LEGACY_MOD_MAX_USER_VERSION).contains(&tx_user_version)
+        || table_exists(&transaction, "mod_schema_version")?
+        || !matches_legacy_mod_signature(&transaction, tx_user_version)?
+    {
+        return Ok(());
+    }
+
+    let inferred_mod_version = tx_user_version - UPSTREAM_BASE_SCHEMA_VERSION;
     transaction.execute_batch(MOD_SCHEMA_VERSION_DDL)?;
     transaction.execute(
         "UPDATE mod_schema_version
@@ -53,6 +69,28 @@ pub(crate) fn reconcile_legacy_mod_user_version(conn: &mut Connection) -> AppRes
 /// Applies all idempotent VRCS-mod schema migrations tracked in `mod_schema_version`.
 /// Never modifies `PRAGMA user_version`.
 pub(crate) fn migrate_mod_schema(conn: &mut Connection) -> AppResult<()> {
+    // Fast read-only path: avoid write transactions on every startup once up to date.
+    if table_exists(conn, "mod_schema_version")? {
+        use rusqlite::OptionalExtension;
+        if let Some(existing) = conn
+            .query_row(
+                "SELECT version FROM mod_schema_version WHERE singleton = 1",
+                [],
+                |row| row.get::<_, u32>(0),
+            )
+            .optional()?
+        {
+            if existing == LATEST_MOD_SCHEMA_VERSION {
+                return Ok(());
+            }
+            if existing > LATEST_MOD_SCHEMA_VERSION {
+                return Err(AppError::internal(format!(
+                    "Mod database schema version {existing} is newer than supported version {LATEST_MOD_SCHEMA_VERSION}"
+                )));
+            }
+        }
+    }
+
     conn.execute_batch(MOD_SCHEMA_VERSION_DDL)?;
     let version: u32 = conn.query_row(
         "SELECT version FROM mod_schema_version WHERE singleton = 1",
