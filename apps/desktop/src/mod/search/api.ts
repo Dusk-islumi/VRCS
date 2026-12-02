@@ -1,5 +1,22 @@
 import { request } from "../../core-client/transport";
-import type { SubtitleSearchPage } from "../../subtitles/types";
+import { mergeSubtitleSearchHits } from "../../subtitles/subtitle-search";
+import type { SubtitleSearchHit, SubtitleSearchPage } from "../../subtitles/types";
+
+export interface ModSubtitleSearchHit extends SubtitleSearchHit {
+  world_name?: string | null;
+  speaker_profile_id?: string | null;
+}
+
+export interface ModSubtitleSearchPage extends Omit<SubtitleSearchPage, "items"> {
+  items: ModSubtitleSearchHit[];
+}
+
+export function mergeModSubtitleSearchHits(
+  current: ModSubtitleSearchHit[],
+  incoming: ModSubtitleSearchHit[],
+): ModSubtitleSearchHit[] {
+  return mergeSubtitleSearchHits(current, incoming) as ModSubtitleSearchHit[];
+}
 
 export interface ModSubtitleSearchOptions {
   limit?: number;
@@ -33,6 +50,6 @@ export const modSearchApi = {
     if (speakerName?.trim()) params.set("speaker_name", speakerName.trim());
     if (source) params.set("source", source);
     if (worldName?.trim()) params.set("world_name", worldName.trim());
-    return request<SubtitleSearchPage>(`/api/subtitles/search?${params}`, { signal });
+    return request<ModSubtitleSearchPage>(`/api/subtitles/search?${params}`, { signal });
   },
 };

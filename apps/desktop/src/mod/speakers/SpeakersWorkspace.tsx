@@ -23,7 +23,7 @@ import {
   Waves,
 } from "lucide-react";
 
-import { localEngineApi } from "../settings/local-engine-api";
+import { localEngineApi } from "../local-engine-api";
 import {
   speakersApi,
   type LiveSceneInfo,

@@ -1,4 +1,4 @@
-import { rawCoreFetch, request } from "../core-client/transport";
+import { rawCoreFetch, request } from "../../core-client/transport";
 
 export interface SceneMember {
   display_name: string;

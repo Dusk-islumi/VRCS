@@ -2,10 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Mic } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { speakersApi, type SpeakerSettings } from "../../speakers/api";
+import { speakersApi, type SpeakerSettings } from "../speakers/api";
 import { localEngineApi, type LocalEngineModel } from "../local-engine-api";
-import { Select } from "../SettingsControls";
-import type { Settings } from "../types";
+import { Select } from "../../settings/SettingsControls";
+import type { Settings } from "../../settings/types";
 
 const NON_CHINESE_LOCAL_ENGINES = new Set([
   "parakeet_tdt_en",

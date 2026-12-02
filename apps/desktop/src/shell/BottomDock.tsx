@@ -1,8 +1,9 @@
 import type { ReactNode, Ref } from "react";
 import { useTranslation } from "react-i18next";
-import { Eye, GraduationCap, MessageSquare, MessageSquarePlus, Mic, Shrink, SlidersHorizontal, Square, Users } from "lucide-react";
+import { Eye, GraduationCap, MessageSquare, MessageSquarePlus, Mic, Shrink, SlidersHorizontal, Square } from "lucide-react";
 
 import type { Page } from "../app/app-types";
+import { ModDockButtons } from "../mod/shell/ModShellExtensions";
 
 export function BottomDock({ learningAvailable, chatboxAvailable, page, running, chatboxOpen, captureDisabled, captureReason, chatboxDisabled, chatboxButtonRef, onPageChange, onPageIntent, onCompact, onChatbox, onCapture, onVision, visionDisabled, updateAvailable = false }: {
   learningAvailable: boolean;
@@ -27,7 +28,7 @@ export function BottomDock({ learningAvailable, chatboxAvailable, page, running,
   return (
     <nav className={`bottom-dock ${chatboxOpen ? "chatbox-open" : ""}`} aria-label={t("navigation.main")}>
       <DockButton label={t("navigation.live")} active={page === "live"} onClick={() => onPageChange("live")}><MessageSquare /></DockButton>
-      <DockButton label={t("navigation.speakers")} active={page === "speakers"} onIntent={() => onPageIntent?.("speakers")} onClick={() => onPageChange("speakers")}><Users /></DockButton>
+      <ModDockButtons page={page} onPageChange={onPageChange} onPageIntent={onPageIntent} />
       {learningAvailable && <DockButton label={t("navigation.learning")} active={page === "learning"} onIntent={() => onPageIntent?.("learning")} onClick={() => onPageChange("learning")}><GraduationCap /></DockButton>}
       <DockButton label={t("navigation.settings")} active={page === "settings"} badge={updateAvailable} onIntent={() => onPageIntent?.("settings")} onClick={() => onPageChange("settings")}><SlidersHorizontal /></DockButton>
       <i className="dock-divider" aria-hidden="true" />

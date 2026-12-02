@@ -8,10 +8,11 @@ import type {
   VrOcrSettings,
   VrcxSettings,
 } from "../integrations/types";
+import type { ModTranslationBackend } from "../mod/types";
 import type { AsrSettings } from "../providers/types";
 
 export type ModelDownloadSource = "auto" | "official" | "modelscope";
-export type TranslationBackend = "api" | "plamo_local" | "opus_mt_local" | "hy_mt_local";
+export type TranslationBackend = "api" | "plamo_local" | ModTranslationBackend;
 
 export interface Settings {
   schema_version: 46;

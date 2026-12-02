@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { formatReadableSentences } from "../src/subtitles/sentence-format.ts";
+import { formatReadableSentences } from "../../src/mod/subtitles/sentence-format.ts";
 import {
   clearLivePartials,
   getLivePartials,
   publishLivePartial,
-} from "../src/core-client/realtime-state.ts";
+} from "../../src/core-client/realtime-state.ts";
 
 test("formatReadableSentences splits long multi-sentence Helldivers text onto separate lines", () => {
   const input =

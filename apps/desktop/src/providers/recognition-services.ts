@@ -6,30 +6,18 @@ import type {
   ProviderServiceDefinition,
 } from "./types";
 
+import {
+  modRecognitionEngineLabel,
+  modRecognitionSourceValue,
+  selectModRecognitionProfile,
+} from "../mod/asr/recognition-services.ts";
+
 export const MANAGED_QWEN_RECOGNITION_SOURCE = "managed_qwen";
-export const LOCAL_STREAMING_RECOGNITION_SOURCE = "local_streaming_asr";
 
 const MANAGED_QWEN_MODEL_LABELS: Record<string, string> = {
   "qwen3-asr-0.6b-q8_0": "Qwen3-ASR 0.6B Q8_0",
   "qwen3-asr-1.7b-q8_0": "Qwen3-ASR 1.7B Q8_0",
 };
-
-const LOCAL_STREAMING_ENGINE_LABELS: Record<string, string> = {
-  sensevoice_small: "SenseVoice-Small (INT8)",
-  funasr_nano: "Fun-ASR-Nano-2512 (INT8)",
-  parakeet_tdt_en: "NVIDIA Parakeet-TDT-0.6B-v2",
-  parakeet_tdt_v3_eu: "NVIDIA Parakeet-TDT-0.6B-v3 (25欧洲语种)",
-  moonshine_v2_medium: "Moonshine v2 Medium Streaming",
-  moonshine_v2_small_en: "Moonshine v2 Small (EN)",
-  moonshine_v2_small_ja: "Moonshine v2 Small (JA)",
-};
-
-export function localStreamingEngineLabel(engine?: string): string {
-  if (!engine) return LOCAL_STREAMING_ENGINE_LABELS.sensevoice_small;
-  return Object.hasOwn(LOCAL_STREAMING_ENGINE_LABELS, engine)
-    ? LOCAL_STREAMING_ENGINE_LABELS[engine]
-    : engine;
-}
 
 export function managedQwenModelLabel(packageId: string): string {
   return Object.hasOwn(MANAGED_QWEN_MODEL_LABELS, packageId)
@@ -57,7 +45,8 @@ export function recognitionServicesForProfile(
 }
 
 export function recognitionSourceValue(asr: AsrSettings): string {
-  if (asr.backend === "local_streaming_asr") return LOCAL_STREAMING_RECOGNITION_SOURCE;
+  const modSource = modRecognitionSourceValue(asr);
+  if (modSource) return modSource;
   if (asr.backend === "qwen_local_managed") return MANAGED_QWEN_RECOGNITION_SOURCE;
   return asr.active_profile_id ?? "";
 }
@@ -68,14 +57,8 @@ export function selectRecognitionProfile(
   profiles: ApiProfileView[],
   definitions: ProviderDefinition[],
 ): AsrSettings {
-  if (source === LOCAL_STREAMING_RECOGNITION_SOURCE) {
-    return {
-      ...asr,
-      backend: "local_streaming_asr",
-      active_profile_id: null,
-      local_streaming: asr.local_streaming ?? { engine: "sensevoice_small", threads: 6 },
-    };
-  }
+  const modSelected = selectModRecognitionProfile(asr, source);
+  if (modSelected) return modSelected;
   if (source === MANAGED_QWEN_RECOGNITION_SOURCE) {
     return { ...asr, backend: "qwen_local_managed", active_profile_id: null };
   }
@@ -149,7 +132,8 @@ export function recognitionEngineLabel(
   profiles: ApiProfileView[],
   definitions: ProviderDefinition[],
 ): string {
-  if (asr.backend === "local_streaming_asr") return localStreamingEngineLabel(asr.local_streaming?.engine);
+  const modLabel = modRecognitionEngineLabel(asr);
+  if (modLabel) return modLabel;
   if (asr.backend === "qwen_local_managed") return managedQwenModelLabel(asr.managed_qwen.package_id);
   const profile = currentRecognitionProfile(asr, profiles);
   return currentRecognitionService(asr, profile, definitions)?.display_name || asr.backend;

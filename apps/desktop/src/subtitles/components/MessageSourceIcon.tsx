@@ -1,12 +1,17 @@
-import { MessageSquare, Mic, ScanText, Volume2 } from "lucide-react";
+import { MessageSquare, Mic, Volume2 } from "lucide-react";
 
-export type MessageSourceKind = "chatbox" | "microphone" | "voice" | "ocr";
+import {
+  modMessageSourceKind,
+  renderModMessageSourceIcon,
+  type ModMessageSourceKind,
+} from "../../mod/subtitles/mod-source-ui";
+
+export type MessageSourceKind = "chatbox" | "microphone" | "voice" | ModMessageSourceKind;
 
 export function messageSourceKind(source: string | null | undefined): MessageSourceKind {
   if (source === "chatbox" || source === "vrchat_chatbox") return "chatbox";
   if (source === "microphone") return "microphone";
-  if (source === "game_ocr") return "ocr";
-  return "voice";
+  return modMessageSourceKind(source) ?? "voice";
 }
 
 export function MessageSourceIcon({
@@ -28,6 +33,7 @@ export function MessageSourceIcon({
   const shared = { size, className, "data-message-source": kind } as const;
   if (kind === "chatbox") return <MessageSquare {...shared} aria-label={chatboxLabel} />;
   if (kind === "microphone") return <Mic {...shared} aria-label={microphoneLabel} />;
-  if (kind === "ocr") return <ScanText {...shared} aria-label="Game OCR" />;
+  const modIcon = renderModMessageSourceIcon(kind, shared);
+  if (modIcon) return modIcon;
   return <Volume2 {...shared} aria-label={voiceLabel} />;
 }

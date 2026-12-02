@@ -2,6 +2,7 @@ import type { LiveTranscription } from "../capture/types";
 import type { SpeakerIdentity, Subtitle } from "./types";
 import type { ActiveLanguageSession } from "../core-client/types";
 import type { TranslationSettings } from "../settings/types";
+import { isModOtherPlayerSource } from "../mod/subtitles/stream-parser.ts";
 import { TRANSLATION_LANGUAGES } from "../translation/translation-languages.ts";
 
 const languageNames = new Map(TRANSLATION_LANGUAGES.flatMap(({ code, englishName }) =>
@@ -94,7 +95,7 @@ export function isAudioTrack(speaker: SpeakerIdentity): boolean {
 }
 
 export function isOtherPlayerSource(source: string | undefined): boolean {
-  return source === undefined || source === "speaker" || source === "vrchat_chatbox" || source === "game_ocr";
+  return source === undefined || source === "speaker" || source === "vrchat_chatbox" || isModOtherPlayerSource(source);
 }
 
 export function historyTrackKey(source: string | undefined, speaker?: SpeakerIdentity | null): string | null {

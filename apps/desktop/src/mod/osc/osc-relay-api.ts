@@ -1,4 +1,4 @@
-import { request } from "../core-client/transport";
+import { request } from "../../core-client/transport";
 
 export interface OscRelaySettings {
   enabled: boolean;

@@ -16,21 +16,23 @@ import {
   X,
 } from "lucide-react";
 
-import { conversationTime, timestamp } from "../app/app-utils";
-import { contentLanguageTag } from "../app/ui-language";
+import { conversationTime, timestamp } from "../../app/app-utils";
+import { contentLanguageTag } from "../../app/ui-language";
 import {
   matchingConversationTitles,
   type ConversationSummary,
-} from "../conversations/conversations";
-import { ConversationIconView } from "../conversations/ConversationSidebarItems";
+} from "../../conversations/conversations";
+import { ConversationIconView } from "../../conversations/ConversationSidebarItems";
 import { speakersApi, type SpeakerProfileSummary } from "../speakers/api";
-import { modSearchApi } from "../mod/search/api";
+import {
+  mergeModSubtitleSearchHits as mergeSubtitleSearchHits,
+  modSearchApi,
+  type ModSubtitleSearchHit as SubtitleSearchHit,
+} from "./api";
 import {
   isSubtitleSearchable,
-  mergeSubtitleSearchHits,
   subtitleSearchMatchRange,
-} from "../subtitles/subtitle-search";
-import type { SubtitleSearchHit } from "../subtitles/types";
+} from "../../subtitles/subtitle-search";
 
 type SourceFilter = "all" | "speaker" | "microphone" | "game_ocr";
 

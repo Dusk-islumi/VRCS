@@ -3,7 +3,7 @@ import { Cpu, Download, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { localEngineApi, type LocalEngineModel } from "../local-engine-api";
-import { formatBytes } from "../settings-derived";
+import { formatBytes } from "../../settings/settings-derived";
 
 export function LocalStreamingModelsPanel({
   locale,

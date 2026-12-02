@@ -6,8 +6,8 @@ import type {
   SaveState,
 } from "../settings-types";
 import type { Settings } from "../types";
+import { ModLocalModelsSlot } from "../../mod/asr/ModAsrSettingsSlots";
 import { OcrModelManagerPanel } from "../ocr/OcrModelManagerPanel";
-import { LocalStreamingModelsPanel } from "../recognition/LocalStreamingModelsPanel";
 import { ModelDirectorySetting } from "../recognition/ModelDirectorySetting";
 import { ModelManagerPanel } from "../recognition/ModelManagerPanel";
 import { LocalTranslationPanel } from "../translation/LocalTranslationPanel";
@@ -48,15 +48,7 @@ export function LocalModelsSection({
         onChooseDirectory={actions.chooseModelDirectory}
       />
     </div>
-    <div className="local-model-category">
-      <LocalStreamingModelsPanel
-        locale={locale}
-        disabled={disabled}
-        selectedEngine={settings.asr.backend === "local_streaming_asr"
-          ? (settings.asr.local_streaming?.engine ?? "sensevoice_small")
-          : null}
-      />
-    </div>
+    <ModLocalModelsSlot settings={settings} locale={locale} disabled={disabled} />
     <div className="local-model-category">
       <CapabilitySection capability={core?.inference.qwen_cpu}>
       <ModelManagerPanel

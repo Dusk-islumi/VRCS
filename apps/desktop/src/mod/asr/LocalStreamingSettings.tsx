@@ -3,10 +3,10 @@ import { Cpu, Download, HardDrive, Languages, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { localEngineApi, type LocalEngineModel } from "../local-engine-api";
-import { formatBytes } from "../settings-derived";
-import { Select } from "../SettingsControls";
-import type { Settings } from "../types";
-import { RecognitionLanguageSelect } from "./RecognitionLanguageSelect";
+import { formatBytes } from "../../settings/settings-derived";
+import { Select } from "../../settings/SettingsControls";
+import type { Settings } from "../../settings/types";
+import { RecognitionLanguageSelect } from "../../settings/recognition/RecognitionLanguageSelect";
 
 const FALLBACK_ASR_MODELS: Pick<
   LocalEngineModel,

@@ -11,7 +11,7 @@ import {
   X,
 } from "lucide-react";
 
-import { publishSpeakerIdentity } from "../subtitles/speaker-state";
+import { publishSpeakerIdentity } from "../../subtitles/speaker-state";
 import {
   speakersApi,
   type ConversationAudioSpeaker,

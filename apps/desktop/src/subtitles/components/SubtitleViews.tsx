@@ -18,7 +18,8 @@ import {
   useSubtitleBoxSelection,
   type SubtitleSelectionRect,
 } from "../hooks/useSubtitleBoxSelection";
-import { EmptyLiveView, LivePartials } from "./LivePartials";
+import { EmptyLiveView } from "./LivePartials";
+import { ModLivePartials } from "../../mod/subtitles/ModLivePartials";
 import { SubtitleBubble } from "./SubtitleBubble";
 
 export { TopStatus } from "./TopStatus";
@@ -240,7 +241,7 @@ export const LiveView = memo(function LiveView({
       ) : (
         <EmptyLiveView running={running} />
       )}
-      {running && <LivePartials subtitles={subtitles} playerName={playerName} hiddenTracks={hiddenTracks} hiddenSourceLanguages={hiddenSourceLanguages} />}
+      {running && <ModLivePartials subtitles={subtitles} playerName={playerName} hiddenTracks={hiddenTracks} hiddenSourceLanguages={hiddenSourceLanguages} />}
     </section>
   );
 });

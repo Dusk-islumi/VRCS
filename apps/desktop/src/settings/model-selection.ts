@@ -1,22 +1,18 @@
+import {
+  defaultTargetLanguageForBackend,
+  isLocalTranslationBackend,
+  localBackendModelId,
+  modTranslationLanguagesForBackend,
+  supportsModTranslationLanguage,
+} from "../mod/translation/local-backends.ts";
 import { profileSupportsCapability } from "../providers/provider-catalog.ts";
 import { liveTranslationServiceName } from "../providers/recognition-services.ts";
 import type { ApiProfileView } from "../providers/types";
 import {
-  HY_MT_LOCAL_MODEL_ID,
-  HY_MT_TRANSLATION_LANGUAGE_CODES,
-  OPUS_MT_LOCAL_MODEL_ID,
-  OPUS_MT_TRANSLATION_LANGUAGE_CODES,
-  PLAMO_LOCAL_MODEL_ID,
   PLAMO_TRANSLATION_LANGUAGE_CODES,
-  supportsHyMtTranslationLanguage,
-  supportsOpusMtTranslationLanguage,
   supportsPlamoTranslationLanguage,
 } from "../translation/translation-languages.ts";
 import type { LearningAiSettings, ModelBinding, ModelSelection, Settings } from "./types";
-
-function isLocalTranslationBackend(backend?: string): boolean {
-  return backend === "plamo_local" || backend === "opus_mt_local" || backend === "hy_mt_local";
-}
 
 export const EMPTY_MODEL_BINDING: ModelBinding = { backend: "api", profile_id: null, model: "" };
 export const DEFAULT_MODEL_SELECTION: ModelSelection = { ...EMPTY_MODEL_BINDING, use_default_model: true };
@@ -54,14 +50,9 @@ export function translationModelSelection(settings: Settings, ocr = false): Mode
 }
 
 export function translationSelectionReady(selection: ModelBinding, profiles: ApiProfileView[]): boolean {
-  if (selection.backend === "plamo_local") {
-    return selection.profile_id === null && selection.model === PLAMO_LOCAL_MODEL_ID;
-  }
-  if (selection.backend === "opus_mt_local") {
-    return selection.profile_id === null && selection.model === OPUS_MT_LOCAL_MODEL_ID;
-  }
-  if (selection.backend === "hy_mt_local") {
-    return selection.profile_id === null && selection.model === HY_MT_LOCAL_MODEL_ID;
+  const localModel = localBackendModelId(selection.backend);
+  if (localModel !== null) {
+    return selection.profile_id === null && selection.model === localModel;
   }
   const profile = profiles.find((item) => item.id === selection.profile_id);
   return Boolean(profile && profileSupportsCapability(profile, "text_translation")
@@ -110,9 +101,7 @@ export function applyModelDefaults(settings: Settings): Settings {
       : resolveModelSelection({ ...item, use_default_model: true }, fallback));
     const supportsTargetLanguage = (item: T) => {
       if (item.backend === "plamo_local") return supportsPlamoTranslationLanguage(item.target_language);
-      if (item.backend === "opus_mt_local") return supportsOpusMtTranslationLanguage(item.target_language);
-      if (item.backend === "hy_mt_local") return supportsHyMtTranslationLanguage(item.target_language);
-      return true;
+      return supportsModTranslationLanguage(item.backend, item.target_language) ?? true;
     };
     const used = new Set(resolved
       .filter((item, index) => (preserveFirst && index === 0) || supportsTargetLanguage(item))
@@ -120,14 +109,11 @@ export function applyModelDefaults(settings: Settings): Settings {
     return resolved.map((item, index) => {
       if (preserveFirst && index === 0) return item;
       if (supportsTargetLanguage(item)) return item;
-      const candidates = item.backend === "opus_mt_local"
-        ? OPUS_MT_TRANSLATION_LANGUAGE_CODES
-        : item.backend === "hy_mt_local"
-          ? HY_MT_TRANSLATION_LANGUAGE_CODES
-          : PLAMO_TRANSLATION_LANGUAGE_CODES;
+      const candidates = modTranslationLanguagesForBackend(item.backend)
+        ?? PLAMO_TRANSLATION_LANGUAGE_CODES;
       const targetLanguage = candidates.find(
         (code) => !used.has(code.toLowerCase()),
-      ) ?? (item.backend === "opus_mt_local" || item.backend === "hy_mt_local" ? "zh-Hans" : "en");
+      ) ?? defaultTargetLanguageForBackend(item.backend);
       used.add(targetLanguage.toLowerCase());
       return { ...item, target_language: targetLanguage };
     });

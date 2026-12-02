@@ -9,7 +9,7 @@ import type { SpeakerIdentity, Subtitle } from "../subtitles/types";
 import { contentLanguageTag } from "../app/ui-language";
 import { useSpeakerIdentity } from "../subtitles/speaker-state";
 import { livePartialVisible, subtitleVisible } from "../subtitles/player-history";
-import { useLiveDisplayMode, useStabilizedPartials } from "../subtitles/live-display-mode";
+import { modCompactSpeakerLabel, useModCompactPartials } from "../mod/subtitles/mod-source-ui";
 import { useLanguageDetectorReady } from "../subtitles/usePlayerHistoryPreferences";
 import { MessageSourceIcon } from "../subtitles/components/MessageSourceIcon";
 import { selectPlayerHistory, selectPlayerPreviews } from "./player-previews";
@@ -54,11 +54,10 @@ export function CompactView({ transparentBackground, onToggleBackground, backgro
   const { t } = useTranslation();
   const stackRef = useRef<HTMLDivElement>(null);
   const languageDetectorReady = useLanguageDetectorReady();
-  const [displayMode] = useLiveDisplayMode();
-  const rawMicrophonePartials = useLivePartials("microphone");
-  const rawSpeakerPartials = useLivePartials("speaker");
-  const microphonePartials = useStabilizedPartials(rawMicrophonePartials, displayMode);
-  const speakerPartials = useStabilizedPartials(rawSpeakerPartials, displayMode);
+  const { microphonePartials, speakerPartials } = useModCompactPartials(
+    useLivePartials("microphone"),
+    useLivePartials("speaker"),
+  );
   const previews = useMemo(() => selectPlayerPreviews(
     speakerPartials.map(partial => compactLivePreview(partial, subtitleHistory)!)
       .filter(partial => livePartialVisible(partial, hiddenTracks, hiddenSourceLanguages)),
@@ -238,15 +237,9 @@ function CompactFontMenu({ value, onChange }: { value: CompactFontSize; onChange
 function CompactSpeaker({ speaker: identity, source, playerName }: { speaker?: SpeakerIdentity | null; source?: string; playerName?: string }) {
   const { t } = useTranslation();
   const speaker = useSpeakerIdentity(identity);
-  const label = source === "game_ocr"
-    ? (speaker?.display_name || t("gameOcr.pill"))
-    : source === "vrchat_chatbox"
-      ? speaker?.display_name || t("live.speakerNumber", { number: (speaker?.index ?? 0) + 1 })
-      : source === "chatbox"
-        ? playerName || t("chatbox.title")
-        : speaker?.display_name || (source === "microphone"
-          ? playerName || t("live.microphoneMe")
-          : speaker ? t("live.trackNumber", { number: speaker.index + 1 }) : t("live.speakerOther"));
+  const label = modCompactSpeakerLabel(source, speaker, t)
+    ?? (source === "vrchat_chatbox" ? speaker?.display_name || t("live.speakerNumber", { number: (speaker?.index ?? 0) + 1 }) : source === "chatbox" ? playerName || t("chatbox.title") : speaker?.display_name || (source === "microphone" ? playerName || t("live.microphoneMe")
+    : speaker ? t("live.trackNumber", { number: speaker.index + 1 }) : t("live.speakerOther")));
   return <div className="compact-speaker">{source && <MessageSourceIcon source={source} size={12} chatboxLabel={t("chatbox.title")} className="compact-source-icon" />}{label}</div>;
 }
 

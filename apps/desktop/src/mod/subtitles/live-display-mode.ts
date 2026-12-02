@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { LiveTranscription } from "../capture/types";
+import type { LiveTranscription } from "../../capture/types";
 
 export type LiveDisplayMode = "smooth" | "settled" | "instant";
 

@@ -21,6 +21,8 @@ import { useApiProfiles } from "../../settings/useApiProfiles";
 import type { Settings } from "../../settings/types";
 import type { RecognitionMode } from "../onboarding-types";
 
+import { isLocalAsrBackend } from "../../mod/asr/recognition-services";
+
 export function useOnboardingRecognition({
   active,
   settings,
@@ -50,9 +52,7 @@ export function useOnboardingRecognition({
     settings.asr.active_profile_id ?? "",
   );
   const [selectedServiceId, setSelectedServiceId] = useState(
-    settings.asr.backend === "qwen_local_managed" || settings.asr.backend === "local_streaming_asr"
-      ? ""
-      : settings.asr.backend,
+    isLocalAsrBackend(settings.asr.backend) ? "" : settings.asr.backend,
   );
   const [testedSelectionId, setTestedSelectionId] = useState("");
   const [apiEditor, setApiEditor] = useState<ApiProfileEditorDraft | null>(null);

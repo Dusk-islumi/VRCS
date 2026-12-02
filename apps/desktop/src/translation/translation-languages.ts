@@ -1,4 +1,6 @@
+import { modTranslationLanguagesForBackend } from "../mod/translation/local-backends.ts";
 import type { ApiProfileView } from "../providers/types";
+import type { TranslationBackend } from "../settings/types";
 
 export interface TranslationLanguage {
   code: string;
@@ -56,41 +58,20 @@ export const PLAMO_TRANSLATION_LANGUAGE_CODES = [
 ] as const;
 
 export const PLAMO_LOCAL_MODEL_ID = "plamo-3-translate-0.8b-q4_k_m";
-export const OPUS_MT_LOCAL_MODEL_ID = "opus-mt-en-zh-ct2-int8";
-export const HY_MT_LOCAL_MODEL_ID = "hy-mt1.5-1.8b-q4_k_m";
-export const OPUS_MT_TRANSLATION_LANGUAGE_CODES = [
-  "zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "ru", "fr", "es",
-  "it", "pt-BR", "pt-PT", "nl", "pl", "tr", "vi", "th", "id", "ar", "uk", "yue-Hant",
-] as const;
-export const HY_MT_TRANSLATION_LANGUAGE_CODES = [
-  "zh-Hans", "zh-Hant", "yue-Hant", "en", "ja", "ko", "fr", "es", "de", "ru",
-  "pt-BR", "pt-PT", "it", "nl", "pl", "cs", "tr", "vi", "th", "id", "ms", "fil",
-  "ar", "he", "hi", "uk", "bg", "ro", "hu", "sv", "da", "fi", "el",
-] as const;
 
 const PLAMO_TRANSLATION_LANGUAGE_SET = new Set<string>(PLAMO_TRANSLATION_LANGUAGE_CODES);
-const OPUS_MT_TRANSLATION_LANGUAGE_SET = new Set<string>(OPUS_MT_TRANSLATION_LANGUAGE_CODES);
-const HY_MT_TRANSLATION_LANGUAGE_SET = new Set<string>(HY_MT_TRANSLATION_LANGUAGE_CODES);
 
 export function supportsPlamoTranslationLanguage(code: string): boolean {
   return PLAMO_TRANSLATION_LANGUAGE_SET.has(code);
 }
 
-export function supportsOpusMtTranslationLanguage(code: string): boolean {
-  return OPUS_MT_TRANSLATION_LANGUAGE_SET.has(code);
-}
-
-export function supportsHyMtTranslationLanguage(code: string): boolean {
-  return HY_MT_TRANSLATION_LANGUAGE_SET.has(code);
-}
-
 export function translationLanguageCodesForProfile(
   profile?: Pick<ApiProfileView, "capabilities">,
-  backend: "api" | "plamo_local" | "opus_mt_local" | "hy_mt_local" = "api",
+  backend: TranslationBackend = "api",
 ): string[] {
   if (backend === "plamo_local") return [...PLAMO_TRANSLATION_LANGUAGE_CODES];
-  if (backend === "opus_mt_local") return [...OPUS_MT_TRANSLATION_LANGUAGE_CODES];
-  if (backend === "hy_mt_local") return [...HY_MT_TRANSLATION_LANGUAGE_CODES];
+  const modLanguages = modTranslationLanguagesForBackend(backend);
+  if (modLanguages) return modLanguages;
   return profile?.capabilities.supported_languages.length
     ? [...profile.capabilities.supported_languages]
     : [...TRANSLATION_LANGUAGE_CODES];

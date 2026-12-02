@@ -1,8 +1,9 @@
 import type { DictionaryEntry } from "../dictionary/types";
+import type { ModPage } from "../mod/types";
 import type { Subtitle } from "../subtitles/types";
 import type { LookupAnchor } from "../shared/lib/popover-placement";
 
-export type Page = "live" | "speakers" | "learning" | "settings";
+export type Page = "live" | "learning" | "settings" | ModPage;
 
 export type LookupOrigin = {
   id: number | null;

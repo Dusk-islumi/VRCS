@@ -1,3 +1,7 @@
+import {
+  isModSubtitleSource,
+  parseModSpeakerUpdatedIds,
+} from "../mod/subtitles/stream-parser.ts";
 import type { ConversationCatalog, CoreConversation } from "../conversations/conversations";
 import type {
   AudioLevel,
@@ -99,7 +103,7 @@ function isSource(value: unknown): value is LiveTranscription["source"] {
 }
 
 function isSubtitleSource(value: unknown): value is NonNullable<Subtitle["source"]> {
-  return isSource(value) || value === "chatbox" || value === "vrchat_chatbox" || value === "world" || value === "game_ocr";
+  return isSource(value) || value === "chatbox" || value === "vrchat_chatbox" || value === "world" || isModSubtitleSource(value);
 }
 
 function isDbfs(value: unknown): value is number {
@@ -215,19 +219,10 @@ export function parseSubtitleStreamMessage(
   switch (value.type) {
     case "speaker_updated": {
       if (!isObject(value.speaker) || !isSpeaker(value.speaker)) return null;
-      if (
-        value.subtitle_ids !== undefined
-        && (!Array.isArray(value.subtitle_ids) || !value.subtitle_ids.every(isSubtitleId))
-      ) {
-        return null;
-      }
-      return {
-        type: "speaker_updated",
-        speaker: value.speaker as unknown as SpeakerIdentity,
-        ...(Array.isArray(value.subtitle_ids)
-          ? { subtitle_ids: value.subtitle_ids as number[] }
-          : {}),
-      };
+      const modExt = parseModSpeakerUpdatedIds(value, isSubtitleId);
+      return modExt
+        ? { type: "speaker_updated", speaker: value.speaker as unknown as SpeakerIdentity, ...modExt }
+        : null;
     }
     case "subtitle":
       return isSubtitle(value.subtitle)

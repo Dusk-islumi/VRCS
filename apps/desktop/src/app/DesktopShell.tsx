@@ -11,9 +11,14 @@ import { ErrorBanner } from "./components/ErrorBanner";
 import { PastConversationNotice } from "./components/PastConversationNotice";
 import { WorkspaceFrame } from "./components/WorkspaceFrame";
 import { ChatboxComposer } from "../chatbox/ChatboxComposer";
-import { ConversationSidebar } from "../conversations/ConversationSidebar";
 import { useLiveConversationScroll } from "../conversations/useLiveConversationScroll";
-import { GlobalSearchModal } from "../search/GlobalSearchModal";
+import { ModConversationSidebar } from "../mod/shell/ModConversationSidebar";
+import {
+  ModGlobalOverlays,
+  ModLiveToolbar,
+  preloadModPage,
+  renderModPage,
+} from "../mod/shell/ModShellExtensions";
 
 import type { SettingsCategory } from "../settings/settings-types";
 import { BottomDock } from "../shell/BottomDock";
@@ -24,12 +29,10 @@ import { UpdateNotice } from "../updates/UpdateNotice";
 import { SelectionToolOverlays } from "./SelectionToolOverlays";
 import type { AppWorkspace } from "./useAppWorkspace";
 import { openDesktopVision } from "../vision/api";
-import { LiveModToolbarControls } from "../ocr/GameOcrRaceControl";
 import { PlayerHistoryControls } from "../subtitles/components/PlayerHistoryControls";
 import { applyPlayerProximity, applyPlayerSourceAction, applyPlayerSourceMode, applyPlayerViewPriority, sourceMode } from "../subtitles/player-controls";
 
 let learningWorkspaceModule: Promise<typeof import("../learning/components/LearningWorkspace")> | undefined;
-let speakersWorkspaceModule: Promise<typeof import("../speakers/SpeakersWorkspace")> | undefined;
 let settingsPanelModule: Promise<typeof import("../settings/SettingsPanel")> | undefined;
 
 function loadLearningWorkspace() {
@@ -38,14 +41,6 @@ function loadLearningWorkspace() {
     throw error;
   });
   return learningWorkspaceModule;
-}
-
-function loadSpeakersWorkspace() {
-  speakersWorkspaceModule ??= import("../speakers/SpeakersWorkspace").catch((error) => {
-    speakersWorkspaceModule = undefined;
-    throw error;
-  });
-  return speakersWorkspaceModule;
 }
 
 function loadSettingsPanel() {
@@ -59,17 +54,14 @@ function loadSettingsPanel() {
 const LearningWorkspace = lazy(() => loadLearningWorkspace().then(
   ({ LearningWorkspace }) => ({ default: LearningWorkspace }),
 ));
-const SpeakersWorkspace = lazy(() => loadSpeakersWorkspace().then(
-  ({ SpeakersWorkspace }) => ({ default: SpeakersWorkspace }),
-));
 const SettingsPanel = lazy(() => loadSettingsPanel().then(
   ({ SettingsPanel }) => ({ default: SettingsPanel }),
 ));
 
 function preloadPage(page: Page) {
   if (page === "learning") void loadLearningWorkspace().catch(() => undefined);
-  if (page === "speakers") void loadSpeakersWorkspace().catch(() => undefined);
   if (page === "settings") void loadSettingsPanel().catch(() => undefined);
+  preloadModPage(page);
 }
 
 function LiveSettingsPanel(props: ComponentProps<typeof SettingsPanel>) {
@@ -140,19 +132,6 @@ export function DesktopShell({
     setVisionOpenError(false);
     void openDesktopVision().catch(() => setVisionOpenError(true));
   };
-
-  useEffect(() => {
-    const handleShortcut = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey)) return;
-      const key = event.key.toLocaleLowerCase();
-      if (key === "k" || (key === "f" && page === "live")) {
-        event.preventDefault();
-        setGlobalSearchOpen((current) => (key === "k" ? !current : true));
-      }
-    };
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, [page]);
   const chatboxButtonRef = useRef<HTMLButtonElement | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const previewSidebarWidth = useCallback((width: number) => {
@@ -232,7 +211,7 @@ export function DesktopShell({
       <WindowChrome />
       <div className="app-body">
         {page === "live" && (
-          <ConversationSidebar
+          <ModConversationSidebar
             open={conversations.sidebarOpen}
             conversations={conversations.conversations}
             activeId={conversations.activeConversation?.id}
@@ -275,17 +254,9 @@ export function DesktopShell({
               providerDefinitions={providers.catalog.providerDefinitions}
               controls={
                 <>
-                  <LiveModToolbarControls
-                    translationMode={settings.value?.translation.mode}
-                    onToggleTranslation={settings.value ? () => {
-                      void settings.update((current) => ({
-                        ...current,
-                        translation: {
-                          ...current.translation,
-                          mode: current.translation.mode === "automatic" ? "manual" : "automatic",
-                        },
-                      }));
-                    } : undefined}
+                  <ModLiveToolbar
+                    settings={settings.value}
+                    onUpdateSettings={settings.update}
                     conversationId={conversations.selectedConversation?.id ?? conversations.activeConversation?.id ?? null}
                     onConversationSpeakersUpdated={() => {
                       const cid = conversations.selectedConversation?.id ?? conversations.activeConversation?.id;
@@ -380,11 +351,7 @@ export function DesktopShell({
               </>
             )}
 
-            {page === "speakers" && (
-              <Suspense fallback={<PageLoading />}>
-                <SpeakersWorkspace locale={locale} initialSpeakerId={initialSpeakerId} />
-              </Suspense>
-            )}
+            {renderModPage({ page, locale, initialSpeakerId, fallback: <PageLoading /> })}
 
             {page === "learning" && features?.learning && (
               <Suspense fallback={<PageLoading />}>
@@ -532,11 +499,12 @@ export function DesktopShell({
         transcriptionRunning={runtime.health?.capture_requested ?? false}
         hideError={page === "settings"}
       />
-      <GlobalSearchModal
-        open={globalSearchOpen}
+      <ModGlobalOverlays
+        page={page}
         coreReady={runtime.ready}
         conversations={conversations.conversations}
-        onClose={() => setGlobalSearchOpen(false)}
+        globalSearchOpen={globalSearchOpen}
+        setGlobalSearchOpen={setGlobalSearchOpen}
         onSelectConversation={(conversationId) => {
           if (page !== "live") setPage("live");
           selectConversation(conversationId);

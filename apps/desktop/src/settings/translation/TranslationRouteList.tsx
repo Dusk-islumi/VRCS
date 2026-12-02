@@ -5,8 +5,10 @@ import { liveTranslationServiceName } from "../../providers/recognition-services
 import type { ApiProfileView } from "../../providers/types";
 import { LanguagePicker } from "../../shared/ui/LanguagePicker";
 import {
-  HY_MT_TRANSLATION_LANGUAGE_CODES,
-  OPUS_MT_TRANSLATION_LANGUAGE_CODES,
+  defaultTargetLanguageForBackend,
+  modTranslationLanguagesForBackend,
+} from "../../mod/translation/local-backends";
+import {
   PLAMO_TRANSLATION_LANGUAGE_CODES,
   TRANSLATION_LANGUAGE_CODES,
 } from "../../translation/translation-languages";
@@ -28,16 +30,13 @@ export function TranslationRouteList({ title, liveService, targets, profiles, mo
     if (targets.length >= 3) return;
     const used = new Set(targets.map((target) => target.target_language));
     const profile = profiles.find((item) => item.id === modelSelection.profile_id);
-    const languages = modelSelection.backend === "plamo_local"
-      ? [...PLAMO_TRANSLATION_LANGUAGE_CODES]
-      : modelSelection.backend === "opus_mt_local"
-        ? [...OPUS_MT_TRANSLATION_LANGUAGE_CODES]
-        : modelSelection.backend === "hy_mt_local"
-          ? [...HY_MT_TRANSLATION_LANGUAGE_CODES]
-          : profile?.capabilities.supported_languages.length
-            ? profile.capabilities.supported_languages : TRANSLATION_LANGUAGE_CODES;
+    const languages = modTranslationLanguagesForBackend(modelSelection.backend)
+      ?? (modelSelection.backend === "plamo_local"
+        ? [...PLAMO_TRANSLATION_LANGUAGE_CODES]
+        : profile?.capabilities.supported_languages.length
+          ? profile.capabilities.supported_languages : TRANSLATION_LANGUAGE_CODES);
     const target_language = languages.find((code) => !used.has(code))
-      ?? (modelSelection.backend === "opus_mt_local" || modelSelection.backend === "hy_mt_local" ? "zh-Hans" : "en");
+      ?? defaultTargetLanguageForBackend(modelSelection.backend);
     onChange([...targets, { target_language, ...modelSelection, use_default_model: true, thinking_enabled: false }]);
   };
   const move = (index: number, offset: number) => {

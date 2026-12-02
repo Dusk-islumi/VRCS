@@ -1,3 +1,4 @@
+import type { ModSubtitleSource } from "../mod/types";
 import type { ApiProvider } from "../providers/types";
 
 export interface SpeakerIdentity {
@@ -18,7 +19,7 @@ export interface Subtitle {
   ended_at: number | null;
   created_at: string;
   conversation_id?: string | null;
-  source?: "speaker" | "microphone" | "chatbox" | "vrchat_chatbox" | "world" | "game_ocr";
+  source?: "speaker" | "microphone" | "chatbox" | "vrchat_chatbox" | "world" | ModSubtitleSource;
   translations: SubtitleTranslation[];
   translation_partial?: {
     text: string;
@@ -46,8 +47,6 @@ export interface SubtitleSearchHit {
   subtitle: Subtitle;
   matched_field: "original" | "translation";
   matched_text: string;
-  world_name?: string | null;
-  speaker_profile_id?: string | null;
 }
 
 export interface SubtitleSearchPage {

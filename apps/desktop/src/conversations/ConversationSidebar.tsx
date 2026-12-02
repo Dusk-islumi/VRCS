@@ -1,9 +1,9 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { MessageSquare, MessageSquarePlus, PanelLeftClose, Search, Trash2 } from "lucide-react";
+import { MessageSquare, PanelLeftClose, Plus, Search, Trash2, X } from "lucide-react";
+import type { RefObject } from "react";
 import { ConfirmDialog } from "../app/components/ConfirmDialog";
 import type { ConversationIcon, ConversationSummary } from "./conversations";
-import { groupConversationsByTime } from "../mod/conversations/time-groups";
 import {
   DEFAULT_CONVERSATION_SIDEBAR_WIDTH,
   MAX_CONVERSATION_SIDEBAR_WIDTH,
@@ -18,6 +18,8 @@ import {
 } from "./ConversationActionsPopover";
 import { ConversationRow } from "./ConversationSidebarItems";
 import { useConversationSidebarResize } from "./useConversationSidebarResize";
+import type { SubtitleSearchHit } from "../subtitles/types";
+import { ConversationSearchResults } from "./ConversationSearchResults";
 
 type SidebarProps = {
   open: boolean;
@@ -38,7 +40,22 @@ type SidebarProps = {
   onGenerateTitle: (id: string, regenerate: boolean) => Promise<void>;
   titleConfigured: boolean;
   onOpenTitleSettings: () => void;
-  onOpenGlobalSearch: () => void;
+  onSelectAt: (conversationId: string, subtitleId: number) => void;
+  onFocusSearch: () => void;
+  search: {
+    query: string;
+    setQuery: (query: string) => void;
+    items: SubtitleSearchHit[];
+    loading: boolean;
+    loadingMore: boolean;
+    hasMore: boolean;
+    failed: boolean;
+    searchable: boolean;
+    active: boolean;
+    clear: () => void;
+    loadMore: () => Promise<void>;
+    inputRef: RefObject<HTMLInputElement | null>;
+  };
 };
 
 
@@ -61,13 +78,13 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   onGenerateTitle,
   titleConfigured,
   onOpenTitleSettings,
-  onOpenGlobalSearch,
+  onSelectAt,
+  onFocusSearch,
+  search,
 }: SidebarProps) {
   const { t } = useTranslation();
-  const timeGroups = useMemo(
-    () => groupConversationsByTime(conversations, activeId),
-    [activeId, conversations],
-  );
+  const active = conversations.find((conversation) => conversation.id === activeId);
+  const history = conversations.filter((conversation) => conversation.id !== activeId);
   const [actionsId, setActionsId] = useState<string | null>(null);
   const [actionsPopoverPosition, setActionsPopoverPosition] = useState<ConversationActionsPosition | null>(null);
   const [choosingIcon, setChoosingIcon] = useState(false);
@@ -151,7 +168,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
           onToggle={handleToggle}
           onNew={onNew}
           onSelect={onSelect}
-          onSearch={onOpenGlobalSearch}
+          onSearch={onFocusSearch}
         />
       ) : <>
       <div
@@ -175,69 +192,93 @@ export const ConversationSidebar = memo(function ConversationSidebar({
         onKeyDown={resize.resizeWithKeyboard}
       />
       <div className="conversation-sidebar-header">
-        <span className="conversation-sidebar-brand">VRCS</span>
-        <div className="conversation-sidebar-header-actions">
-          <button
-            className="sidebar-icon-button"
-            type="button"
-            aria-label={t("globalSearch.openTooltip")}
-            data-tooltip={t("globalSearch.openTooltip")}
-            onClick={onOpenGlobalSearch}
-          >
-            <Search size={18} />
-          </button>
-          <button
-            className="sidebar-icon-button"
-            type="button"
-            aria-label={t("conversations.collapseSidebar")}
-            data-tooltip={t("conversations.collapseSidebar")}
-            aria-expanded="true"
-            onClick={handleToggle}
-          >
-            <PanelLeftClose size={18} />
-          </button>
-        </div>
+        <span>{t("conversations.title")}</span>
+        <button className="sidebar-icon-button" type="button" aria-label={t("conversations.collapseSidebar")} aria-expanded="true" onClick={handleToggle}><PanelLeftClose size={19} /></button>
       </div>
-      <button className="new-conversation-button" type="button" onClick={onNew}>
-        <MessageSquarePlus size={17} />
-        <span>{t("conversations.startNew")}</span>
-      </button>
-      <div className="conversation-sidebar-list" onScroll={() => closeActions()}>
-        {timeGroups.length > 0 ? timeGroups.map((group) => (
-          <section
-            key={group.key}
-            className="conversation-group"
-            aria-labelledby={`conversation-group-${group.key}`}
-          >
-            <h2 id={`conversation-group-${group.key}`}>
-              {t(`conversations.timeGroups.${group.key}`)}
-            </h2>
-            {group.items.map((conversation) => (
-              <ConversationRow
-                key={conversation.id}
-                conversation={conversation}
-                active={conversation.id === activeId}
-                selected={selectedId === conversation.id}
-                editing={editingId === conversation.id}
-                editDraft={editDraft}
-                actionsOpen={actionsId === conversation.id}
-                onDraftChange={setEditDraft}
-                onCommitRename={() => {
-                  onRename(conversation.id, editDraft);
-                  setEditingId(null);
-                }}
-                onCancelRename={() => setEditingId(null)}
-                onSelect={selectConversation}
-                onOpenActions={openActions}
-              />
-            ))}
+      <button className="new-conversation-button" type="button" onClick={onNew}><Plus size={18} /><span>{t("conversations.create")}</span></button>
+      <div className="conversation-search-field">
+        <Search size={15} aria-hidden="true" />
+        <input
+          ref={search.inputRef}
+          type="search"
+          value={search.query}
+          aria-label={t("conversations.search")}
+          placeholder={t("conversations.searchPlaceholder")}
+          onChange={(event) => search.setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            search.clear();
+          }}
+        />
+        {search.active && (
+          <button type="button" aria-label={t("conversations.clearSearch")} onClick={search.clear}>
+            <X size={14} />
+          </button>
+        )}
+      </div>
+      <div className={`conversation-sidebar-list ${search.active ? "search-active" : ""}`} onScroll={() => closeActions()}>
+        {search.active ? (
+          <ConversationSearchResults
+            query={search.query}
+            items={search.items}
+            conversations={conversations}
+            loading={search.loading}
+            loadingMore={search.loadingMore}
+            hasMore={search.hasMore}
+            failed={search.failed}
+            searchable={search.searchable}
+            onLoadMore={search.loadMore}
+            onSelect={onSelectAt}
+            onSelectConversation={selectConversation}
+          />
+        ) : <>
+        {active && (
+          <section className="conversation-group" aria-labelledby="current-conversation-heading">
+            <h2 id="current-conversation-heading">{t("conversations.current")}</h2>
+            <ConversationRow
+              conversation={active}
+              active
+              selected={selectedId === active.id}
+              editing={editingId === active.id}
+              editDraft={editDraft}
+              actionsOpen={actionsId === active.id}
+              onDraftChange={setEditDraft}
+              onCommitRename={() => {
+                onRename(active.id, editDraft);
+                setEditingId(null);
+              }}
+              onCancelRename={() => setEditingId(null)}
+              onSelect={selectConversation}
+              onOpenActions={openActions}
+            />
           </section>
-        )) : (
-          <div className="conversation-list-empty">
+        )}
+        <section className="conversation-group" aria-labelledby="recent-conversations-heading">
+          <h2 id="recent-conversations-heading">{t("conversations.previous")}</h2>
+          {history.length ? history.map((conversation) => (
+            <ConversationRow
+              key={conversation.id}
+              conversation={conversation}
+              selected={selectedId === conversation.id}
+              editing={editingId === conversation.id}
+              editDraft={editDraft}
+              actionsOpen={actionsId === conversation.id}
+              onDraftChange={setEditDraft}
+              onCommitRename={() => {
+                onRename(conversation.id, editDraft);
+                setEditingId(null);
+              }}
+              onCancelRename={() => setEditingId(null)}
+              onSelect={selectConversation}
+              onOpenActions={openActions}
+            />
+          )) : <div className="conversation-list-empty">
             <MessageSquare size={15} aria-hidden="true" />
             <span>{t("conversations.empty")}</span>
-          </div>
-        )}
+          </div>}
+        </section>
+        </>}
       </div>
       {menuConversation && actionsPopoverPosition && (
         <ConversationActionsPopover

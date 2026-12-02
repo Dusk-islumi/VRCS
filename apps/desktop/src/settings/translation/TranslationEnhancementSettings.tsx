@@ -12,6 +12,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { supportsCustomSystemPrompt } from "../../mod/translation/local-backends";
 import { translationSettingsApi } from "../translation-api";
 import { localizedError } from "../../app/app-utils";
 import type {
@@ -86,7 +87,7 @@ export function TranslationEnhancementSettings({
   onChange: (patch: Partial<TranslationSettings["prompt"]>) => void;
 }) {
   const { t } = useTranslation();
-  const local = backend === "plamo_local" || backend === "opus_mt_local";
+  const local = !supportsCustomSystemPrompt(backend);
   const [preview, setPreview] = useState<TranslationPromptPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");

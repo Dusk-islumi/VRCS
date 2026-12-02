@@ -12,6 +12,7 @@ import {
   upsertSubtitleHistory,
   type ConversationRequestToken,
 } from "../subtitles/subtitle-stream";
+import { patchSubtitlesSpeaker } from "../mod/speakers/history-patch";
 import { clearTranslationPartial } from "../core-client/realtime-state";
 import type {
   SpeakerIdentity,
@@ -298,21 +299,8 @@ export function useConversationHistory({
     setSubtitles((current) => upsertSubtitleHistory(current, subtitle));
   }, []);
 
-  const subtitlesSpeakerUpdated = useCallback((
-    subtitleIds: number[],
-    speaker: SpeakerIdentity,
-  ) => {
-    if (!subtitleIds.length) return;
-    const targets = new Set(subtitleIds);
-    setSubtitles((current) => {
-      let changed = false;
-      const next = current.map((item) => {
-        if (item.id === null || !targets.has(item.id)) return item;
-        changed = true;
-        return { ...item, speaker };
-      });
-      return changed ? next : current;
-    });
+  const subtitlesSpeakerUpdated = useCallback((subtitleIds: number[], speaker: SpeakerIdentity) => {
+    setSubtitles((current) => patchSubtitlesSpeaker(current, subtitleIds, speaker));
   }, []);
 
   const translationStarted = useCallback((subtitleId: number) => {
