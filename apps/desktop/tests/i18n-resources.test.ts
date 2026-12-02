@@ -5,7 +5,7 @@ import test from "node:test";
 import { createInstance } from "i18next";
 
 import { validateLocalization } from "../../../scripts/check-i18n.mjs";
-import { deepMergeTranslations } from "../src/mod/i18n/register.ts";
+import { deepMergeTranslations } from "../src/mod/i18n/merge.ts";
 
 type JsonObject = Record<string, unknown>;
 

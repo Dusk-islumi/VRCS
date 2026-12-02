@@ -25,7 +25,7 @@
   flex: 0 0 36px;
 }
 @media (hover: hover) {
-  .sidebar-icon-button:hover {
+  .sidebar-icon-button:not(.sidebar-new-icon):hover {
     color: var(--text);
     background: var(--surface-subtle);
   }

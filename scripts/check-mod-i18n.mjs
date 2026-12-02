@@ -39,6 +39,44 @@ function arraysEqual(left, right) {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
+function properPrefixes(key) {
+  const prefixes = [];
+  let idx = key.indexOf(".");
+  while (idx !== -1) {
+    prefixes.push(key.slice(0, idx));
+    idx = key.indexOf(".", idx + 1);
+  }
+  return prefixes;
+}
+
+export function findTranslationKeyCollisions(upstreamKeys, modKeys) {
+  const upstreamSet = new Set(upstreamKeys);
+  const upstreamBranches = new Set();
+  for (const key of upstreamSet) {
+    for (const prefix of properPrefixes(key)) {
+      upstreamBranches.add(prefix);
+    }
+  }
+  const collisions = [];
+  for (const modKey of modKeys) {
+    if (upstreamSet.has(modKey)) {
+      collisions.push(`mod key ${modKey} collides with an upstream translation key`);
+      continue;
+    }
+    if (upstreamBranches.has(modKey)) {
+      collisions.push(`mod leaf key ${modKey} collides with an upstream object branch`);
+      continue;
+    }
+    for (const prefix of properPrefixes(modKey)) {
+      if (upstreamSet.has(prefix)) {
+        collisions.push(`mod key ${modKey} nests under upstream leaf key ${prefix}`);
+        break;
+      }
+    }
+  }
+  return collisions;
+}
+
 export function validateModLocalization(repositoryRoot = defaultRepositoryRoot) {
   const errors = [];
   const upstreamDir = join(repositoryRoot, "apps", "desktop", "src", "i18n", "locales");
@@ -75,16 +113,14 @@ export function validateModLocalization(repositoryRoot = defaultRepositoryRoot) 
     const strings = flattenStrings(data, "", new Map(), errors, label);
     resources.push({ label, locale, strings });
 
-    // Ensure mod keys do not silently overwrite upstream translation strings
+    // Ensure mod keys do not collide with upstream keys (exact or parent/child prefix)
     const upstreamPath = join(upstreamDir, filename);
     if (upstreamFiles.includes(filename)) {
       const upstream = readJson(upstreamPath, errors);
       if (upstream?.translation) {
         const upstreamStrings = flattenStrings(upstream.translation, "", new Map(), [], filename);
-        for (const key of strings.keys()) {
-          if (upstreamStrings.has(key)) {
-            errors.push(`${label}: mod key ${key} collides with an upstream translation key`);
-          }
+        for (const collision of findTranslationKeyCollisions(upstreamStrings.keys(), strings.keys())) {
+          errors.push(`${label}: ${collision}`);
         }
       }
     }
