@@ -7,7 +7,8 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::mod_ext::game_ocr::GameSubtitleOcrController;
 use crate::mod_ext::local_engine::LocalEngineRuntime;
-use crate::pipeline::{PlayerVoiceActivityGate, TranscriptionPipeline};
+use crate::mod_ext::pipeline::PlayerVoiceActivityGate;
+use crate::pipeline::TranscriptionPipeline;
 use crate::smart_turn::SmartTurnRuntime;
 use crate::vad::VadRuntimeState;
 

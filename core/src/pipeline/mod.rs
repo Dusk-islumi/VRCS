@@ -28,9 +28,7 @@ const AUDIO_LEVEL_PUBLISH_INTERVAL: Duration = Duration::from_millis(80);
 const PARTIAL_PUBLISH_INTERVAL: Duration = Duration::from_millis(80);
 const SMART_TURN_TIMEOUT: Duration = Duration::from_secs(1);
 
-pub(crate) use dependencies::{
-    PipelineDependencies, PlayerVoiceActivityGate, WORLD_AUDIO_SPEAKER_ID, capture_scene_context,
-};
+pub(crate) use dependencies::PipelineDependencies;
 use recognition_lifecycle::RecognitionLifecycle;
 
 pub struct TranscriptionPipeline {
@@ -291,10 +289,7 @@ struct PipelineState {
     last_audio_level_published_at: Option<Instant>,
     last_partial_published_at: Option<Instant>,
     lifecycle: RecognitionLifecycle,
-    sample_rate: u32,
-    utterance_audio: Vec<f32>,
-    utterance_audio_limit: usize,
-    committed_audio: VecDeque<Vec<f32>>,
+    audio_buffer: crate::mod_ext::pipeline::UtteranceAudioBuffer,
 }
 
 impl PipelineState {
@@ -308,45 +303,8 @@ impl PipelineState {
             last_audio_level_published_at: None,
             last_partial_published_at: None,
             lifecycle: RecognitionLifecycle::default(),
-            sample_rate,
-            utterance_audio: Vec::new(),
-            utterance_audio_limit: (sample_rate as usize).saturating_mul(8),
-            committed_audio: VecDeque::new(),
+            audio_buffer: crate::mod_ext::pipeline::UtteranceAudioBuffer::new(sample_rate),
         }
-    }
-
-    fn push_utterance_audio(&mut self, samples: &[f32]) {
-        if samples.is_empty() || self.utterance_audio_limit == 0 {
-            return;
-        }
-        self.utterance_audio.extend_from_slice(samples);
-        if self.utterance_audio.len() > self.utterance_audio_limit {
-            let excess = self.utterance_audio.len() - self.utterance_audio_limit;
-            self.utterance_audio.drain(..excess);
-        }
-    }
-
-    fn snapshot_committed_audio(&mut self) {
-        if self.utterance_audio.is_empty() {
-            return;
-        }
-        let buf = std::mem::take(&mut self.utterance_audio);
-        if self.committed_audio.len() >= 4 {
-            self.committed_audio.pop_front();
-        }
-        self.committed_audio.push_back(buf);
-    }
-
-    fn take_utterance_audio(&mut self) -> Option<(Vec<f32>, u32)> {
-        if let Some(buf) = self.committed_audio.pop_front()
-            && !buf.is_empty()
-        {
-            return Some((buf, self.sample_rate));
-        }
-        if !self.utterance_audio.is_empty() {
-            return Some((std::mem::take(&mut self.utterance_audio), self.sample_rate));
-        }
-        None
     }
 }
 
@@ -672,7 +630,7 @@ impl PipelineEffectRunner<'_> {
     ) -> Result<Option<PipelineEvent>, String> {
         match effect {
             PipelineEffect::PublishNativeTranslation(result) => {
-                let audio = state.take_utterance_audio();
+                let audio = state.audio_buffer.take();
                 self.dependencies
                     .publish_native_translation_with_audio(self.source, result, audio)
                     .await?;
@@ -703,7 +661,7 @@ impl PipelineEffectRunner<'_> {
                 text,
                 language,
             } => {
-                let audio = state.take_utterance_audio();
+                let audio = state.audio_buffer.take();
                 self.dependencies
                     .publish_text_with_audio(text, language, self.source, utterance_id, audio)
                     .await?;
@@ -736,7 +694,7 @@ impl PipelineEffectRunner<'_> {
                 }),
             PipelineEffect::FlushPreRoll(chunks) => {
                 for (chunk, speech) in chunks {
-                    state.push_utterance_audio(&chunk);
+                    state.audio_buffer.push(&chunk);
                     if let Some(session) = self.cloud.as_deref() {
                         let chunk = share_audio(chunk);
                         session
@@ -751,7 +709,7 @@ impl PipelineEffectRunner<'_> {
             PipelineEffect::ProcessAudio { chunk, speech } => {
                 let was_active = self.segmenter.is_active();
                 if speech || was_active {
-                    state.push_utterance_audio(&chunk);
+                    state.audio_buffer.push(&chunk);
                 }
                 let segment = if let Some(session) = self.cloud.as_deref() {
                     let chunk = share_audio(chunk);
@@ -796,11 +754,7 @@ impl PipelineEffectRunner<'_> {
                 }
             }
             PipelineEffect::CommitCloud { has_segment } => {
-                if has_segment {
-                    state.snapshot_committed_audio();
-                } else {
-                    state.utterance_audio.clear();
-                }
+                state.audio_buffer.commit(has_segment);
                 let commit = match self.cloud.as_deref() {
                     Some(session) => session.commit(has_segment).await,
                     None => Ok(None),

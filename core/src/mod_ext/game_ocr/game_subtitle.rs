@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::models::{Subtitle, now_iso8601};
 use crate::ocr::{OcrImage, OcrImageData, TextBlock};
-use crate::pipeline::capture_scene_context;
+use crate::mod_ext::pipeline::capture_scene_context;
 use crate::server::{AppState, db_call};
 
 const DEFAULT_POLL_MS: u64 = 220;

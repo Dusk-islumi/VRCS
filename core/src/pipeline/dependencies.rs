@@ -34,139 +34,6 @@ type PlayerIdentity = Arc<RwLock<crate::models::SpeakerIdentity>>;
 #[cfg(any(windows, target_os = "linux", test))]
 type PlayerIdentities = Arc<Mutex<HashMap<String, Weak<RwLock<crate::models::SpeakerIdentity>>>>>;
 
-#[derive(Default)]
-struct HybridDraftState {
-    seq_by_utterance: HashMap<String, u64>,
-    emitted_seq_by_utterance: HashMap<String, u64>,
-    last_trigger_by_utterance: HashMap<String, std::time::Instant>,
-    last_text_by_utterance: HashMap<String, String>,
-    latest_translation: HashMap<String, String>,
-    finalized: HashSet<String>,
-}
-
-/// 跟踪同一轮流式识别中已提前定稿发布的完整前缀句子，避免长语音在草稿框越滚越大、反复抖动。
-#[derive(Default)]
-struct StreamingUtteranceState {
-    emitted_chunks: Vec<String>,
-    emitted_subtitle_ids: Vec<i64>,
-    first_conversation_id: Option<String>,
-}
-
-impl StreamingUtteranceState {
-    fn partial_id(&self, base_id: &str) -> String {
-        if self.emitted_chunks.is_empty() {
-            base_id.to_owned()
-        } else {
-            format!("{base_id}#t{}", self.emitted_chunks.len())
-        }
-    }
-}
-
-pub(crate) const WORLD_AUDIO_SPEAKER_ID: &str = "vrc:world-audio";
-
-/// 方案 1 双路门控：记录网络分玩家语音包的最新活跃时间与近期文本，
-/// 让并行采集的系统/VRChat 音频自动抑制正在发言的真实玩家，只放行纯世界地图/影片/NPC 声音。
-pub(crate) struct PlayerVoiceActivityGate {
-    origin: std::time::Instant,
-    last_active_ms: std::sync::atomic::AtomicU64,
-    hold_ms: u64,
-    recent_player_texts: Mutex<std::collections::VecDeque<(std::time::Instant, String)>>,
-}
-
-impl Default for PlayerVoiceActivityGate {
-    fn default() -> Self {
-        Self::new(750)
-    }
-}
-
-impl PlayerVoiceActivityGate {
-    pub(crate) fn new(hold_ms: u64) -> Self {
-        Self {
-            origin: std::time::Instant::now(),
-            last_active_ms: std::sync::atomic::AtomicU64::new(0),
-            hold_ms,
-            recent_player_texts: Mutex::new(std::collections::VecDeque::with_capacity(24)),
-        }
-    }
-
-    pub(crate) fn mark_active(&self) {
-        let elapsed = self.origin.elapsed().as_millis().max(1) as u64;
-        self.last_active_ms
-            .store(elapsed, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    pub(crate) fn is_suppressed(&self) -> bool {
-        let last = self
-            .last_active_ms
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if last == 0 {
-            return false;
-        }
-        let now = self.origin.elapsed().as_millis() as u64;
-        now.saturating_sub(last) <= self.hold_ms
-    }
-
-    pub(crate) fn record_player_text(&self, text: &str) {
-        let norm = normalize_gate_text(text);
-        if norm.is_empty() {
-            return;
-        }
-        let now = std::time::Instant::now();
-        let mut queue = self
-            .recent_player_texts
-            .lock()
-            .expect("recent player texts lock");
-        while queue
-            .front()
-            .is_some_and(|(ts, _)| now.saturating_duration_since(*ts) > std::time::Duration::from_secs(8))
-        {
-            queue.pop_front();
-        }
-        if queue.len() >= 24 {
-            queue.pop_front();
-        }
-        queue.push_back((now, norm));
-    }
-
-    pub(crate) fn is_duplicate_of_recent_player(&self, text: &str) -> bool {
-        let norm = normalize_gate_text(text);
-        if norm.len() < 2 {
-            return false;
-        }
-        let now = std::time::Instant::now();
-        let mut queue = self
-            .recent_player_texts
-            .lock()
-            .expect("recent player texts lock");
-        while queue
-            .front()
-            .is_some_and(|(ts, _)| now.saturating_duration_since(*ts) > std::time::Duration::from_secs(8))
-        {
-            queue.pop_front();
-        }
-        queue.iter().any(|(_, prev)| {
-            prev == &norm
-                || (norm.chars().count() >= 4 && (prev.contains(&norm) || norm.contains(prev.as_str())))
-        })
-    }
-}
-
-fn normalize_gate_text(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-pub(crate) fn world_audio_speaker_identity() -> crate::models::SpeakerIdentity {
-    crate::models::SpeakerIdentity {
-        id: WORLD_AUDIO_SPEAKER_ID.to_owned(),
-        index: 999,
-        display_name: Some("世界音频".into()),
-        user_id: None,
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct PipelineDependencies {
     database: Arc<Mutex<Database>>,
@@ -178,21 +45,14 @@ pub(crate) struct PipelineDependencies {
     output: SubtitleLifecyclePublisher,
     pending_native: Arc<Mutex<HashMap<String, PendingNative>>>,
     managed_qwen: Option<(Arc<QwenRuntime>, Arc<ModelManager>)>,
-    local_engine: Option<Arc<crate::mod_ext::local_engine::LocalEngineRuntime>>,
-    hybrid_drafts: Arc<Mutex<HybridDraftState>>,
-    streaming_splits: Arc<Mutex<HashMap<String, StreamingUtteranceState>>>,
     player: Option<(PlayerIdentity, String)>,
     player_validity: Option<TaskValidity>,
     #[cfg(any(windows, target_os = "linux", test))]
     player_identities: PlayerIdentities,
     player_previews: Arc<Mutex<HashSet<String>>>,
     room_context: crate::room_context::RoomContextReader,
-    vrcx: Option<crate::vrcx::VrcxIntegration>,
-    recordings_dir: Option<std::path::PathBuf>,
-    race_arbiter: Option<Arc<crate::mod_ext::game_ocr::SubtitleRaceArbiter>>,
     asr_context_source: Option<crate::asr::AsrContextSource>,
-    world_audio_gate: Option<Arc<PlayerVoiceActivityGate>>,
-    is_world_audio_track: bool,
+    mod_hooks: crate::mod_ext::pipeline::ModPipelineHooks,
 }
 
 impl PipelineDependencies {
@@ -243,64 +103,48 @@ impl PipelineDependencies {
             output,
             pending_native: Arc::default(),
             managed_qwen: None,
-            local_engine: None,
-            hybrid_drafts: Arc::default(),
-            streaming_splits: Arc::default(),
             player: None,
             player_validity: None,
             #[cfg(any(windows, target_os = "linux", test))]
             player_identities: Arc::default(),
             player_previews: Arc::default(),
             room_context: crate::room_context::RoomContextReader::default(),
-            vrcx: None,
-            recordings_dir: None,
-            race_arbiter: None,
             asr_context_source: None,
-            world_audio_gate: None,
-            is_world_audio_track: false,
+            mod_hooks: Default::default(),
         }
+    }
+
+    pub(crate) fn with_mod_hooks(
+        mut self,
+        hooks: crate::mod_ext::pipeline::ModPipelineHooks,
+    ) -> Self {
+        self.mod_hooks = hooks;
+        self
     }
 
     pub(crate) fn with_world_audio_gate(
         mut self,
-        gate: Arc<PlayerVoiceActivityGate>,
+        gate: Arc<crate::mod_ext::pipeline::PlayerVoiceActivityGate>,
         is_world_audio_track: bool,
     ) -> Self {
-        self.world_audio_gate = Some(gate);
-        self.is_world_audio_track = is_world_audio_track;
+        self.mod_hooks = self
+            .mod_hooks
+            .with_world_audio_gate(gate, is_world_audio_track);
         self
     }
 
     pub(crate) fn mark_network_player_voice_active(&self) {
-        if let Some(gate) = &self.world_audio_gate {
-            gate.mark_active();
-        }
+        self.mod_hooks.mark_network_player_voice_active();
     }
 
     pub(crate) fn is_world_audio_suppressed(&self) -> bool {
-        self.is_world_audio_track
-            && self
-                .world_audio_gate
-                .as_ref()
-                .is_some_and(|gate| gate.is_suppressed())
+        self.mod_hooks.is_world_audio_suppressed()
     }
 
-    pub(crate) fn with_vrcx(mut self, vrcx: crate::vrcx::VrcxIntegration) -> Self {
-        self.vrcx = Some(vrcx);
-        self
-    }
-
-    pub(crate) fn with_recordings_dir(mut self, dir: std::path::PathBuf) -> Self {
-        self.recordings_dir = Some(dir);
-        self
-    }
-
-    pub(crate) fn with_race_arbiter(
-        mut self,
-        arbiter: Arc<crate::mod_ext::game_ocr::SubtitleRaceArbiter>,
-    ) -> Self {
-        self.race_arbiter = Some(arbiter);
-        self
+    pub(crate) fn local_engine(
+        &self,
+    ) -> Option<Arc<crate::mod_ext::local_engine::LocalEngineRuntime>> {
+        self.mod_hooks.local_engine()
     }
 
     pub(crate) fn with_asr_context_source(mut self, source: crate::asr::AsrContextSource) -> Self {
@@ -340,161 +184,6 @@ impl PipelineDependencies {
         self.managed_qwen.clone()
     }
 
-    pub(crate) fn with_local_engine(
-        mut self,
-        engine: Arc<crate::mod_ext::local_engine::LocalEngineRuntime>,
-    ) -> Self {
-        self.local_engine = Some(engine);
-        self
-    }
-
-    pub(crate) fn local_engine(
-        &self,
-    ) -> Option<Arc<crate::mod_ext::local_engine::LocalEngineRuntime>> {
-        self.local_engine.clone()
-    }
-
-    /// Zero-VRAM Multilingual Hybrid Draft Mode (零显存多语种混合极速草稿):
-    /// during live speech, auto-detect script/language and translate partial transcripts
-    /// purely on CPU (0 VRAM):
-    /// - English -> Chinese: OPUS-MT (en->zh, ~26ms)
-    /// - Japanese/Korean/German/Russian/French/Spanish -> Chinese (and Chinese -> EN/JA):
-    ///   NLLB-200-distilled-600M CT2 INT8 (~60-120ms)
-    /// When the sentence finishes, the configured cloud LLM (`qwen-mt-flash` / `hy-mt2-lite` / etc.)
-    /// produces the final polished translation.
-    pub(crate) fn maybe_trigger_opus_hybrid_draft(
-        &self,
-        source: &'static str,
-        utterance_id: &str,
-        text: &str,
-        language: Option<&str>,
-    ) {
-        if !self.current_player_selected() {
-            return;
-        }
-        let Some(engine) = self.local_engine.clone() else {
-            return;
-        };
-        let trimmed_text = text.trim();
-        if trimmed_text.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
-            return;
-        }
-        let detected_src = crate::mod_ext::game_ocr::detect_text_language(trimmed_text, language);
-        let target_language = {
-            let config = self.config.read().expect("config lock");
-            let resolved = self
-                .language_session
-                .read()
-                .expect("language session lock")
-                .resolve(&config);
-            if resolved.translation.mode != "automatic" || !resolved.translation.opus_hybrid_draft {
-                return;
-            }
-            let targets = if source == "microphone" {
-                &resolved.translation.microphone_targets
-            } else {
-                &resolved.translation.speaker_targets
-            };
-            match targets.first() {
-                Some(t) if crate::mod_ext::translation::opus_mt_supports_language(&t.target_language) => {
-                    t.target_language.clone()
-                }
-                _ => return,
-            }
-        };
-        if detected_src
-            .as_deref()
-            .is_some_and(|src| same_translation_language(src, &target_language))
-        {
-            return;
-        }
-
-        let my_seq = {
-            let mut drafts = self.hybrid_drafts.lock().expect("hybrid drafts lock");
-            if drafts.finalized.contains(utterance_id) {
-                return;
-            }
-            let trimmed = text.trim();
-            if drafts
-                .last_text_by_utterance
-                .get(utterance_id)
-                .is_some_and(|prev| prev == trimmed)
-            {
-                return;
-            }
-            let now = std::time::Instant::now();
-            if let Some(last) = drafts.last_trigger_by_utterance.get(utterance_id)
-                && now.duration_since(*last) < std::time::Duration::from_millis(180)
-            {
-                return;
-            }
-            if drafts.seq_by_utterance.len() > 64 {
-                drafts.seq_by_utterance.clear();
-                drafts.emitted_seq_by_utterance.clear();
-                drafts.last_trigger_by_utterance.clear();
-                drafts.last_text_by_utterance.clear();
-                drafts.latest_translation.clear();
-            }
-            drafts
-                .last_trigger_by_utterance
-                .insert(utterance_id.to_owned(), now);
-            drafts
-                .last_text_by_utterance
-                .insert(utterance_id.to_owned(), trimmed.to_owned());
-            let seq = drafts
-                .seq_by_utterance
-                .entry(utterance_id.to_owned())
-                .or_insert(0);
-            *seq += 1;
-            *seq
-        };
-
-        let deps = self.clone();
-        let uid = utterance_id.to_owned();
-        let text_owned = text.to_owned();
-        let lang_owned = detected_src.or_else(|| language.map(str::to_owned));
-        let target_for_req = target_language.clone();
-        tokio::spawn(async move {
-            let Ok((translated, _elapsed_ms, _model)) = engine
-                .translate_local_fast(&text_owned, lang_owned.as_deref(), &target_for_req, 1)
-                .await
-            else {
-                return;
-            };
-            if translated.trim().is_empty() {
-                return;
-            }
-            {
-                let mut drafts = deps.hybrid_drafts.lock().expect("hybrid drafts lock");
-                if drafts.finalized.contains(&uid) {
-                    return;
-                }
-                let emitted = drafts.emitted_seq_by_utterance.get(&uid).copied().unwrap_or(0);
-                if my_seq < emitted {
-                    return;
-                }
-                drafts.emitted_seq_by_utterance.insert(uid.clone(), my_seq);
-                drafts
-                    .latest_translation
-                    .insert(uid.clone(), translated.clone());
-            }
-            deps.publish_live_translation(
-                source,
-                crate::models::LiveTranslation {
-                    utterance_id: uid,
-                    source_utterance_id: None,
-                    completed_original: None,
-                    conversation_preview: None,
-                    speaker: deps.player_identity(),
-                    text: text_owned,
-                    language: lang_owned,
-                    translation: translated,
-                    target_language,
-                },
-            );
-        });
-    }
-
     #[cfg(any(windows, target_os = "linux", test))]
     pub(crate) fn with_player(mut self, speaker: crate::models::SpeakerIdentity) -> Self {
         let shared = {
@@ -525,7 +214,7 @@ impl PipelineDependencies {
         self.player_validity = Some(TaskValidity::new());
         self.pending_native = Arc::default();
         self.player_previews = Arc::default();
-        self.streaming_splits = Arc::default();
+        self.mod_hooks.reset_for_player();
         self
     }
 
@@ -726,29 +415,15 @@ impl PipelineDependencies {
     }
 
     pub(crate) fn cancel_recognition(&self, utterance_id: &str, source: &str, reason: &str) {
-        let active_partial_id = self
-            .streaming_splits
-            .lock()
-            .expect("streaming splits lock")
-            .remove(utterance_id)
-            .map(|st| st.partial_id(utterance_id))
-            .unwrap_or_else(|| utterance_id.to_owned());
-        self.player_previews
-            .lock()
-            .expect("player previews")
-            .remove(&active_partial_id);
-        self.player_previews
-            .lock()
-            .expect("player previews")
-            .remove(utterance_id);
+        let active_partial_id = self.mod_hooks.cancel_streaming_utterance(utterance_id);
+        let mut previews = self.player_previews.lock().expect("player previews");
+        previews.remove(&active_partial_id);
+        previews.remove(utterance_id);
+        drop(previews);
         self.output
             .asr_cancelled(&active_partial_id, source, reason);
     }
 
-    /// 实时流式「遇标点即定稿」处理器：
-    /// 说话人连续不停顿说多句时，一旦前一句出现句末标点且后一句已跟出 >= 16 视觉字符，
-    /// 立即把前一句发布为独立正式气泡并送入翻译，草稿框里只保留当前正在说的这一小句，
-    /// 彻底解决长段语音在实时界面糊成一大片、翻译反复重排和整屏抖动的问题。
     pub(crate) async fn handle_streaming_partial(
         &self,
         source: &'static str,
@@ -763,41 +438,12 @@ impl PipelineDependencies {
         if trimmed.is_empty() {
             return Ok(());
         }
-
-        // 1) 剥离本轮已提前定稿的前缀句子，并检查是否有新的稳定完整句可提前发布
-        let (to_commit, active_tail, active_partial_id) = {
-            let mut map = self.streaming_splits.lock().expect("streaming splits lock");
-            if map.len() > 64 {
-                map.clear();
-            }
-            let entry = map.entry(utterance_id.clone()).or_default();
-            let remaining = strip_emitted_prefix(trimmed, &entry.emitted_chunks);
-            let (ready, tail) = extract_incremental_sentences(remaining);
-            let mut commit_items = Vec::with_capacity(ready.len());
-            for sentence in ready {
-                let commit_msg_id = entry.partial_id(&utterance_id);
-                entry.emitted_chunks.push(sentence.clone());
-                commit_items.push((commit_msg_id, sentence));
-            }
-            let next_partial_id = entry.partial_id(&utterance_id);
-            (commit_items, tail, next_partial_id)
-        };
-
-        // 2) 立即将已稳定说完的前缀句子发布为正式气泡（原子替换旧草稿 ID），并清理旧草稿缓存
+        let (to_commit, active_tail, active_partial_id) = self
+            .mod_hooks
+            .advance_streaming_partial(&utterance_id, trimmed);
         let speaker = self.player_identity();
         for (commit_msg_id, sentence) in to_commit {
-            let cached_draft = {
-                let mut drafts = self.hybrid_drafts.lock().expect("hybrid drafts lock");
-                if drafts.finalized.len() > 128 {
-                    drafts.finalized.clear();
-                }
-                drafts.finalized.insert(commit_msg_id.clone());
-                drafts.seq_by_utterance.remove(&commit_msg_id);
-                drafts.emitted_seq_by_utterance.remove(&commit_msg_id);
-                drafts.last_trigger_by_utterance.remove(&commit_msg_id);
-                drafts.last_text_by_utterance.remove(&commit_msg_id);
-                drafts.latest_translation.remove(&commit_msg_id)
-            };
+            let cached_draft = self.mod_hooks.finalize_hybrid_draft(&commit_msg_id);
             self.player_previews
                 .lock()
                 .expect("player previews")
@@ -818,25 +464,15 @@ impl PipelineDependencies {
                 )
                 .await?
             {
-                let mut map = self.streaming_splits.lock().expect("streaming splits lock");
-                if let Some(entry) = map.get_mut(&utterance_id) {
-                    if entry.first_conversation_id.is_none() {
-                        entry.first_conversation_id = conv_id;
-                    }
-                    entry.emitted_subtitle_ids.push(sid);
-                }
+                self.mod_hooks
+                    .record_emitted_subtitle(&utterance_id, sid, conv_id);
             }
         }
-
-        // 3) 仅把当前这一小句（active_tail）推送到实时草稿框与多语种本地混血草稿；
-        //    若游戏字幕 OCR 刚刚已抢先发布覆盖了同一句，静默吸收抖动草稿（画面外无字幕语音仍正常流式显示）。
         if !active_tail.is_empty() {
-            let covered_by_ocr = source == "speaker"
-                && self
-                    .race_arbiter
-                    .as_ref()
-                    .is_some_and(|arbiter| arbiter.is_covered_by_recent_ocr(&active_tail));
-            if covered_by_ocr {
+            if self
+                .mod_hooks
+                .is_partial_covered_by_ocr(source, &active_tail)
+            {
                 self.output
                     .asr_cancelled(&active_partial_id, source, "ocr_covered");
             } else {
@@ -846,11 +482,18 @@ impl PipelineDependencies {
                     text: active_tail.clone(),
                     language: language.clone(),
                 });
-                self.maybe_trigger_opus_hybrid_draft(
+                let deps = self.clone();
+                self.mod_hooks.maybe_trigger_hybrid_draft(
+                    &self.config,
+                    &self.language_session,
                     source,
                     &active_partial_id,
                     &active_tail,
                     language.as_deref(),
+                    move |emit| {
+                        let speaker = deps.player_identity();
+                        deps.publish_live_translation(source, emit.into_live_translation(speaker));
+                    },
                 );
             }
         }
@@ -1321,148 +964,109 @@ impl PipelineDependencies {
             language,
             speaker,
         } = transcript;
-        let streaming_state = if native.is_none() {
-            self.streaming_splits
-                .lock()
-                .expect("streaming splits lock")
-                .remove(&message_id)
-        } else {
-            None
-        };
-        let active_partial_id = streaming_state
-            .as_ref()
-            .map(|st| st.partial_id(&message_id))
-            .unwrap_or_else(|| message_id.clone());
-        let cached_hybrid_draft = {
-            let mut drafts = self.hybrid_drafts.lock().expect("hybrid drafts lock");
-            if drafts.finalized.len() > 128 {
-                drafts.finalized.clear();
-            }
-            drafts.finalized.insert(message_id.clone());
-            drafts.finalized.insert(active_partial_id.clone());
-            drafts.seq_by_utterance.remove(&message_id);
-            drafts.emitted_seq_by_utterance.remove(&message_id);
-            drafts.last_trigger_by_utterance.remove(&message_id);
-            drafts.last_text_by_utterance.remove(&message_id);
-            drafts.seq_by_utterance.remove(&active_partial_id);
-            drafts.emitted_seq_by_utterance.remove(&active_partial_id);
-            drafts.last_trigger_by_utterance.remove(&active_partial_id);
-            drafts.last_text_by_utterance.remove(&active_partial_id);
-            drafts
-                .latest_translation
-                .remove(&active_partial_id)
-                .or_else(|| drafts.latest_translation.remove(&message_id))
-        };
+        let plan = self
+            .mod_hooks
+            .prepare_final_utterance(&message_id, &text, native.is_some());
         {
             let mut previews = self.player_previews.lock().expect("player previews");
             previews.remove(&message_id);
-            previews.remove(&active_partial_id);
+            previews.remove(&plan.active_partial_id);
         }
-        let raw_trimmed = text.trim();
-        let text = if let Some(ref st) = streaming_state
-            && !st.emitted_chunks.is_empty()
-        {
-            strip_emitted_prefix(raw_trimmed, &st.emitted_chunks)
-                .trim()
-                .to_owned()
-        } else {
-            raw_trimmed.to_owned()
-        };
-        if text.is_empty() {
-            self.output.asr_cancelled(&active_partial_id, source, "empty");
-            if let Some(st) = streaming_state
-                && !st.emitted_subtitle_ids.is_empty()
-            {
-                let room_snapshot = self.room_context.snapshot();
-                let (scene_world_name, _) =
-                    capture_scene_context(self.vrcx.as_ref(), &room_snapshot);
-                self.spawn_audio_and_voiceprint_postprocess_many(
-                    st.emitted_subtitle_ids,
-                    st.first_conversation_id,
+        if plan.text.is_empty() {
+            self.output
+                .asr_cancelled(&plan.active_partial_id, source, "empty");
+            if !plan.prior_ids.is_empty() {
+                self.spawn_postprocess(
+                    plan.prior_ids,
+                    plan.prior_conv,
                     source == "speaker",
                     speaker,
-                    scene_world_name,
                     utterance_audio,
                 );
             }
             return Ok(());
         }
-        // 长多句自动按句末标点/长分句拆分为独立气泡（仅针对非原生翻译的纯 ASR 终稿），
-        // 避免语速快时多句话挤成一堵难以阅读的文字墙，同时让每句话 1 对 1 精准对齐译文。
-        if native.is_none() {
-            let split = split_long_multi_sentence_text(&text);
-            let prior_ids = streaming_state
-                .as_ref()
-                .map(|st| st.emitted_subtitle_ids.clone())
-                .unwrap_or_default();
-            let prior_conv = streaming_state
-                .as_ref()
-                .and_then(|st| st.first_conversation_id.clone());
-            if split.len() > 1 || !prior_ids.is_empty() {
-                let mut created_ids = prior_ids;
-                let mut first_conv = prior_conv;
-                for (idx, sentence) in split.into_iter().enumerate() {
-                    let sub_msg_id = if idx == 0 {
-                        active_partial_id.clone()
-                    } else {
-                        format!("{active_partial_id}#s{}", idx + 1)
-                    };
-                    let draft_for_item = (idx == 0)
-                        .then(|| cached_hybrid_draft.clone())
-                        .flatten();
-                    if let Some((sid, conv_id)) = self
-                        .publish_single_subtitle(
-                            RecognizedText {
-                                text: sentence,
-                                language: language.clone(),
-                                speaker: speaker.clone(),
-                            },
-                            source,
-                            sub_msg_id,
-                            None,
-                            false,
-                            draft_for_item,
-                            None,
-                        )
-                        .await?
-                    {
-                        if first_conv.is_none() {
-                            first_conv = conv_id;
-                        }
-                        created_ids.push(sid);
+        if native.is_none() && (plan.split_sentences.len() > 1 || !plan.prior_ids.is_empty()) {
+            let mut created_ids = plan.prior_ids;
+            let mut first_conv = plan.prior_conv;
+            for (idx, sentence) in plan.split_sentences.into_iter().enumerate() {
+                let sub_msg_id = if idx == 0 {
+                    plan.active_partial_id.clone()
+                } else {
+                    format!("{}#s{}", plan.active_partial_id, idx + 1)
+                };
+                let draft_for_item = (idx == 0)
+                    .then(|| plan.cached_hybrid_draft.clone())
+                    .flatten();
+                if let Some((sid, conv_id)) = self
+                    .publish_single_subtitle(
+                        RecognizedText {
+                            text: sentence,
+                            language: language.clone(),
+                            speaker: speaker.clone(),
+                        },
+                        source,
+                        sub_msg_id,
+                        None,
+                        false,
+                        draft_for_item,
+                        None,
+                    )
+                    .await?
+                {
+                    if first_conv.is_none() {
+                        first_conv = conv_id;
                     }
+                    created_ids.push(sid);
                 }
-                if !created_ids.is_empty() {
-                    let room_snapshot = self.room_context.snapshot();
-                    let (scene_world_name, _) =
-                        capture_scene_context(self.vrcx.as_ref(), &room_snapshot);
-                    self.spawn_audio_and_voiceprint_postprocess_many(
-                        created_ids,
-                        first_conv,
-                        source == "speaker",
-                        speaker,
-                        scene_world_name,
-                        utterance_audio,
-                    );
-                }
-                return Ok(());
             }
+            if !created_ids.is_empty() {
+                self.spawn_postprocess(
+                    created_ids,
+                    first_conv,
+                    source == "speaker",
+                    speaker,
+                    utterance_audio,
+                );
+            }
+            return Ok(());
         }
         self.publish_single_subtitle(
             RecognizedText {
-                text,
+                text: plan.text,
                 language,
                 speaker,
             },
             source,
-            active_partial_id,
+            plan.active_partial_id,
             native,
             native_pending,
-            cached_hybrid_draft,
+            plan.cached_hybrid_draft,
             utterance_audio,
         )
         .await?;
         Ok(())
+    }
+
+    fn spawn_postprocess(
+        &self,
+        subtitle_ids: Vec<i64>,
+        conversation_id: Option<String>,
+        run_voiceprint: bool,
+        known_speaker: Option<crate::models::SpeakerIdentity>,
+        utterance_audio: Option<(Vec<f32>, u32)>,
+    ) {
+        let room_snapshot = self.room_context.snapshot();
+        self.mod_hooks.spawn_postprocess(
+            Arc::clone(&self.database),
+            self.output.clone(),
+            &room_snapshot,
+            subtitle_ids,
+            conversation_id,
+            run_voiceprint,
+            known_speaker,
+            utterance_audio,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1481,46 +1085,27 @@ impl PipelineDependencies {
             language,
             speaker,
         } = transcript;
-        // Idea B 并发竞速仲裁：若固定区域游戏 OCR 在 8 秒窗口内已抢先发布高度相似的字幕，
-        // 跳过重复弹窗，但把这段语音的声纹与原始 WAV 录音无缝挂接到那条 OCR 字幕上！
-        if source == "speaker"
-            && let Some(arbiter) = self.race_arbiter.as_ref()
-            && let Some((existing_id, existing_conv)) = arbiter.check_asr_against_ocr(&text)
+        if let Some((existing_id, existing_conv)) =
+            self.mod_hooks.check_asr_against_ocr(source, &text)
         {
             self.output.asr_cancelled(&message_id, source, "ocr_deduped");
-            let room_snapshot = self.room_context.snapshot();
-            let (scene_world_name, _) = capture_scene_context(self.vrcx.as_ref(), &room_snapshot);
-            self.spawn_audio_and_voiceprint_postprocess_many(
+            self.spawn_postprocess(
                 vec![existing_id],
                 existing_conv,
                 true,
                 speaker,
-                scene_world_name,
                 utterance_audio,
             );
             return Ok(None);
         }
-        if self.is_world_audio_track
-            && self
-                .world_audio_gate
-                .as_ref()
-                .is_some_and(|gate| gate.is_duplicate_of_recent_player(&text))
-        {
+        if self.mod_hooks.is_world_audio_duplicate(&text) {
             self.output
                 .asr_cancelled(&message_id, source, "player_audio_deduped");
             return Ok(None);
         }
-        if !self.is_world_audio_track
-            && self.player.is_some()
-            && let Some(gate) = &self.world_audio_gate
-        {
-            gate.record_player_text(&text);
-        }
-        let speaker = if self.is_world_audio_track {
-            Some(world_audio_speaker_identity())
-        } else {
-            speaker
-        };
+        self.mod_hooks
+            .record_player_text_if_applicable(self.player.is_some(), &text);
+        let speaker = self.mod_hooks.effective_speaker(speaker);
         let mut subtitle = Subtitle {
             speaker,
             id: None,
@@ -1542,12 +1127,8 @@ impl PipelineDependencies {
         let task_validity = self.player_validity();
         let room_snapshot = self.room_context.snapshot();
         let context_scope_id = room_snapshot.scope_id.clone();
-        let (scene_world_name, scene_members) =
-            capture_scene_context(self.vrcx.as_ref(), &room_snapshot);
-        let scene_world_for_db = scene_world_name.clone();
-        let scene_members_json = (!scene_members.is_empty())
-            .then(|| serde_json::to_string(&scene_members).ok())
-            .flatten();
+        let (scene_world_for_db, scene_members_json) =
+            self.mod_hooks.scene_context_for_db(&room_snapshot);
         let (saved, native_error) = match tokio::task::spawn_blocking(move || {
             let save = || {
                 let database = database
@@ -1604,27 +1185,19 @@ impl PipelineDependencies {
             return Ok(None);
         }
         if let Some(subtitle_id) = saved.id {
-            self.spawn_audio_and_voiceprint_postprocess_many(
+            self.mod_hooks.spawn_postprocess(
+                Arc::clone(&self.database),
+                self.output.clone(),
+                &room_snapshot,
                 vec![subtitle_id],
                 saved.conversation_id.clone(),
-                source == "speaker" && !self.is_world_audio_track,
+                source == "speaker" && !self.mod_hooks.is_world_audio_track(),
                 saved.speaker.clone(),
-                scene_world_name,
                 utterance_audio,
             );
         }
-        let effective_source_lang = match saved.language.as_deref() {
-            Some(lang)
-                if matches!(
-                    lang.replace('_', "-").to_ascii_lowercase().as_str(),
-                    "zh-hant" | "zh-tw" | "zh-hk" | "zh-mo"
-                ) =>
-            {
-                saved.language.clone()
-            }
-            other => crate::mod_ext::game_ocr::detect_text_language(&saved.text, other)
-                .or_else(|| saved.language.clone()),
-        };
+        let effective_source_lang =
+            crate::mod_ext::pipeline::effective_source_language(&saved.text, saved.language.as_deref());
         let (mut translation_targets, translation_prompt, api_profiles, include_vrcx_context) = {
             let config = self.config.read().expect("config lock");
             let language = self
@@ -1731,21 +1304,15 @@ impl PipelineDependencies {
             if targets.is_empty() {
                 return Ok(saved.id.map(|id| (id, saved.conversation_id.clone())));
             }
-            if native.is_none()
-                && let Some(draft_zh) = cached_hybrid_draft
-                && let Some(subtitle_id) = saved.id
-                && let Some(first_target) = targets.first()
-                && crate::mod_ext::translation::opus_mt_supports_language(&first_target.target_language)
-            {
-                self.output.translation_partial_with_message(
-                    subtitle_id,
-                    draft_zh,
-                    first_target.target_language.clone(),
-                    true,
-                    &message_id,
-                    source,
-                );
-            }
+            self.mod_hooks.maybe_emit_cached_hybrid_draft(
+                &self.output,
+                source,
+                &message_id,
+                saved.id,
+                native.is_some(),
+                cached_hybrid_draft,
+                &targets,
+            );
             let failed_targets = targets.clone();
             let enqueue = match self.player_validity() {
                 Some(validity) => self.translation.enqueue_guarded(
@@ -1788,574 +1355,6 @@ impl PipelineDependencies {
         }
         Ok(saved.id.map(|id| (id, saved.conversation_id.clone())))
     }
-
-    fn spawn_audio_and_voiceprint_postprocess_many(
-        &self,
-        subtitle_ids: Vec<i64>,
-        conversation_id: Option<String>,
-        run_voiceprint: bool,
-        known_speaker: Option<crate::models::SpeakerIdentity>,
-        world_name: Option<String>,
-        utterance_audio: Option<(Vec<f32>, u32)>,
-    ) {
-        if subtitle_ids.is_empty() {
-            return;
-        }
-        let primary_subtitle_id = subtitle_ids[0];
-        let has_known_uid = run_voiceprint
-            && known_speaker
-                .as_ref()
-                .and_then(|s| s.user_id.as_deref())
-                .is_some_and(|uid| !uid.trim().is_empty());
-        let has_audio = utterance_audio
-            .as_ref()
-            .is_some_and(|(samples, sr)| *sr > 0 && !samples.is_empty());
-        // 支持低至 0.45 秒的短句提取声纹（适配 0.2s–0.4s 极速断句）
-        let has_enough_for_voiceprint = run_voiceprint
-            && utterance_audio
-                .as_ref()
-                .is_some_and(|(samples, sr)| *sr > 0 && samples.len() * 20 >= (*sr as usize) * 9);
-        if !has_audio && !has_known_uid {
-            return;
-        }
-        let database = Arc::clone(&self.database);
-        let engine = self.local_engine.clone();
-        let output = self.output.clone();
-        let recordings_dir = self.recordings_dir.clone();
-        tokio::spawn(async move {
-            let settings = {
-                let db = Arc::clone(&database);
-                tokio::task::spawn_blocking(move || {
-                    db.lock()
-                        .ok()
-                        .and_then(|guard| guard.speaker_settings().ok())
-                        .unwrap_or_default()
-                })
-                .await
-                .unwrap_or_default()
-            };
-
-            // 1) 后台保存原始 16kHz PCM16 WAV 录音，并关联到同一轮拆分出的全部句子
-            if settings.save_audio_recordings
-                && let Some(rec_dir) = recordings_dir
-                && let Some((ref samples, sample_rate)) = utterance_audio
-                && samples.len() * 10 >= sample_rate as usize * 2
-            {
-                let conv = conversation_id.unwrap_or_else(|| "default".into());
-                let samples_clone = samples.clone();
-                let ids_for_wav = subtitle_ids.clone();
-                let db = Arc::clone(&database);
-                let _ = tokio::task::spawn_blocking(move || {
-                    if let Ok(rel_path) = crate::mod_ext::db::speakers::save_utterance_wav(
-                        &rec_dir,
-                        &conv,
-                        primary_subtitle_id,
-                        &samples_clone,
-                        sample_rate,
-                    ) && let Ok(guard) = db.lock()
-                    {
-                        for sid in ids_for_wav {
-                            let _ = guard.set_subtitle_audio_path(sid, &rel_path);
-                        }
-                    }
-                })
-                .await;
-            }
-
-            // 2) 后台声纹提取与聚类绑定（仅 speaker 轨道）
-            if !run_voiceprint || !settings.enabled {
-                return;
-            }
-            let audio_duration_sec = utterance_audio.as_ref().and_then(|(samples, sr)| {
-                (*sr > 0 && !samples.is_empty()).then(|| samples.len() as f32 / *sr as f32)
-            });
-            let embedding = if has_enough_for_voiceprint
-                && let Some(engine) = engine
-                && let Some((samples, sample_rate)) = utterance_audio
-            {
-                match engine.extract_speaker_embedding(&samples, sample_rate).await {
-                    Ok(vec) => vec,
-                    Err(error) => {
-                        tracing::debug!(%error, "Speaker voiceprint extraction skipped");
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            if embedding.is_none() && !has_known_uid {
-                return;
-            }
-            let known_uid = known_speaker.as_ref().and_then(|s| s.user_id.clone());
-            let known_name = known_speaker.as_ref().and_then(|s| s.display_name.clone());
-            let db = Arc::clone(&database);
-            let ids_for_sp = subtitle_ids.clone();
-            let matched = tokio::task::spawn_blocking(move || {
-                let guard = db
-                    .lock()
-                    .map_err(|_| "Database lock unavailable".to_string())?;
-                let result = guard
-                    .match_or_enroll_speaker_with_duration(
-                        embedding.as_deref(),
-                        known_uid.as_deref(),
-                        known_name.as_deref(),
-                        world_name.as_deref(),
-                        audio_duration_sec,
-                    )
-                    .map_err(|e| e.to_string())?;
-                if let Some(ref matched) = result {
-                    for sid in ids_for_sp {
-                        let _ = guard.attach_subtitle_speaker_profile(
-                            sid,
-                            &matched.profile.id,
-                            &matched.identity,
-                        );
-                    }
-                }
-                Ok::<_, String>(result)
-            })
-            .await;
-
-            if let Ok(Ok(Some(matched))) = matched {
-                tracing::debug!(
-                    subtitle_id = primary_subtitle_id,
-                    speaker = %matched.profile.display_name,
-                    matched_by = matched.matched_by,
-                    confidence = matched.confidence,
-                    "Attached voiceprint speaker profile"
-                );
-                #[cfg(any(windows, target_os = "linux", test))]
-                output.subtitles_speaker_updated(&subtitle_ids, &matched.identity);
-            }
-        });
-    }
-}
-
-fn visual_sentence_len(s: &str) -> usize {
-    s.chars()
-        .map(|c| {
-            if ('\u{3000}'..='\u{9fff}').contains(&c) || ('\u{f900}'..='\u{ffef}').contains(&c) {
-                2
-            } else {
-                1
-            }
-        })
-        .sum()
-}
-
-/// 扫描句末强标点，返回 `(句子文本, 该句末尾在原串中的字节位置, 是否以强标点结尾)`。
-fn scan_strong_sentences(trimmed: &str) -> Vec<(&str, usize, bool)> {
-    const ABBREVS: &[&str] = &[
-        "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "e.g.", "i.e.",
-        "u.s.", "u.k.", "no.", "fig.",
-    ];
-    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
-    let mut parts: Vec<(&str, usize, bool)> = Vec::new();
-    let mut start_byte = 0usize;
-    let mut i = 0usize;
-    while i < chars.len() {
-        let (_, ch) = chars[i];
-        let is_cjk_end = matches!(ch, '。' | '？' | '！');
-        let is_ascii_end = matches!(ch, '.' | '?' | '!');
-        if is_cjk_end || is_ascii_end {
-            let mut end_i = i;
-            let mut dot_run = usize::from(ch == '.');
-            while end_i + 1 < chars.len()
-                && matches!(
-                    chars[end_i + 1].1,
-                    '.' | '?' | '!' | '。' | '？' | '！' | '"' | '\'' | '”' | '’' | '」' | '』' | ')'
-                )
-            {
-                if chars[end_i + 1].1 == '.' {
-                    dot_run += 1;
-                }
-                end_i += 1;
-            }
-            let next_char = chars.get(end_i + 1).map(|(_, c)| *c);
-            let prev_char = i.checked_sub(1).and_then(|p| chars.get(p)).map(|(_, c)| *c);
-
-            let is_decimal = ch == '.'
-                && prev_char.is_some_and(|c| c.is_ascii_digit())
-                && next_char.is_some_and(|c| c.is_ascii_digit());
-            let is_ellipsis = dot_run >= 2 && ch == '.';
-            let needs_boundary = is_ascii_end && next_char.is_some_and(|c| !c.is_whitespace());
-            let end_byte = chars.get(end_i + 1).map_or(trimmed.len(), |(b, _)| *b);
-            let segment = trimmed[start_byte..end_byte].trim();
-            let last_token = segment
-                .split_whitespace()
-                .last()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let is_abbrev = ch == '.'
-                && (ABBREVS.contains(&last_token.as_str())
-                    || (last_token.len() == 2
-                        && last_token.ends_with('.')
-                        && last_token.as_bytes()[0].is_ascii_alphabetic()));
-
-            if !is_decimal && !is_ellipsis && !needs_boundary && !is_abbrev {
-                if !segment.is_empty() {
-                    parts.push((segment, end_byte, true));
-                }
-                let mut next_i = end_i + 1;
-                while next_i < chars.len() && chars[next_i].1.is_whitespace() {
-                    next_i += 1;
-                }
-                start_byte = chars.get(next_i).map_or(trimmed.len(), |(b, _)| *b);
-                i = next_i;
-                continue;
-            }
-            i = end_i + 1;
-            continue;
-        }
-        i += 1;
-    }
-    if start_byte < trimmed.len() {
-        let tail = trimmed[start_byte..].trim();
-        if !tail.is_empty() {
-            parts.push((tail, trimmed.len(), false));
-        }
-    }
-    parts
-}
-
-/// 在自然分句边界（逗号/分号/英文从句连词）切分超长无句号口语连说（例如 220+ 字符的一整段），
-/// 返回 `(前半句, 后半句)`。
-fn find_clause_split_point(text: &str, min_left_visual: usize, min_right_visual: usize) -> Option<usize> {
-    let total = visual_sentence_len(text);
-    if total < min_left_visual + min_right_visual {
-        return None;
-    }
-    let target = total / 2;
-    let mut best: Option<(usize, usize, usize)> = None; // (priority, distance_to_mid, split_byte)
-    let mut vis = 0usize;
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-
-    for idx in 0..chars.len() {
-        let (byte_pos, ch) = chars[idx];
-        let w = if ('\u{3000}'..='\u{9fff}').contains(&ch) || ('\u{f900}'..='\u{ffef}').contains(&ch)
-        {
-            2
-        } else {
-            1
-        };
-        vis += w;
-        let next_byte = chars.get(idx + 1).map_or(text.len(), |(b, _)| *b);
-        let right_vis = total.saturating_sub(vis);
-        if vis < min_left_visual || right_vis < min_right_visual {
-            continue;
-        }
-        // Priority 0: 强分句标点（中文逗号/分号，或英文逗号/分号后接空格）
-        let is_punct_clause = matches!(ch, '，' | '；' | '、')
-            || (matches!(ch, ',' | ';')
-                && chars.get(idx + 1).is_some_and(|(_, nc)| nc.is_whitespace()));
-        if is_punct_clause {
-            let dist = vis.abs_diff(target);
-            if best.is_none_or(|(p, d, _)| (0, dist) < (p, d)) {
-                best = Some((0, dist, next_byte));
-            }
-            continue;
-        }
-        // Priority 1: 英文自然连词前切分（" because ", " but ", " so ", " and then ", " which "）
-        if ch == ' ' {
-            let rest = &text[byte_pos..];
-            let lower = rest.to_ascii_lowercase();
-            if [
-                " because ",
-                " and then ",
-                " but ",
-                " so ",
-                " which ",
-                " while ",
-                " although ",
-            ]
-            .iter()
-            .any(|kw| lower.starts_with(kw))
-            {
-                let dist = vis.abs_diff(target);
-                if best.is_none_or(|(p, d, _)| (1, dist) < (p, d)) {
-                    best = Some((1, dist, byte_pos));
-                }
-            }
-        }
-    }
-    best.map(|(_, _, split_byte)| split_byte)
-}
-
-fn split_overlong_clause(sentence: &str) -> Vec<String> {
-    let trimmed = sentence.trim();
-    if visual_sentence_len(trimmed) < 140 {
-        return vec![trimmed.to_owned()];
-    }
-    let Some(split_byte) = find_clause_split_point(trimmed, 55, 35) else {
-        return vec![trimmed.to_owned()];
-    };
-    let left = trimmed[..split_byte].trim();
-    let right = trimmed[split_byte..].trim();
-    if left.is_empty() || right.is_empty() {
-        return vec![trimmed.to_owned()];
-    }
-    let mut out = vec![left.to_owned()];
-    out.extend(split_overlong_clause(right));
-    out
-}
-
-/// 鲁棒地从流式累积文本中剥离已经提前定稿发布的前缀句子。
-/// 通过尾部字母数字锚点定位，即使 ASR 后续修正了前一句的大小写或逗号，也绝不会重复发句。
-pub(crate) fn strip_emitted_prefix<'a>(full_text: &'a str, emitted: &[String]) -> &'a str {
-    if emitted.is_empty() {
-        return full_text.trim();
-    }
-    let mut cursor = 0usize;
-    for chunk in emitted {
-        let rem = full_text[cursor..].trim_start();
-        let leading_ws = full_text[cursor..].len() - rem.len();
-        cursor += leading_ws;
-        if rem.is_empty() {
-            return "";
-        }
-        let target_alnum: Vec<char> = chunk
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect();
-        if target_alnum.is_empty() {
-            continue;
-        }
-        let mut rem_alnum: Vec<(usize, char)> = Vec::new();
-        for (b, ch) in rem.char_indices() {
-            if ch.is_alphanumeric() {
-                let end_b = b + ch.len_utf8();
-                for lc in ch.to_lowercase() {
-                    rem_alnum.push((end_b, lc));
-                }
-            }
-        }
-        if rem_alnum.len() < target_alnum.len().saturating_sub(4) {
-            return "";
-        }
-        // 在预期长度 ±25%（至少 ±12 字符）窗口内寻找 chunk 末尾锚点（最多取最后 10 个字母/汉字）
-        let anchor_len = target_alnum.len().min(10);
-        let anchor = &target_alnum[target_alnum.len() - anchor_len..];
-        let target_len = target_alnum.len();
-        let tol = (target_len / 4).max(12);
-        let lo = target_len.saturating_sub(tol).max(anchor_len);
-        let hi = (target_len + tol).min(rem_alnum.len());
-
-        let mut best_end_idx: Option<(usize, usize)> = None; // (dist_from_target, end_idx_1based)
-        if lo <= hi {
-            for end_idx in lo..=hi {
-                let start_idx = end_idx - anchor_len;
-                if rem_alnum[start_idx..end_idx]
-                    .iter()
-                    .zip(anchor.iter())
-                    .all(|((_, rc), tc)| rc == tc)
-                {
-                    let dist = end_idx.abs_diff(target_len);
-                    if best_end_idx.is_none_or(|(d, _)| dist < d) {
-                        best_end_idx = Some((dist, end_idx));
-                    }
-                }
-            }
-        }
-        let chosen_end_idx = best_end_idx
-            .map(|(_, idx)| idx)
-            .unwrap_or_else(|| target_len.min(rem_alnum.len()));
-        let mut byte_adv = rem_alnum[chosen_end_idx - 1].0;
-        // 跳过紧跟在句尾词后面的标点与空白
-        for (b, ch) in rem[byte_adv..].char_indices() {
-            if matches!(
-                ch,
-                '.' | '?' | '!' | ',' | ';' | '。' | '？' | '！' | '，' | '；' | '、'
-                    | '"' | '\'' | '”' | '’' | '」' | '』' | ')' | '-'
-            ) || ch.is_whitespace()
-            {
-                byte_adv += ch.len_utf8();
-                let _ = b;
-            } else {
-                break;
-            }
-        }
-        cursor += byte_adv;
-    }
-    full_text[cursor..].trim_start()
-}
-
-/// 从当前活跃草稿中提取“已经稳定说完、可以立刻定稿成独立气泡”的前缀句子，
-/// 以及保留在草稿框里的当前未说完尾巴。
-pub(crate) fn extract_incremental_sentences(remaining: &str) -> (Vec<String>, String) {
-    let trimmed = remaining.trim();
-    if trimmed.is_empty() {
-        return (Vec::new(), String::new());
-    }
-    let scanned = scan_strong_sentences(trimmed);
-    let mut committed: Vec<String> = Vec::new();
-
-    if scanned.len() >= 2 {
-        // 只要某个强标点结尾的句子后面还有 >= 16 视觉字符的新内容（说明 ASR 已推进到下一句），
-        // 且累积句视觉长度 >= 22，立即将其定稿！
-        let mut idx = 0usize;
-        let mut pending_prefix = String::new();
-        while idx + 1 < scanned.len() {
-            let (seg, end_byte, has_punct) = scanned[idx];
-            if !has_punct {
-                break;
-            }
-            let tail_after = trimmed[end_byte..].trim();
-            if visual_sentence_len(tail_after) < 16 {
-                break;
-            }
-            if !pending_prefix.is_empty() {
-                let ascii_join = pending_prefix.chars().last().is_some_and(|c| c.is_ascii())
-                    && seg.chars().next().is_some_and(|c| c.is_ascii());
-                if ascii_join {
-                    pending_prefix.push(' ');
-                }
-            }
-            pending_prefix.push_str(seg);
-            idx += 1;
-            if visual_sentence_len(&pending_prefix) >= 22 {
-                committed.extend(split_overlong_clause(&pending_prefix));
-                pending_prefix.clear();
-            }
-        }
-        if !committed.is_empty() {
-            let tail_start_idx = idx;
-            let rest = if !pending_prefix.is_empty() {
-                let mut joined = pending_prefix;
-                for (seg, _, _) in &scanned[tail_start_idx..] {
-                    let ascii_join = joined.chars().last().is_some_and(|c| c.is_ascii())
-                        && seg.chars().next().is_some_and(|c| c.is_ascii());
-                    if ascii_join {
-                        joined.push(' ');
-                    }
-                    joined.push_str(seg);
-                }
-                joined
-            } else {
-                let prev_end = scanned[tail_start_idx - 1].1;
-                trimmed[prev_end..].trim().to_owned()
-            };
-            return (committed, rest);
-        }
-    }
-
-    // 无句号但持续连说超过 155 视觉字符：在自然分句逗号/连词处提前定稿前半句，防止草稿越滚越大
-    if visual_sentence_len(trimmed) >= 155
-        && let Some(split_byte) = find_clause_split_point(trimmed, 70, 35)
-    {
-        let left = trimmed[..split_byte].trim();
-        let right = trimmed[split_byte..].trim();
-        if !left.is_empty() && visual_sentence_len(right) >= 30 {
-            return (vec![left.to_owned()], right.to_owned());
-        }
-    }
-
-    (Vec::new(), trimmed.to_owned())
-}
-
-/// 将过长的多句连说文本按句末强标点/长分句拆分为多条独立短句，提升实时字幕可读性与 1:1 译文对齐度。
-/// 自动规避缩写（Mr./Dr./e.g./U.S.）、小数（3.14）和省略号（...）。
-/// CJK 字符按双倍视觉宽度计，确保中/日文长段也能在合理长度拆句。
-pub(crate) fn split_long_multi_sentence_text(raw: &str) -> Vec<String> {
-    let trimmed = raw.trim();
-    if visual_sentence_len(trimmed) < 56 {
-        return vec![trimmed.to_owned()];
-    }
-    let scanned = scan_strong_sentences(trimmed);
-    let raw_parts: Vec<String> = scanned.into_iter().map(|(s, _, _)| s.to_owned()).collect();
-
-    if raw_parts.len() <= 1 {
-        return split_overlong_clause(trimmed);
-    }
-
-    // 合并过短的碎片（视觉宽度 < 14，例如英文 "Right?" 或中文 "好吧。"）到相邻句子，避免碎片化气泡
-    let mut merged: Vec<String> = Vec::with_capacity(raw_parts.len());
-    for part in raw_parts {
-        if let Some(last) = merged.last_mut()
-            && (visual_sentence_len(&part) < 14 || visual_sentence_len(last) < 14)
-        {
-            let sep = if last.chars().last().is_some_and(|c| c.is_ascii())
-                && part.chars().next().is_some_and(|c| c.is_ascii())
-            {
-                " "
-            } else {
-                ""
-            };
-            last.push_str(sep);
-            last.push_str(&part);
-        } else {
-            merged.push(part);
-        }
-    }
-    let final_parts: Vec<String> = merged
-        .into_iter()
-        .flat_map(|s| split_overlong_clause(&s))
-        .collect();
-    if final_parts.len() <= 1 {
-        vec![trimmed.to_owned()]
-    } else {
-        final_parts
-    }
-}
-
-pub(crate) fn capture_scene_context(
-    vrcx: Option<&crate::vrcx::VrcxIntegration>,
-    room: &crate::room_context::RoomContextSnapshot,
-) -> (Option<String>, Vec<crate::mod_ext::db::speakers::SceneMember>) {
-    use crate::mod_ext::db::speakers::SceneMember;
-    let vrcx_room = vrcx.and_then(|v| v.room_snapshot());
-    let vrcx_world = vrcx_room
-        .as_ref()
-        .map(|r| r.world_name.trim().to_owned())
-        .filter(|w| !w.is_empty());
-    let world_name = vrcx_world.or_else(|| room.world_name.clone());
-
-    let mut members: Vec<SceneMember> = Vec::new();
-    let mut seen_uids: HashSet<String> = HashSet::new();
-    let mut seen_names: HashSet<String> = HashSet::new();
-
-    if let Some(vrcx_room) = vrcx_room {
-        for m in vrcx_room.members {
-            let name = m.display_name.trim().to_owned();
-            if name.is_empty() {
-                continue;
-            }
-            let uid = (!m.user_id.trim().is_empty()).then(|| m.user_id.trim().to_owned());
-            if let Some(ref u) = uid {
-                seen_uids.insert(u.clone());
-            }
-            seen_names.insert(name.to_lowercase());
-            members.push(SceneMember {
-                display_name: name,
-                user_id: uid,
-                is_self: m.is_self,
-            });
-        }
-    }
-    for m in &room.members {
-        let name = m.display_name.trim();
-        if name.is_empty() {
-            continue;
-        }
-        if let Some(ref u) = m.user_id
-            && seen_uids.contains(u)
-        {
-            continue;
-        }
-        if seen_names.contains(&name.to_lowercase()) {
-            continue;
-        }
-        if let Some(ref u) = m.user_id {
-            seen_uids.insert(u.clone());
-        }
-        seen_names.insert(name.to_lowercase());
-        members.push(SceneMember {
-            display_name: name.to_owned(),
-            user_id: m.user_id.clone(),
-            is_self: false,
-        });
-    }
-    (world_name, members)
 }
 
 fn automatic_translation_targets(
@@ -3572,56 +2571,6 @@ mod tests {
             .unwrap();
         assert_eq!(history[0].speaker.as_ref(), Some(&speaker));
         assert_eq!(history[0].translations[0].text, "你好。");
-    }
-
-    #[test]
-    fn splits_long_multi_sentence_transcripts_and_preserves_abbreviations() {
-        use super::split_long_multi_sentence_text;
-        let helldivers = "how all three factions are quite different and each and every one of us can have something we like about them. For example, I used to be a huge bot diver, right? But as of recently, I started using the Maxigan on the squids just because I don't know, it just feels so good, you know?";
-        let parts = split_long_multi_sentence_text(helldivers);
-        assert_eq!(
-            parts,
-            vec![
-                "how all three factions are quite different and each and every one of us can have something we like about them.",
-                "For example, I used to be a huge bot diver, right?",
-                "But as of recently, I started using the Maxigan on the squids just because I don't know, it just feels so good, you know?",
-            ]
-        );
-
-        // Short sentences stay combined
-        assert_eq!(
-            split_long_multi_sentence_text("Hello! How are you today?"),
-            vec!["Hello! How are you today?"]
-        );
-
-        // Abbreviations, decimals, and ellipses are preserved
-        let abbrev = "Dr. Smith flew to the U.S. at 3.5 km altitude on Tuesday morning... It was calm. Then he met Mr. Tanaka in Tokyo for dinner!";
-        let abbrev_parts = split_long_multi_sentence_text(abbrev);
-        assert_eq!(
-            abbrev_parts,
-            vec![
-                "Dr. Smith flew to the U.S. at 3.5 km altitude on Tuesday morning... It was calm.",
-                "Then he met Mr. Tanaka in Tokyo for dinner!",
-            ]
-        );
-
-        // Long CJK multi-sentence splits cleanly
-        let cjk = "今天我们在游戏里打了一整晚的虫族任务，队友配合非常默契。但是到了最后撤离点的时候突然刷出三只泰坦！大家一边跑一边狂笑，差点就没赶上飞船。";
-        let cjk_parts = split_long_multi_sentence_text(cjk);
-        assert_eq!(
-            cjk_parts,
-            vec![
-                "今天我们在游戏里打了一整晚的虫族任务，队友配合非常默契。",
-                "但是到了最后撤离点的时候突然刷出三只泰坦！",
-                "大家一边跑一边狂笑，差点就没赶上飞船。",
-            ]
-        );
-
-        // Overlong 229-char run-on sentence without internal periods splits cleanly at a clause comma
-        let runon = "I, I wish they would lean more into that and really think about the narrative and stuff because when the writers and the story really cooks, like again with the Void arc, the Void of Liberty, that's, that was really, really cool.";
-        let runon_parts = split_long_multi_sentence_text(runon);
-        assert_eq!(runon_parts.len(), 2);
-        assert!(runon_parts[0].len() >= 60 && runon_parts[1].len() >= 40);
     }
 
     #[tokio::test]

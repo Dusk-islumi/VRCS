@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use rosc::{OscPacket, OscType};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -25,7 +25,6 @@ use message::{CHATBOX_LIMIT, format_chatbox};
 use transport::CHATBOX_ADDRESS;
 use transport::send_chatbox;
 const TRANSLATION_GRACE: Duration = Duration::from_millis(1_200);
-const VOICEPRINT_GRACE: Duration = Duration::from_millis(320);
 const SEND_INTERVAL: Duration = Duration::from_millis(1_500);
 const LATE_TRANSLATION_TTL: Duration = Duration::from_secs(30);
 const DISPLAY_QUEUE_CAPACITY: usize = 4;
@@ -43,88 +42,7 @@ pub struct OscRuntimeStatus {
     pub send_gate: String,
 }
 
-fn default_true() -> bool {
-    true
-}
-
-fn default_world_prefix() -> String {
-    "[世界]".into()
-}
-
-/// 将世界音频 / 游戏字幕 OCR / 指定他人语音转发到 VRChat OSC Chatbox 的同传规则。
-/// 持久化保存在 SQLite `osc_relay_settings` 表中，不改动 `AppConfig` schema 契约。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct OscRelaySettings {
-    pub enabled: bool,
-    #[serde(default = "default_true")]
-    pub include_game_ocr: bool,
-    #[serde(default = "default_true")]
-    pub include_world_audio: bool,
-    pub include_player_voices: bool,
-    #[serde(default = "default_true")]
-    pub filter_vrc_players_by_voiceprint: bool,
-    #[serde(default = "default_true")]
-    pub dual_world_audio_enabled: bool,
-    #[serde(default = "default_true")]
-    pub translation_only: bool,
-    #[serde(default = "default_true")]
-    pub allow_when_muted: bool,
-    #[serde(default = "default_world_prefix")]
-    pub world_prefix: String,
-    #[serde(default)]
-    pub allowed_profile_ids: Vec<String>,
-}
-
-impl Default for OscRelaySettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            include_game_ocr: true,
-            include_world_audio: true,
-            include_player_voices: false,
-            filter_vrc_players_by_voiceprint: true,
-            dual_world_audio_enabled: true,
-            translation_only: true,
-            allow_when_muted: true,
-            world_prefix: default_world_prefix(),
-            allowed_profile_ids: Vec::new(),
-        }
-    }
-}
-
-impl OscRelaySettings {
-    pub fn sanitized(&self) -> Self {
-        let mut seen = HashSet::new();
-        let allowed_profile_ids = self
-            .allowed_profile_ids
-            .iter()
-            .map(|id| id.trim())
-            .filter(|id| !id.is_empty() && seen.insert((*id).to_owned()))
-            .take(64)
-            .map(str::to_owned)
-            .collect();
-        let world_prefix = self
-            .world_prefix
-            .trim()
-            .chars()
-            .filter(|ch| !ch.is_control())
-            .take(20)
-            .collect();
-        Self {
-            enabled: self.enabled,
-            include_game_ocr: self.include_game_ocr,
-            include_world_audio: self.include_world_audio,
-            include_player_voices: self.include_player_voices,
-            filter_vrc_players_by_voiceprint: self.filter_vrc_players_by_voiceprint,
-            dual_world_audio_enabled: self.dual_world_audio_enabled,
-            translation_only: self.translation_only,
-            allow_when_muted: self.allow_when_muted,
-            world_prefix,
-            allowed_profile_ids,
-        }
-    }
-}
+pub use crate::mod_ext::osc_relay::OscRelaySettings;
 
 #[derive(Debug, Clone)]
 pub struct ManualSendError {
@@ -378,31 +296,16 @@ impl OscChatboxDispatcher {
             });
             return;
         }
-        if !matches!(subtitle.source.as_str(), "game_ocr" | "speaker") {
-            return;
-        }
         let generation = {
             let state = self.config.borrow();
-            if !state.config.enabled || !state.relay.enabled {
+            if !crate::mod_ext::osc_relay::should_enqueue_relay_subtitle(
+                state.config.enabled,
+                state.send_gate == SendGate::Open,
+                &subtitle.source,
+                subtitle.speaker.as_ref(),
+                &state.relay,
+            ) {
                 return;
-            }
-            if state.send_gate != SendGate::Open && !state.relay.allow_when_muted {
-                return;
-            }
-            if subtitle.source == "game_ocr" && !state.relay.include_game_ocr {
-                return;
-            }
-            if subtitle.source == "speaker" {
-                if is_world_audio_speaker(subtitle.speaker.as_ref()) {
-                    if !state.relay.include_world_audio {
-                        return;
-                    }
-                } else if !state.relay.include_world_audio
-                    && !state.relay.include_player_voices
-                    && state.relay.allowed_profile_ids.is_empty()
-                {
-                    return;
-                }
             }
             state.config_revision
         };
@@ -813,14 +716,15 @@ fn reduce_received_event(
             let Some(subtitle_id) = subtitle.id else {
                 return Vec::new();
             };
-            let needs_voiceprint = is_relay
-                && subtitle.source == "speaker"
-                && subtitle.speaker.is_none()
-                && (state.config.relay.filter_vrc_players_by_voiceprint
-                    || !state.config.relay.allowed_profile_ids.is_empty());
+            let needs_voiceprint = crate::mod_ext::osc_relay::needs_voiceprint_grace(
+                is_relay,
+                &subtitle.source,
+                subtitle.speaker.as_ref(),
+                &state.config.relay,
+            );
             if is_relay
                 && !needs_voiceprint
-                && !relay_allows_source_speaker(
+                && !crate::mod_ext::osc_relay::relay_allows_source_speaker(
                     &subtitle.source,
                     subtitle.speaker.as_ref(),
                     &state.config.relay,
@@ -828,7 +732,8 @@ fn reduce_received_event(
             {
                 return Vec::new();
             }
-            let voiceprint_ready_at = needs_voiceprint.then(|| now + VOICEPRINT_GRACE);
+            let voiceprint_ready_at =
+                needs_voiceprint.then(|| now + crate::mod_ext::osc_relay::VOICEPRINT_GRACE);
             let preferred_target = target_languages.first().cloned();
             let desired_target = select_translation_target(
                 &state.config.config.translation_strategy,
@@ -1087,12 +992,6 @@ fn reduce_tick(state: &mut OscWorkerState, now: Instant) -> Vec<OscEffect> {
         };
         let (rendered_text, truncated) = match message.rendered_text.clone() {
             Some(text) => (text, false),
-            None if message.is_relay => format_relay_chatbox(
-                &message,
-                translation.as_deref(),
-                &state.config.config,
-                &state.config.relay,
-            ),
             None => {
                 let preview = format_chatbox_preview(
                     selected_original(&message, &state.config.config.translation_strategy),
@@ -1101,7 +1000,17 @@ fn reduce_tick(state: &mut OscWorkerState, now: Instant) -> Vec<OscEffect> {
                     state.config.config.message_format,
                     state.config.config.custom_format.as_deref(),
                 );
-                (preview.text, preview.truncated)
+                if message.is_relay {
+                    crate::mod_ext::osc_relay::apply_relay_prefix(
+                        &message.source,
+                        message.speaker.as_ref(),
+                        preview.text,
+                        preview.truncated,
+                        &state.config.relay,
+                    )
+                } else {
+                    (preview.text, preview.truncated)
+                }
             }
         };
         if rendered_text.trim().is_empty() {
@@ -1226,147 +1135,13 @@ fn discard_relay_pending(
     effects
 }
 
-fn is_world_audio_speaker(speaker: Option<&SpeakerIdentity>) -> bool {
-    speaker.is_some_and(|s| s.id == crate::pipeline::WORLD_AUDIO_SPEAKER_ID)
-}
-
-fn is_auto_speaker_name(name: &str) -> bool {
-    let trimmed = name.trim();
-    trimmed.starts_with("发言人 #") || trimmed.starts_with("Speaker #")
-}
-
-fn is_identified_vrc_or_named_player(speaker: &SpeakerIdentity) -> bool {
-    if speaker.id == crate::pipeline::WORLD_AUDIO_SPEAKER_ID {
-        return false;
-    }
-    if speaker
-        .user_id
-        .as_deref()
-        .is_some_and(|uid| !uid.trim().is_empty())
-    {
-        return true;
-    }
-    if speaker.id.starts_with("vrc:")
-        || speaker.id.starts_with("player:")
-        || speaker.id.starts_with("track:")
-    {
-        return true;
-    }
-    if let Some(name) = speaker
-        .display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
-        let lower = name.to_lowercase();
-        if lower.contains("世界")
-            || lower.contains("旁白")
-            || lower.contains("world")
-            || lower.contains("npc")
-            || lower.contains("bgm")
-        {
-            return false;
-        }
-        if !is_auto_speaker_name(name) {
-            return true;
-        }
-    }
-    false
-}
-
-fn relay_allows_source_speaker(
-    source: &str,
-    speaker: Option<&SpeakerIdentity>,
-    relay: &OscRelaySettings,
-) -> bool {
-    if !relay.enabled {
-        return false;
-    }
-    match source {
-        "game_ocr" => relay.include_game_ocr,
-        "speaker" => {
-            if is_world_audio_speaker(speaker) {
-                return relay.include_world_audio;
-            }
-            if !relay.allowed_profile_ids.is_empty() {
-                return speaker.is_some_and(|s| relay.allowed_profile_ids.contains(&s.id));
-            }
-            if speaker.is_some_and(is_identified_vrc_or_named_player) {
-                if relay.include_player_voices {
-                    true
-                } else if relay.filter_vrc_players_by_voiceprint {
-                    false
-                } else {
-                    relay.include_world_audio
-                }
-            } else {
-                relay.include_world_audio || relay.include_player_voices
-            }
-        }
-        _ => false,
-    }
-}
-
 fn relay_allows_message(message: &PendingMessage, relay: &OscRelaySettings) -> bool {
-    if !message.is_relay {
-        return true;
-    }
-    relay_allows_source_speaker(&message.source, message.speaker.as_ref(), relay)
-}
-
-fn format_relay_chatbox(
-    message: &PendingMessage,
-    translation: Option<&str>,
-    osc_config: &OscConfig,
-    relay: &OscRelaySettings,
-) -> (String, bool) {
-    let preserve_original = if relay.translation_only {
-        false
-    } else {
-        osc_config.preserve_original_text
-    };
-    let preview = format_chatbox_preview(
-        selected_original(message, &osc_config.translation_strategy),
-        translation,
-        preserve_original,
-        osc_config.message_format,
-        osc_config.custom_format.as_deref(),
-    );
-    let prefix = if message.source == "game_ocr"
-        || is_world_audio_speaker(message.speaker.as_ref())
-        || !message
-            .speaker
-            .as_ref()
-            .is_some_and(is_identified_vrc_or_named_player)
-    {
-        relay.world_prefix.trim().to_owned()
-    } else if let Some(name) = message
-        .speaker
-        .as_ref()
-        .and_then(|s| s.display_name.as_deref())
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
-        format!("[{}]", name.chars().take(16).collect::<String>())
-    } else {
-        String::new()
-    };
-    if prefix.is_empty() || preview.text.is_empty() {
-        return (preview.text, preview.truncated);
-    }
-    let combined = format!("{prefix} {}", preview.text);
-    let limit = crate::chatbox::CHATBOX_LIMIT;
-    if combined.chars().count() <= limit {
-        return (combined, preview.truncated);
-    }
-    let prefix_chars = prefix.chars().count();
-    let budget = limit.saturating_sub(prefix_chars + 1);
-    if budget <= 1 {
-        let clipped: String = combined.chars().take(limit).collect();
-        return (clipped, true);
-    }
-    let body: String = preview.text.chars().take(budget - 1).collect();
-    (format!("{prefix} {body}…"), true)
+    !message.is_relay
+        || crate::mod_ext::osc_relay::relay_allows_source_speaker(
+            &message.source,
+            message.speaker.as_ref(),
+            relay,
+        )
 }
 
 enum SendExecution {
@@ -2852,47 +2627,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn osc_relay_sends_game_ocr_and_world_audio_even_when_muted() {
-        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let dispatcher = OscChatboxDispatcher::new(OscConfig {
-            enabled: true,
-            port: receiver.local_addr().unwrap().port(),
-            mute_sync_enabled: true,
-            preserve_original_text: true,
-            translation_strategy: "preferred_only".into(),
-            ..OscConfig::default()
-        });
-        dispatcher.update_mute_status(Some(true));
-        dispatcher.update_relay(OscRelaySettings {
-            enabled: true,
-            include_game_ocr: true,
-            include_world_audio: true,
-            translation_only: true,
-            allow_when_muted: true,
-            world_prefix: "[世界]".into(),
-            ..OscRelaySettings::default()
-        });
-
-        dispatcher.publish_subtitle(subtitle(201, "game_ocr", "Welcome to the cinema"), true);
-        dispatcher.translation_completed(201, translation("zh-Hans", "欢迎来到影院"), true);
-
-        let mut buffer = [0u8; 512];
-        let (length, _) =
-            tokio::time::timeout(Duration::from_secs(2), receiver.recv_from(&mut buffer))
-                .await
-                .expect("game_ocr relay should send even when self mic is muted")
-                .unwrap();
-        let (_, packet) = rosc::decoder::decode_udp(&buffer[..length]).unwrap();
-        let OscPacket::Message(message) = packet else {
-            panic!("expected OSC message")
-        };
-        assert_eq!(
-            message.args[0],
-            OscType::String("[世界] 欢迎来到影院".into())
-        );
-    }
-
     #[test]
     fn osc_relay_scheme2_filters_vrc_bound_player_after_voiceprint_update() {
         let now = Instant::now();
@@ -2953,7 +2687,7 @@ mod tests {
         // 2. Scheme 1 dual-path world audio track -> passes straight through without player filtering!
         let mut world_sub = subtitle(302, "speaker", "The door is opening");
         world_sub.speaker = Some(SpeakerIdentity {
-            id: crate::pipeline::WORLD_AUDIO_SPEAKER_ID.into(),
+            id: crate::mod_ext::pipeline::WORLD_AUDIO_SPEAKER_ID.into(),
             index: 999,
             display_name: Some("世界音频".into()),
             user_id: None,
@@ -2982,16 +2716,5 @@ mod tests {
             send_next(&mut state, now + Duration::from_millis(180)),
             "[世界] 门正在打开"
         );
-    }
-
-    #[test]
-    fn player_voice_activity_gate_suppresses_and_dedups_world_track() {
-        let gate = crate::pipeline::PlayerVoiceActivityGate::new(200);
-        assert!(!gate.is_suppressed());
-        gate.mark_active();
-        assert!(gate.is_suppressed());
-        gate.record_player_text("Hello, world!");
-        assert!(gate.is_duplicate_of_recent_player("hello world"));
-        assert!(!gate.is_duplicate_of_recent_player("The movie starts now"));
     }
 }

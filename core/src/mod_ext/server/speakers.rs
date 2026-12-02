@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 
 use crate::mod_ext::db::speakers::{SceneMember, SpeakerProfilePatch, SpeakerSettings};
 use crate::models::{Subtitle, SubtitleTranslation, now_iso8601};
-use crate::pipeline::capture_scene_context;
+use crate::mod_ext::pipeline::capture_scene_context;
 
-use crate::server::{ApiResult, CaptureContext, api_domain_error, api_error, capture, db_call};
+use crate::server::{ApiResult, CaptureContext, api_domain_error, api_error, db_call};
 
 const SPEAKER_MODEL_ID: &str = "speaker_campplus_zh_en";
 
@@ -176,7 +176,7 @@ pub(super) async fn update_settings(
     .await
     .map_err(|error| api_domain_error(error, "speakers.settings_update_failed"))?;
     if prev_mic != updated.microphone_asr_engine
-        && let Err((_, body)) = capture::reload_microphone_pipeline(&state).await
+        && let Err((_, body)) = crate::mod_ext::capture::reload_microphone_pipeline(&state).await
     {
         tracing::warn!(?body, "Hot-reloading microphone pipeline after ASR engine change failed");
     }

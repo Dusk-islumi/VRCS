@@ -5,7 +5,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use crate::server::{ApiResult, CaptureContext, api_error, capture};
+use crate::mod_ext::capture as mod_capture;
+use crate::server::{ApiResult, CaptureContext, api_error};
 
 pub(super) async fn get_relay(State(state): State<CaptureContext>) -> ApiResult<Json<Value>> {
     let settings = state.integrations.osc.relay();
@@ -34,7 +35,7 @@ pub(super) async fn update_relay(
         })?
     };
     state.integrations.osc.update_relay(saved.clone());
-    capture::sync_dual_world_audio_pipeline(&state).await;
+    mod_capture::sync_dual_world_audio_pipeline(&state).await;
     let payload = relay_status_payload(&state, saved).await;
     Ok(Json(payload))
 }
@@ -45,7 +46,7 @@ async fn relay_status_payload(
 ) -> Value {
     let effective =
         crate::config::apply_feature_gates(&state.config.config.read().expect("config lock"));
-    let world_audio_running = capture::world_audio_running(state).await;
+    let world_audio_running = mod_capture::world_audio_running(state).await;
     let osc_status = state.integrations.osc.status();
     let unitext_status = state.integrations.unitext.status();
     json!({
