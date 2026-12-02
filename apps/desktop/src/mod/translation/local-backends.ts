@@ -164,3 +164,12 @@ export function isModelBindingConfigured(
 ): boolean {
   return Boolean(binding.profile_id) || isLocalTranslationSelection(capability, binding.backend);
 }
+
+export function resolvePromptBackend(
+  routes: Pick<ModelBinding, "backend">[],
+): TranslationBackend {
+  if (routes.some((route) => !isLocalTranslationBackend(route.backend))) {
+    return "api";
+  }
+  return routes[0]?.backend ?? "plamo_local";
+}

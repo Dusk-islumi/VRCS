@@ -11,12 +11,14 @@ import {
   localBackendModelId,
   localBackendNeedsLlama,
   OPUS_MT_LOCAL_MODEL_ID,
+  resolvePromptBackend,
   supportsCustomSystemPrompt,
   supportsModTranslationLanguage,
   supportsPromptEnhancementBackend,
 } from "../../src/mod/translation/local-backends.ts";
 import {
   applyModelDefaults,
+  translationPromptBackend,
   translationSelectionReady,
 } from "../../src/settings/model-selection.ts";
 import { targetLanguageCodes } from "../../src/settings/translation/language-settings.ts";
@@ -174,4 +176,26 @@ test("applyModelDefaults resolves hy_mt_local fallback and coerces unsupported t
   assert.equal(applied.translation.speaker_targets[0].target_language, "zh-Hans");
   assert.equal(applied.translation.speaker_targets[0].thinking_enabled, false);
   assert.equal(applied.translation.microphone_targets[0].target_language, "en");
+});
+
+test("translationPromptBackend preserves hy_mt_local, opus_mt_local, and plamo_local while returning api for mixed routes", () => {
+  assert.equal(translationPromptBackend([{ backend: "hy_mt_local" }]), "hy_mt_local");
+  assert.equal(translationPromptBackend([{ backend: "opus_mt_local" }]), "opus_mt_local");
+  assert.equal(translationPromptBackend([{ backend: "plamo_local" }]), "plamo_local");
+  assert.equal(
+    translationPromptBackend([{ backend: "hy_mt_local" }, { backend: "api" }]),
+    "api",
+  );
+  assert.equal(
+    translationPromptBackend([{ backend: "hy_mt_local" }, { backend: undefined }]),
+    "api",
+  );
+  assert.equal(translationPromptBackend([]), "plamo_local");
+  assert.equal(resolvePromptBackend([{ backend: "hy_mt_local" }]), "hy_mt_local");
+
+  // TranslationEnhancementSettings hides custom system prompt whenever resolved backend is local
+  assert.equal(!supportsCustomSystemPrompt(translationPromptBackend([{ backend: "hy_mt_local" }])), true);
+  assert.equal(!supportsCustomSystemPrompt(translationPromptBackend([{ backend: "opus_mt_local" }])), true);
+  assert.equal(!supportsCustomSystemPrompt(translationPromptBackend([{ backend: "plamo_local" }])), true);
+  assert.equal(!supportsCustomSystemPrompt(translationPromptBackend([{ backend: "hy_mt_local" }, { backend: "api" }])), false);
 });

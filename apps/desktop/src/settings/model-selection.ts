@@ -3,6 +3,7 @@ import {
   isLocalTranslationBackend,
   localBackendModelId,
   modTranslationLanguagesForBackend,
+  resolvePromptBackend,
   supportsModTranslationLanguage,
 } from "../mod/translation/local-backends.ts";
 import { profileSupportsCapability } from "../providers/provider-catalog.ts";
@@ -12,7 +13,13 @@ import {
   PLAMO_TRANSLATION_LANGUAGE_CODES,
   supportsPlamoTranslationLanguage,
 } from "../translation/translation-languages.ts";
-import type { LearningAiSettings, ModelBinding, ModelSelection, Settings } from "./types";
+import type {
+  LearningAiSettings,
+  ModelBinding,
+  ModelSelection,
+  Settings,
+  TranslationBackend,
+} from "./types";
 
 export const EMPTY_MODEL_BINDING: ModelBinding = { backend: "api", profile_id: null, model: "" };
 export const DEFAULT_MODEL_SELECTION: ModelSelection = { ...EMPTY_MODEL_BINDING, use_default_model: true };
@@ -61,10 +68,8 @@ export function translationSelectionReady(selection: ModelBinding, profiles: Api
 
 export function translationPromptBackend(
   routes: Pick<ModelBinding, "backend">[],
-): "api" | "plamo_local" {
-  return routes.some((route) => (route.backend ?? "api") !== "plamo_local")
-    ? "api"
-    : "plamo_local";
+): TranslationBackend {
+  return resolvePromptBackend(routes);
 }
 
 export function learningModelSelection(settings: Settings | null | undefined): LearningAiSettings {
