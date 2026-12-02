@@ -7,7 +7,8 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::audio;
-use crate::config::{AppConfig, AsrConfig, LOCAL_STREAMING_BACKEND, QWEN_MANAGED_BACKEND};
+use crate::config::{AppConfig, AsrConfig, QWEN_MANAGED_BACKEND};
+use crate::mod_ext::config::LOCAL_STREAMING_BACKEND;
 use crate::error::AppError;
 use crate::pipeline::PipelineDependencies;
 use crate::player_audio::{AudioEvent, session::NetworkConsumers};
@@ -354,6 +355,7 @@ pub(crate) async fn validate_capture_config(
         let engine = config.asr.local_streaming.engine.clone();
         let installed = state
             .capture
+            .mod_ext
             .local_engine
             .is_model_installed(&engine)
             .await
@@ -394,6 +396,7 @@ pub(crate) async fn validate_capture_config(
         ) {
             let installed = state
                 .capture
+                .mod_ext
                 .local_engine
                 .is_model_installed(&mic_engine)
                 .await
@@ -528,6 +531,7 @@ async fn effective_asr_config_for_capture(
                 None
             } else if state
                 .capture
+                .mod_ext
                 .local_engine
                 .is_model_installed("funasr_nano")
                 .await
@@ -536,6 +540,7 @@ async fn effective_asr_config_for_capture(
                 Some("funasr_nano")
             } else if state
                 .capture
+                .mod_ext
                 .local_engine
                 .is_model_installed("sensevoice_small")
                 .await
@@ -613,11 +618,11 @@ fn pipeline_dependencies(state: &CaptureContext) -> PipelineDependencies {
         Arc::clone(&state.capture.qwen_runtime),
         Arc::clone(&state.capture.model_manager),
     )
-    .with_local_engine(Arc::clone(&state.capture.local_engine))
+    .with_local_engine(Arc::clone(&state.capture.mod_ext.local_engine))
     .with_room_context(state.capture.room_context.reader())
     .with_vrcx(state.integrations.vrcx.clone())
     .with_recordings_dir(recordings_dir)
-    .with_race_arbiter(state.capture.game_ocr.arbiter())
+    .with_race_arbiter(state.capture.mod_ext.game_ocr.arbiter())
     .with_asr_context_source(asr_context_source(state))
 }
 
@@ -666,7 +671,7 @@ async fn start_speaker_pipeline(
                     &config.vad,
                     asr.clone(),
                     pipeline_dependencies(state).with_world_audio_gate(
-                        Arc::clone(&state.capture.player_voice_gate),
+                        Arc::clone(&state.capture.mod_ext.player_voice_gate),
                         false,
                     ),
                 )
@@ -951,13 +956,13 @@ pub(crate) async fn stop_pipelines(state: &CaptureContext, plan: CaptureReloadPl
     match (plan.speaker, plan.microphone) {
         (true, true) => {
             let mut speaker = state.capture.speaker_pipeline.lock().await;
-            let mut world = state.capture.world_audio_pipeline.lock().await;
+            let mut world = state.capture.mod_ext.world_audio_pipeline.lock().await;
             let mut microphone = state.capture.microphone_pipeline.lock().await;
             tokio::join!(speaker.stop(), world.stop(), microphone.stop());
         }
         (true, false) => {
             let mut speaker = state.capture.speaker_pipeline.lock().await;
-            let mut world = state.capture.world_audio_pipeline.lock().await;
+            let mut world = state.capture.mod_ext.world_audio_pipeline.lock().await;
             tokio::join!(speaker.stop(), world.stop());
         }
         (false, true) => state.capture.microphone_pipeline.lock().await.stop().await,
@@ -970,12 +975,12 @@ async fn start_dual_world_audio_pipeline(
     config: &AppConfig,
     asr: AsrConfig,
 ) {
-    let mut world = state.capture.world_audio_pipeline.lock().await;
+    let mut world = state.capture.mod_ext.world_audio_pipeline.lock().await;
     if world.running() {
         return;
     }
     let deps = pipeline_dependencies(state)
-        .with_world_audio_gate(Arc::clone(&state.capture.player_voice_gate), true);
+        .with_world_audio_gate(Arc::clone(&state.capture.mod_ext.player_voice_gate), true);
     let threshold = Some(config.audio.output.trigger_threshold_dbfs);
     let vrchat_attempt = world
         .start(
@@ -1026,7 +1031,7 @@ async fn start_dual_world_audio_pipeline(
 pub(crate) async fn sync_dual_world_audio_pipeline(state: &CaptureContext) {
     let _control = state.capture.capture_control.lock().await;
     if !state.capture.capture_requested.load(Ordering::SeqCst) {
-        state.capture.world_audio_pipeline.lock().await.stop().await;
+        state.capture.mod_ext.world_audio_pipeline.lock().await.stop().await;
         return;
     }
     let global = state.config.config.read().expect("config lock").clone();
@@ -1039,17 +1044,17 @@ pub(crate) async fn sync_dual_world_audio_pipeline(state: &CaptureContext) {
     let should_run = config.audio.output.mode == "vrchat_players"
         && state.integrations.osc.relay().dual_world_audio_enabled
         && state.capture.speaker_pipeline.lock().await.running();
-    let is_running = state.capture.world_audio_pipeline.lock().await.running();
+    let is_running = state.capture.mod_ext.world_audio_pipeline.lock().await.running();
     if should_run && !is_running {
         let asr = effective_asr_config(&config, "speaker");
         start_dual_world_audio_pipeline(state, &config, asr).await;
     } else if !should_run && is_running {
-        state.capture.world_audio_pipeline.lock().await.stop().await;
+        state.capture.mod_ext.world_audio_pipeline.lock().await.stop().await;
     }
 }
 
 pub(crate) async fn world_audio_running(state: &CaptureContext) -> bool {
-    state.capture.world_audio_pipeline.lock().await.running()
+    state.capture.mod_ext.world_audio_pipeline.lock().await.running()
 }
 
 pub(crate) async fn start_pipelines(

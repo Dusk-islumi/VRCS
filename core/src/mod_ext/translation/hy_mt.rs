@@ -21,7 +21,8 @@ use crate::llm::llama_server::{
 };
 use crate::work_priority::{Gate, Permit};
 
-use super::{LlmProgress, RoomTranslationContext, TranslationContextEntry, TranslationError};
+use crate::llm::LlmProgress;
+use crate::translation::{RoomTranslationContext, TranslationContextEntry, TranslationError};
 
 pub const HY_MT_MODEL_ID: &str = "hy-mt1.5-1.8b-q4_k_m";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);

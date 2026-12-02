@@ -14,7 +14,7 @@ use crate::mod_ext::db::speakers::{SceneMember, SpeakerProfilePatch, SpeakerSett
 use crate::models::{Subtitle, SubtitleTranslation, now_iso8601};
 use crate::pipeline::capture_scene_context;
 
-use super::{ApiResult, CaptureContext, api_domain_error, api_error, db_call};
+use crate::server::{ApiResult, CaptureContext, api_domain_error, api_error, capture, db_call};
 
 const SPEAKER_MODEL_ID: &str = "speaker_campplus_zh_en";
 
@@ -140,6 +140,7 @@ pub(super) async fn list_speakers(
 
     let model_installed = state
         .capture
+        .mod_ext
         .local_engine
         .is_model_installed(SPEAKER_MODEL_ID)
         .await
@@ -175,7 +176,7 @@ pub(super) async fn update_settings(
     .await
     .map_err(|error| api_domain_error(error, "speakers.settings_update_failed"))?;
     if prev_mic != updated.microphone_asr_engine
-        && let Err((_, body)) = super::capture::reload_microphone_pipeline(&state).await
+        && let Err((_, body)) = capture::reload_microphone_pipeline(&state).await
     {
         tracing::warn!(?body, "Hot-reloading microphone pipeline after ASR engine change failed");
     }
@@ -406,6 +407,7 @@ async fn sync_wav_voiceprints_into_profile(
         };
         let Ok(Some(embedding)) = state
             .capture
+            .mod_ext
             .local_engine
             .extract_speaker_embedding(&samples, sample_rate)
             .await
@@ -534,6 +536,7 @@ pub(super) async fn assign_subtitle(
                 };
                 let Ok(Some(emb)) = state
                     .capture
+                    .mod_ext
                     .local_engine
                     .extract_speaker_embedding(&samples, sample_rate)
                     .await
@@ -864,6 +867,7 @@ pub(super) async fn identify_test(
     let started = std::time::Instant::now();
     let embedding = state
         .capture
+        .mod_ext
         .local_engine
         .extract_speaker_embedding(&samples, payload.sample_rate)
         .await

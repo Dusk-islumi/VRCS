@@ -28,7 +28,7 @@ impl CaptureChange {
                     crate::config::QWEN_MANAGED_BACKEND => {
                         !candidate.asr.managed_qwen.package_id.is_empty()
                     }
-                    crate::config::LOCAL_STREAMING_BACKEND => {
+                    crate::mod_ext::config::LOCAL_STREAMING_BACKEND => {
                         !candidate.asr.local_streaming.engine.is_empty()
                     }
                     _ => true,

@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 use crate::config::{ApiProfile, GlossaryEntry};
 use crate::llm::LlmProgress;
 
-use super::{TranslationError, TranslationResult, error, http_error, invalid, network_error};
+use crate::translation::{
+    TranslationError, TranslationResult, error, http_error, invalid, network_error,
+};
 
 pub(crate) fn is_qwen_mt_model(model: &str) -> bool {
     model.trim().to_ascii_lowercase().starts_with("qwen-mt")

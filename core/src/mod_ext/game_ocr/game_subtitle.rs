@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::{OcrImage, OcrImageData, TextBlock};
 use crate::models::{Subtitle, now_iso8601};
+use crate::ocr::{OcrImage, OcrImageData, TextBlock};
 use crate::pipeline::capture_scene_context;
 use crate::server::{AppState, db_call};
 
@@ -1285,7 +1285,7 @@ impl GameSubtitleOcrController {
             return Ok(());
         }
         let model_status = state.config.local_ocr.model_status().await?;
-        if model_status.state != super::ModelState::Ready {
+        if model_status.state != crate::ocr::ModelState::Ready {
             return Err("Local OCR model (PP-OCRv6-Small) is not downloaded yet".into());
         }
         *self.stats.last_error.lock().expect("ocr err lock") = None;
@@ -1328,7 +1328,7 @@ impl GameSubtitleOcrController {
                 {
                     let monitor_index = cfg.monitor_index;
                     let capture = tokio::task::spawn_blocking(move || {
-                        super::desktop_capture::capture_monitor(monitor_index, &[])
+                        crate::ocr::desktop_capture::capture_monitor(monitor_index, &[])
                     })
                     .await;
                     let frame = match capture {

@@ -100,34 +100,11 @@ impl AppConfig {
                 ));
             }
         }
-        if self.model_defaults.translation.backend == TranslationBackend::OpusMtLocal {
-            if self.model_defaults.translation.profile_id.is_some() {
-                return Err(
-                    "model_defaults.translation cannot select an API profile for local OPUS-MT translation"
-                        .into(),
-                );
-            }
-            if self.model_defaults.translation.model != crate::translation::OPUS_MT_MODEL_ID {
-                return Err(format!(
-                    "model_defaults.translation.model must be {}",
-                    crate::translation::OPUS_MT_MODEL_ID
-                ));
-            }
-        }
-        if self.model_defaults.translation.backend == TranslationBackend::HyMtLocal {
-            if self.model_defaults.translation.profile_id.is_some() {
-                return Err(
-                    "model_defaults.translation cannot select an API profile for local HY-MT1.5 translation"
-                        .into(),
-                );
-            }
-            if self.model_defaults.translation.model != crate::translation::HY_MT_MODEL_ID {
-                return Err(format!(
-                    "model_defaults.translation.model must be {}",
-                    crate::translation::HY_MT_MODEL_ID
-                ));
-            }
-        }
+        crate::mod_ext::config_validation::validate_mod_model_defaults(
+            self.model_defaults.translation.backend,
+            self.model_defaults.translation.profile_id.as_deref(),
+            &self.model_defaults.translation.model,
+        )?;
         if let Some(control) = &self.learning_ai.reasoning_control {
             control.validate()?;
         }
@@ -496,8 +473,7 @@ fn validate_audio(audio: &AudioConfig, vad: &VadConfig) -> Result<(), String> {
 }
 
 fn validate_recognition_options(asr: &AsrConfig) -> Result<(), String> {
-    let is_managed_local =
-        asr.backend == QWEN_MANAGED_BACKEND || asr.backend == LOCAL_STREAMING_BACKEND;
+    let is_managed_local = crate::mod_ext::config::is_managed_local_asr(&asr.backend);
     if !is_managed_local && providers::recognition_service(&asr.backend).is_none() {
         return Err(format!("Unsupported recognition backend: {}", asr.backend));
     }
@@ -507,15 +483,7 @@ fn validate_recognition_options(asr: &AsrConfig) -> Result<(), String> {
             asr.language
         ));
     }
-    if !is_supported_local_streaming_engine(&asr.local_streaming.engine) {
-        return Err(format!(
-            "Unsupported local streaming ASR engine: {}",
-            asr.local_streaming.engine
-        ));
-    }
-    if !(1..=32).contains(&asr.local_streaming.threads) {
-        return Err("Local streaming ASR threads must be between 1 and 32".into());
-    }
+    crate::mod_ext::config_validation::validate_local_streaming_asr(&asr.local_streaming)?;
     if let Some((_, service)) = providers::recognition_service(&asr.backend) {
         providers::validate_recognition_language(service, &asr.language)?;
     }
@@ -811,7 +779,7 @@ fn validate_api_profiles(asr: &AsrConfig) -> Result<(), String> {
         providers::validate_profile(profile)?;
     }
 
-    if asr.backend == QWEN_MANAGED_BACKEND || asr.backend == LOCAL_STREAMING_BACKEND {
+    if crate::mod_ext::config::is_managed_local_asr(&asr.backend) {
         return Ok(());
     }
     let Some(active_id) = asr.active_profile_id.as_deref() else {
@@ -931,52 +899,7 @@ fn validate_translation_targets(
             }
             continue;
         }
-        if target.backend == TranslationBackend::OpusMtLocal {
-            if target.profile_id.is_some() {
-                return Err(format!(
-                    "A local OPUS-MT translation binding cannot select an API profile for {}",
-                    target.target_language
-                ));
-            }
-            if target.model != crate::translation::OPUS_MT_MODEL_ID {
-                return Err(format!(
-                    "The local OPUS-MT translation model must be {}",
-                    crate::translation::OPUS_MT_MODEL_ID
-                ));
-            }
-            if target.thinking_enabled || target.reasoning_control.is_some() {
-                return Err("Local OPUS-MT translation does not support reasoning controls".into());
-            }
-            if !crate::translation::opus_mt_supports_language(&target.target_language) {
-                return Err(format!(
-                    "Local fast MT (OPUS-MT / NLLB-200) does not support target language: {}",
-                    target.target_language
-                ));
-            }
-            continue;
-        }
-        if target.backend == TranslationBackend::HyMtLocal {
-            if target.profile_id.is_some() {
-                return Err(format!(
-                    "A local HY-MT1.5 translation binding cannot select an API profile for {}",
-                    target.target_language
-                ));
-            }
-            if target.model != crate::translation::HY_MT_MODEL_ID {
-                return Err(format!(
-                    "The local HY-MT1.5 translation model must be {}",
-                    crate::translation::HY_MT_MODEL_ID
-                ));
-            }
-            if target.thinking_enabled || target.reasoning_control.is_some() {
-                return Err("Local HY-MT1.5 translation does not support reasoning controls".into());
-            }
-            if !crate::translation::hy_mt_supports_language(&target.target_language) {
-                return Err(format!(
-                    "HY-MT1.5-1.8B does not support target language: {}",
-                    target.target_language
-                ));
-            }
+        if crate::mod_ext::config_validation::validate_mod_translation_target(target)? {
             continue;
         }
         if !providers::is_valid_translation_language(&target.target_language) {
@@ -1021,12 +944,9 @@ fn validate_translation_selection(
     if selection.use_default_model || selection.backend == TranslationBackend::Api {
         return Ok(());
     }
-    let expected_model = match selection.backend {
-        TranslationBackend::PlamoLocal => crate::translation::MODEL_ID,
-        TranslationBackend::OpusMtLocal => crate::translation::OPUS_MT_MODEL_ID,
-        TranslationBackend::HyMtLocal => crate::translation::HY_MT_MODEL_ID,
-        TranslationBackend::Api => return Ok(()),
-    };
+    let expected_model =
+        crate::mod_ext::config_validation::expected_mod_local_model(selection.backend)
+            .unwrap_or(crate::translation::MODEL_ID);
     if selection.profile_id.is_some() {
         return Err(format!(
             "{name} cannot select an API profile for local translation"

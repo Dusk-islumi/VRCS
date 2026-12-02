@@ -56,9 +56,9 @@ impl ModelDirectoryChange {
             move_ocr_directory(state, crate::ocr::model_directory(&self.candidate_path)).await?;
             state
                 .capture
-                .local_engine
-                .set_models_dir(self.candidate_path.clone());
-            state.capture.local_engine.stop().await;
+                .mod_ext
+                .on_model_dir_changed(self.candidate_path.clone())
+                .await;
         }
         Ok(())
     }
@@ -67,9 +67,9 @@ impl ModelDirectoryChange {
         if self.applied {
             state
                 .capture
-                .local_engine
-                .set_models_dir(self.previous_path.clone());
-            state.capture.local_engine.stop().await;
+                .mod_ext
+                .on_model_dir_changed(self.previous_path.clone())
+                .await;
             let lifecycle = state
                 .content
                 .local_translation_models

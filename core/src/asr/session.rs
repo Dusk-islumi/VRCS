@@ -6,7 +6,7 @@ use crate::providers::{self, RecognitionTransport, ServiceAdapter};
 
 use super::ModelManager;
 use super::SharedAudio;
-use super::local_streaming::LocalStreamingSession;
+use crate::mod_ext::asr::LocalStreamingSession;
 use super::qwen_models::{is_installed, package_dir, package_spec};
 use super::qwen_runtime::{QwenConnection, QwenRuntime};
 use super::read_credential;
@@ -195,15 +195,6 @@ pub(crate) async fn spawn_managed_qwen_session(
     Ok(CloudRecognitionSession::Segmented(
         SegmentedUploadSession::spawn_managed_qwen(connection, runtime, config.language),
     ))
-}
-
-pub(crate) async fn spawn_local_streaming_session(
-    config: AsrConfig,
-    runtime: Arc<crate::local_engine::LocalEngineRuntime>,
-) -> Result<CloudRecognitionSession, String> {
-    LocalStreamingSession::spawn(config, runtime)
-        .await
-        .map(CloudRecognitionSession::LocalStream)
 }
 
 pub(crate) async fn prepare_managed_qwen(

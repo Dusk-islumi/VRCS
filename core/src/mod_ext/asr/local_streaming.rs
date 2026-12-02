@@ -10,11 +10,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::asr::{CloudEvent, SegmentationMode, SharedAudio};
 use crate::config::AsrConfig;
-use crate::local_engine::LocalEngineRuntime;
-
-use super::SharedAudio;
-use super::streaming::{CloudEvent, SegmentationMode};
+use crate::mod_ext::local_engine::LocalEngineRuntime;
 
 enum LocalAsrCommand {
     Audio(SharedAudio),

@@ -9,9 +9,9 @@ use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::ocr::{GameOcrConfig, ModelState, OcrRegion};
-
-use super::{ApiResult, AppState, api_error};
+use crate::mod_ext::game_ocr::{GameOcrConfig, OcrRegion, encode_preview_bmp};
+use crate::ocr::ModelState;
+use crate::server::{ApiResult, AppState, api_error};
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct PreviewCaptureRequest {
@@ -50,7 +50,7 @@ pub(super) async fn status(State(state): State<Arc<AppState>>) -> Json<Value> {
         .model_status()
         .await
         .is_ok_and(|s| s.state == ModelState::Ready);
-    let snap = state.capture.game_ocr.status(model_ready).await;
+    let snap = state.capture.mod_ext.game_ocr.status(model_ready).await;
     Json(json!(snap))
 }
 
@@ -58,13 +58,14 @@ pub(super) async fn update_config(
     State(state): State<Arc<AppState>>,
     Json(config): Json<GameOcrConfig>,
 ) -> Json<Value> {
-    let saved = state.capture.game_ocr.update_config(config);
+    let saved = state.capture.mod_ext.game_ocr.update_config(config);
     Json(json!(saved))
 }
 
 pub(super) async fn start(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
     state
         .capture
+        .mod_ext
         .game_ocr
         .start(Arc::clone(&state))
         .await
@@ -73,7 +74,7 @@ pub(super) async fn start(State(state): State<Arc<AppState>>) -> ApiResult<Json<
 }
 
 pub(super) async fn stop(State(state): State<Arc<AppState>>) -> Json<Value> {
-    state.capture.game_ocr.stop().await;
+    state.capture.mod_ext.game_ocr.stop().await;
     status(State(state)).await
 }
 
@@ -88,7 +89,7 @@ pub(super) async fn preview_capture(
     };
     #[cfg(windows)]
     {
-        let cfg = state.capture.game_ocr.config();
+        let cfg = state.capture.mod_ext.game_ocr.config();
         let target_monitor = req.monitor_index.or(cfg.monitor_index);
         let (frame, selected_monitor_index, monitors) = tokio::task::spawn_blocking(move || {
             crate::ocr::desktop_capture::capture_monitor(target_monitor, &[])
@@ -102,7 +103,7 @@ pub(super) async fn preview_capture(
             )
         })?
         .map_err(|code| api_error(StatusCode::SERVICE_UNAVAILABLE, code, "Desktop capture failed"))?;
-        let bmp = crate::ocr::game_subtitle::encode_preview_bmp(
+        let bmp = encode_preview_bmp(
             &frame.pixels,
             frame.width,
             frame.height,
@@ -135,7 +136,7 @@ pub(super) async fn scan_once(
 ) -> ApiResult<Json<Value>> {
     #[cfg(windows)]
     {
-        let cfg = state.capture.game_ocr.config();
+        let cfg = state.capture.mod_ext.game_ocr.config();
         let target_monitor = payload.monitor_index.or(cfg.monitor_index);
         let (frame, _, _) = tokio::task::spawn_blocking(move || {
             crate::ocr::desktop_capture::capture_monitor(target_monitor, &[])
@@ -157,12 +158,14 @@ pub(super) async fn scan_once(
         let outcome = if payload.dry_run {
             state
                 .capture
+                .mod_ext
                 .game_ocr
                 .dry_run_rgba_region(&state, frame.pixels, frame.width, frame.height, region)
                 .await
         } else {
             state
                 .capture
+                .mod_ext
                 .game_ocr
                 .scan_rgba_region(&state, frame.pixels, frame.width, frame.height, Some(region))
                 .await
@@ -196,6 +199,7 @@ pub(super) async fn test_image(
         })?;
     let outcome = state
         .capture
+        .mod_ext
         .game_ocr
         .scan_rgba_region(&state, rgba, payload.width, payload.height, payload.region)
         .await
@@ -204,7 +208,14 @@ pub(super) async fn test_image(
     let asr_dedup_linked = payload
         .simulate_asr_text
         .as_deref()
-        .and_then(|asr_text| state.capture.game_ocr.arbiter().check_asr_against_ocr(asr_text))
+        .and_then(|asr_text| {
+            state
+                .capture
+                .mod_ext
+                .game_ocr
+                .arbiter()
+                .check_asr_against_ocr(asr_text)
+        })
         .map(|(sid, _)| sid);
 
     Ok(Json(json!({

@@ -82,31 +82,15 @@ pub(super) async fn prompt_preview(
     let target = input.target_language.as_deref().unwrap_or("zh-Hans");
     let mut prompt = input.prompt;
     prompt.glossary = state.content.glossary.entries_for_llm();
-    if input.backend == TranslationBackend::OpusMtLocal {
-        return Ok(Json(json!({
-            "format": "opus_mt",
-            "instructions": "Local zero-VRAM fast NMT (OPUS-MT en->zh ~26ms + NLLB-200 multilingual ~60-120ms on pure CPU) does not use LLM system prompts.",
-            "prompt": "",
-            "context_message_count": 0,
-            "context_char_count": 0,
-        })));
-    }
-    if input.backend == TranslationBackend::HyMtLocal {
-        let preview = crate::translation::build_hy_mt_prompt(
-            "",
-            input.source_language.as_deref(),
-            target,
-            &context,
-            &prompt.glossary,
-            room_context.as_ref(),
-        );
-        return Ok(Json(json!({
-            "format": "hy_mt",
-            "instructions": preview,
-            "prompt": preview,
-            "context_message_count": context.len().min(4),
-            "context_char_count": context.iter().rev().take(4).map(|entry| entry.text.chars().count()).sum::<usize>(),
-        })));
+    if let Some(preview) = crate::mod_ext::translation::prompt_preview(
+        input.backend,
+        input.source_language.as_deref(),
+        target,
+        &context,
+        &prompt.glossary,
+        room_context.as_ref(),
+    ) {
+        return Ok(Json(preview));
     }
     if input.backend == TranslationBackend::PlamoLocal {
         let preview = crate::translation::build_plamo_prompt_with_room_context(

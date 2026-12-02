@@ -1,3 +1,13 @@
 //! VRCS-mod extension modules kept isolated from upstream `core/src/` files.
 
+pub(crate) mod asr;
+pub(crate) mod config;
+pub(crate) mod config_validation;
 pub(crate) mod db;
+pub(crate) mod game_ocr;
+pub(crate) mod local_engine;
+pub(crate) mod runtime;
+pub(crate) mod server;
+pub(crate) mod startup;
+pub(crate) mod tasks;
+pub(crate) mod translation;

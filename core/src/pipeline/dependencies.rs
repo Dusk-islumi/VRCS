@@ -178,7 +178,7 @@ pub(crate) struct PipelineDependencies {
     output: SubtitleLifecyclePublisher,
     pending_native: Arc<Mutex<HashMap<String, PendingNative>>>,
     managed_qwen: Option<(Arc<QwenRuntime>, Arc<ModelManager>)>,
-    local_engine: Option<Arc<crate::local_engine::LocalEngineRuntime>>,
+    local_engine: Option<Arc<crate::mod_ext::local_engine::LocalEngineRuntime>>,
     hybrid_drafts: Arc<Mutex<HybridDraftState>>,
     streaming_splits: Arc<Mutex<HashMap<String, StreamingUtteranceState>>>,
     player: Option<(PlayerIdentity, String)>,
@@ -189,7 +189,7 @@ pub(crate) struct PipelineDependencies {
     room_context: crate::room_context::RoomContextReader,
     vrcx: Option<crate::vrcx::VrcxIntegration>,
     recordings_dir: Option<std::path::PathBuf>,
-    race_arbiter: Option<Arc<crate::ocr::SubtitleRaceArbiter>>,
+    race_arbiter: Option<Arc<crate::mod_ext::game_ocr::SubtitleRaceArbiter>>,
     asr_context_source: Option<crate::asr::AsrContextSource>,
     world_audio_gate: Option<Arc<PlayerVoiceActivityGate>>,
     is_world_audio_track: bool,
@@ -297,7 +297,7 @@ impl PipelineDependencies {
 
     pub(crate) fn with_race_arbiter(
         mut self,
-        arbiter: Arc<crate::ocr::SubtitleRaceArbiter>,
+        arbiter: Arc<crate::mod_ext::game_ocr::SubtitleRaceArbiter>,
     ) -> Self {
         self.race_arbiter = Some(arbiter);
         self
@@ -342,13 +342,15 @@ impl PipelineDependencies {
 
     pub(crate) fn with_local_engine(
         mut self,
-        engine: Arc<crate::local_engine::LocalEngineRuntime>,
+        engine: Arc<crate::mod_ext::local_engine::LocalEngineRuntime>,
     ) -> Self {
         self.local_engine = Some(engine);
         self
     }
 
-    pub(crate) fn local_engine(&self) -> Option<Arc<crate::local_engine::LocalEngineRuntime>> {
+    pub(crate) fn local_engine(
+        &self,
+    ) -> Option<Arc<crate::mod_ext::local_engine::LocalEngineRuntime>> {
         self.local_engine.clone()
     }
 
@@ -377,7 +379,7 @@ impl PipelineDependencies {
         if trimmed_text.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
             return;
         }
-        let detected_src = crate::ocr::game_subtitle::detect_text_language(trimmed_text, language);
+        let detected_src = crate::mod_ext::game_ocr::detect_text_language(trimmed_text, language);
         let target_language = {
             let config = self.config.read().expect("config lock");
             let resolved = self
@@ -394,7 +396,7 @@ impl PipelineDependencies {
                 &resolved.translation.speaker_targets
             };
             match targets.first() {
-                Some(t) if crate::translation::opus_mt_supports_language(&t.target_language) => {
+                Some(t) if crate::mod_ext::translation::opus_mt_supports_language(&t.target_language) => {
                     t.target_language.clone()
                 }
                 _ => return,
@@ -1620,7 +1622,7 @@ impl PipelineDependencies {
             {
                 saved.language.clone()
             }
-            other => crate::ocr::game_subtitle::detect_text_language(&saved.text, other)
+            other => crate::mod_ext::game_ocr::detect_text_language(&saved.text, other)
                 .or_else(|| saved.language.clone()),
         };
         let (mut translation_targets, translation_prompt, api_profiles, include_vrcx_context) = {
@@ -1733,7 +1735,7 @@ impl PipelineDependencies {
                 && let Some(draft_zh) = cached_hybrid_draft
                 && let Some(subtitle_id) = saved.id
                 && let Some(first_target) = targets.first()
-                && crate::translation::opus_mt_supports_language(&first_target.target_language)
+                && crate::mod_ext::translation::opus_mt_supports_language(&first_target.target_language)
             {
                 self.output.translation_partial_with_message(
                     subtitle_id,

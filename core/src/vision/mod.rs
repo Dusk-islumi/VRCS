@@ -160,7 +160,7 @@ impl VisionService {
         let question_asr = snapshot.asr.clone();
         crate::asr::validate_question_backend(&question_asr)?;
         if question_asr.backend != crate::config::QWEN_MANAGED_BACKEND
-            && question_asr.backend != crate::config::LOCAL_STREAMING_BACKEND
+            && question_asr.backend != crate::mod_ext::config::LOCAL_STREAMING_BACKEND
         {
             crate::asr::validate_cloud_connection(&question_asr)?;
         }
@@ -203,7 +203,7 @@ impl VisionService {
                 silence_seconds,
                 question_runtime,
                 Arc::clone(&service.state.capture.model_manager),
-                Arc::clone(&service.state.capture.local_engine),
+                Arc::clone(&service.state.capture.mod_ext.local_engine),
                 task_draft,
             );
             tokio::pin!(work);

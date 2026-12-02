@@ -51,7 +51,7 @@ impl SettingsChangePlan {
     ) -> ApiResult<Self> {
         let current = state.config.config.read().expect("config lock").clone();
         if candidate.asr.backend != crate::config::QWEN_MANAGED_BACKEND
-            && candidate.asr.backend != crate::config::LOCAL_STREAMING_BACKEND
+            && candidate.asr.backend != crate::mod_ext::config::LOCAL_STREAMING_BACKEND
             && crate::providers::recognition_service(&candidate.asr.backend).is_none()
         {
             return Err(api_error(

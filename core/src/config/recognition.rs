@@ -10,23 +10,9 @@ use crate::providers::{
 };
 
 use super::ApiProfile;
+use crate::mod_ext::config::LocalStreamingAsrConfig;
 
 pub const QWEN_MANAGED_BACKEND: &str = "qwen_local_managed";
-pub const LOCAL_STREAMING_BACKEND: &str = "local_streaming_asr";
-
-pub const LOCAL_STREAMING_ENGINES: &[&str] = &[
-    "sensevoice_small",
-    "funasr_nano",
-    "parakeet_tdt_en",
-    "parakeet_tdt_v3_eu",
-    "moonshine_v2_medium",
-    "moonshine_v2_small_en",
-    "moonshine_v2_small_ja",
-];
-
-pub fn is_supported_local_streaming_engine(engine: &str) -> bool {
-    LOCAL_STREAMING_ENGINES.contains(&engine)
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AsrConfig {
@@ -64,32 +50,6 @@ pub struct ManagedQwenConfig {
     pub package_id: String,
     #[serde(default = "default_device")]
     pub device: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct LocalStreamingAsrConfig {
-    #[serde(default = "default_local_streaming_engine")]
-    pub engine: String,
-    #[serde(default = "default_local_streaming_threads")]
-    pub threads: u32,
-}
-
-fn default_local_streaming_engine() -> String {
-    "sensevoice_small".into()
-}
-
-fn default_local_streaming_threads() -> u32 {
-    6
-}
-
-impl Default for LocalStreamingAsrConfig {
-    fn default() -> Self {
-        Self {
-            engine: default_local_streaming_engine(),
-            threads: default_local_streaming_threads(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

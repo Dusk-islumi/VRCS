@@ -184,7 +184,7 @@ fn protect_profile_owned_settings(
                 .or_insert_with(|| settings.clone());
         }
         if candidate.asr.backend == crate::config::QWEN_MANAGED_BACKEND
-            || candidate.asr.backend == crate::config::LOCAL_STREAMING_BACKEND
+            || candidate.asr.backend == crate::mod_ext::config::LOCAL_STREAMING_BACKEND
         {
             candidate.asr.active_profile_id = None;
         } else if !valid_active_selection(&candidate.asr) {

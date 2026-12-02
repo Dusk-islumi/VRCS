@@ -11,8 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::asr::{
     CloudEvent, CloudRecognitionSession, SegmentationMode, share_audio,
-    spawn_cloud_recognition_session_with_context, spawn_local_streaming_session,
-    spawn_managed_qwen_session,
+    spawn_cloud_recognition_session_with_context, spawn_managed_qwen_session,
 };
 use crate::audio::{AudioCapture, AudioError, CaptureSource};
 use crate::config::{AsrConfig, VadConfig};
@@ -156,9 +155,12 @@ impl TranscriptionPipeline {
                 }
                 None => Err("Managed Qwen ASR runtime is unavailable".into()),
             }
-        } else if asr_config.backend == crate::config::LOCAL_STREAMING_BACKEND {
+        } else if asr_config.backend == crate::mod_ext::config::LOCAL_STREAMING_BACKEND {
             match dependencies.local_engine() {
-                Some(engine) => spawn_local_streaming_session(asr_config.clone(), engine).await,
+                Some(engine) => {
+                    crate::mod_ext::asr::spawn_local_streaming_session(asr_config.clone(), engine)
+                        .await
+                }
                 None => Err("Local streaming ASR runtime is unavailable".into()),
             }
         } else {
