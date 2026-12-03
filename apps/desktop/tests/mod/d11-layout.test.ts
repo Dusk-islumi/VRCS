@@ -690,3 +690,105 @@ test("D11 ModBottomChatboxBar: first-use OSC default, manual collapse persistenc
   assert.ok(!settingsFrame.html.includes("workspace-footer"));
   wf.renderer.unmount();
 });
+
+test("D11 P1-1 & P3-1 regression: expanded ModBottomChatboxBar never calls chatbox.show() (compact mode stays clean), and editing translation clears disabledSendError", async (t) => {
+  installTestBrowserEnv(t);
+
+  // 1. DesktopShell must never call chatbox.show() or chatbox.close() from ModBottomChatboxBar
+  const desktopShellSource = readFileSync(DESKTOP_SHELL_PATH, "utf8");
+  assert.ok(!desktopShellSource.includes("chatbox.show("), "DesktopShell must not mutate chatbox.open via chatbox.show()");
+  assert.ok(!desktopShellSource.includes("chatbox.close("), "DesktopShell must not mutate chatbox.open via chatbox.close()");
+  assert.ok(!desktopShellSource.includes("onBarExpandedChange"), "ModBottomChatboxBar must not sync expanded state into chatbox.open");
+
+  // 2. Mounting ModBottomChatboxBar expanded and toggling collapse/expand keeps external chatbox.open untouched
+  const { mod, renderer } = await bundleWithReactHarness<{
+    ModBottomChatboxBar: React.ComponentType<Record<string, unknown>>;
+  }>(CHATBOX_BAR_PATH, { locale: "zh-CN", onCleanup: (fn) => t.after(fn) });
+
+  let showCalls = 0;
+  const chatboxSpy = {
+    open: false,
+    show: () => { showCalls += 1; chatboxSpy.open = true; },
+  };
+  let draft = createChatboxDraft();
+  const makeProps = (overrides: Record<string, unknown> = {}) => ({
+    draft,
+    preferredTarget: "en",
+    preview: previewChatboxLocally(
+      { ...draft, target_language: "en", message_format: "original_newline_translation", custom_format: null },
+      { enforceOscLimit: true },
+    ),
+    busy: null,
+    feedback: null,
+    translationStale: false,
+    settingsReady: true,
+    oscEnabled: true,
+    unitextEnabled: false,
+    languageCodes: ["en", "ja", "zh-CN"],
+    allowCustomLanguage: false,
+    onDraftChange: (next: typeof draft) => { draft = next; },
+    onTranslate: async () => {},
+    onSend: async () => true,
+    ...overrides,
+  });
+
+  // Starts expanded when OSC is enabled -> chatbox.open must remain false
+  const initial = renderer.mount(React.createElement(mod.ModBottomChatboxBar, makeProps()));
+  assert.ok(initial.html.includes('data-chatbox-collapsed="false"'));
+  assert.equal(showCalls, 0);
+  assert.equal(chatboxSpy.open, false);
+
+  // Toggle collapse -> expand -> still never calls chatbox.show()
+  const collapseBtn = initial.elements.find(
+    (el) => el.type === "button" && String(el.props.className ?? "").includes("mod-chatbox-bar-collapse-tab"),
+  );
+  assert.ok(collapseBtn);
+  (collapseBtn.props.onClick as () => void)();
+  const collapsed = renderer.rerender();
+  assert.ok(collapsed.html.includes('data-chatbox-collapsed="true"'));
+  const expandBtn = collapsed.elements.find(
+    (el) => el.type === "button" && String(el.props.className ?? "").includes("mod-chatbox-bar-expand-pill"),
+  );
+  assert.ok(expandBtn);
+  (expandBtn.props.onClick as () => void)();
+  const reExpanded = renderer.rerender();
+  assert.ok(reExpanded.html.includes('data-chatbox-collapsed="false"'));
+  assert.equal(showCalls, 0);
+  assert.equal(chatboxSpy.open, false);
+
+  // 3. P3-1: When OSC & UniText are off, clicking Send shows disabledSendError; editing translation clears it
+  const disabledView = renderer.rerender(
+    React.createElement(mod.ModBottomChatboxBar, makeProps({ oscEnabled: false, unitextEnabled: false })),
+  );
+  const detailsBtn = disabledView.elements.find(
+    (el) => el.type === "button" && el.props.className === "chatbox-expand-button",
+  );
+  assert.ok(detailsBtn);
+  (detailsBtn.props.onClick as () => void)();
+  const withDetails = renderer.rerender(
+    React.createElement(mod.ModBottomChatboxBar, makeProps({ oscEnabled: false, unitextEnabled: false })),
+  );
+  const sendBtn = withDetails.elements.find(
+    (el) => el.type === "button" && String(el.props.className ?? "").includes("chatbox-send-button"),
+  );
+  assert.ok(sendBtn);
+  (sendBtn.props.onClick as () => void)();
+  const withError = renderer.rerender(
+    React.createElement(mod.ModBottomChatboxBar, makeProps({ oscEnabled: false, unitextEnabled: false })),
+  );
+  assert.ok(withError.html.includes("mod-chatbox-disabled-error"));
+
+  // Translation textarea is the first textarea in details (id !== "mod-chatbox-original-input")
+  const translationArea = withError.elements.find(
+    (el) => el.type === "textarea" && el.props.id !== "mod-chatbox-original-input",
+  );
+  assert.ok(translationArea, "Expected translation textarea in expanded details panel");
+  (translationArea.props.onChange as (e: { target: { value: string } }) => void)({
+    target: { value: "edited translation" },
+  });
+  const afterTranslationEdit = renderer.rerender(
+    React.createElement(mod.ModBottomChatboxBar, makeProps({ oscEnabled: false, unitextEnabled: false })),
+  );
+  assert.ok(!afterTranslationEdit.html.includes("mod-chatbox-disabled-error"), "Editing translation must clear disabledSendError");
+  renderer.unmount();
+});

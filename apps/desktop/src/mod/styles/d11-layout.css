@@ -452,6 +452,5 @@
   gap: 8px;
 }
 .mod-toolbar-settings-card .game-ocr-popover {
-  left: 0;
-  right: auto;
+  max-width: min(460px, calc(100vw - 48px));
 }

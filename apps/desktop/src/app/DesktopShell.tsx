@@ -280,10 +280,6 @@ export function DesktopShell({
   const toggleConversationSidebar = useCallback(() => {
     conversations.setSidebarOpen((current) => !current);
   }, [conversations.setSidebarOpen]);
-  const handleChatboxBarExpandedChange = useCallback((expanded: boolean) => {
-    if (expanded) chatbox.show();
-    else chatbox.close();
-  }, [chatbox.close, chatbox.show]);
   const activeConversationId = conversations.selectedConversation?.id ?? conversations.activeConversation?.id ?? null;
   const handleConversationSpeakersUpdated = useCallback(() => {
     if (activeConversationId) void subtitles.openConversation(activeConversationId);
@@ -415,7 +411,6 @@ export function DesktopShell({
               onDraftChange={chatbox.setDraft}
               onTranslate={chatbox.translate}
               onSend={chatbox.send}
-              onBarExpandedChange={handleChatboxBarExpandedChange}
             />
           }
         >

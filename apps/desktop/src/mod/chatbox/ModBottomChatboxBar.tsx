@@ -76,7 +76,6 @@ export function ModBottomChatboxBar({
   onDraftChange,
   onTranslate,
   onSend,
-  onBarExpandedChange,
 }: {
   draft: ChatboxDraft;
   preferredTarget: string;
@@ -92,7 +91,6 @@ export function ModBottomChatboxBar({
   onDraftChange: (draft: ChatboxDraft) => void;
   onTranslate: () => Promise<void>;
   onSend: () => Promise<boolean>;
-  onBarExpandedChange?: (expanded: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -117,10 +115,6 @@ export function ModBottomChatboxBar({
       setDisabledSendError(false);
     }
   }, [outputEnabled]);
-
-  useEffect(() => {
-    onBarExpandedChange?.(!collapsed && settingsReady);
-  }, [collapsed, onBarExpandedChange, settingsReady]);
 
   useLayoutEffect(() => {
     if (typeof document === "undefined") return;
@@ -335,7 +329,10 @@ export function ModBottomChatboxBar({
                     maxLength={5000}
                     placeholder={t("chatbox.translationPlaceholder")}
                     disabled={controlsDisabled}
-                    onChange={(event) => onDraftChange(updateChatboxTranslation(draft, event.target.value))}
+                    onChange={(event) => {
+                      if (disabledSendError) setDisabledSendError(false);
+                      onDraftChange(updateChatboxTranslation(draft, event.target.value));
+                    }}
                   />
                 </label>
               </>
