@@ -8,7 +8,7 @@ import {
 } from "../mod/translation/local-backends.ts";
 import { profileSupportsCapability } from "../providers/provider-catalog.ts";
 import { liveTranslationServiceName } from "../providers/recognition-services.ts";
-import type { ApiProfileView } from "../providers/types";
+import type { ApiCapability, ApiProfileView } from "../providers/types";
 import {
   PLAMO_TRANSLATION_LANGUAGE_CODES,
   supportsPlamoTranslationLanguage,
@@ -64,6 +64,19 @@ export function translationSelectionReady(selection: ModelBinding, profiles: Api
   const profile = profiles.find((item) => item.id === selection.profile_id);
   return Boolean(profile && profileSupportsCapability(profile, "text_translation")
     && (!profile.capabilities.supports_model_listing || selection.model.trim()));
+}
+
+export function defaultBindingNeedsModel(
+  capability: ApiCapability,
+  binding: ModelBinding,
+  profiles: ApiProfileView[],
+): boolean {
+  if (capability === "text_translation") {
+    return binding.backend === "api" && !translationSelectionReady(binding, profiles);
+  }
+  if (!binding.profile_id || binding.model.trim()) return false;
+  const profile = profiles.find((item) => item.id === binding.profile_id);
+  return Boolean(profile && profileSupportsCapability(profile, capability));
 }
 
 export function translationPromptBackend(
@@ -130,7 +143,20 @@ export function applyModelDefaults(settings: Settings): Settings {
       speaker_targets: targets(settings.translation.speaker_targets, translation, true),
       microphone_targets: targets(settings.translation.microphone_targets, translation, true),
     },
-    ocr: { ...settings.ocr, model_selection: ocr, targets: targets(settings.ocr.targets, ocr) },
+    ocr: {
+      ...settings.ocr,
+      model_selection: ocr,
+      targets: targets(settings.ocr.targets, ocr),
+      ...(settings.ocr.vision_model ? {
+        vision_model: withoutBackend({
+          ...settings.ocr.vision_model,
+          ...resolveModelSelection(
+            { ...settings.ocr.vision_model, use_default_model: settings.ocr.vision_model.use_default_model ?? true },
+            vision,
+          ),
+        }),
+      } : {}),
+    },
     conversation_titles: withoutBackend({
       ...settings.conversation_titles,
       ...resolveModelSelection(settings.conversation_titles, text),

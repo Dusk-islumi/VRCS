@@ -15,6 +15,25 @@ export interface VrDashboardChoice {
   options: Array<{ value: string; label: string }>;
 }
 
+export interface VrDashboardRecognitionChoice {
+  summary: string;
+  selected: Array<{ value: string; label: string; can_prioritize?: boolean }>;
+  options: Array<{ value: string; label: string }>;
+  max_selected: number;
+  note?: string | null;
+  note_is_warning?: boolean;
+}
+
+export interface VrDashboardUniText {
+  enabled: boolean;
+  include_microphone: boolean;
+  mute_sync: boolean;
+  include_speaker: boolean;
+  preserve_original: boolean;
+  port_conflict: boolean;
+  endpoint: string;
+}
+
 export interface VrDashboardNumberField {
   field: VrOverlayPositionField;
   label: string;
@@ -46,6 +65,8 @@ export interface VrDashboardViewModel {
     master: string;
     capture_start: string;
     capture_stop: string;
+    network_capture_start?: string;
+    network_capture_stop?: string;
     headset: string;
     wrist: string;
     ocr: string;
@@ -67,7 +88,11 @@ export interface VrDashboardViewModel {
     display_tab: string;
     language_tab: string;
     osc_tab: string;
+    osc_title?: string;
     recognition_language: string;
+    speaker_recognition_language?: string;
+    microphone_recognition_language?: string;
+    recognition_auto?: string;
     translation_mode: string;
     translation_languages: string;
     speaker_language: string;
@@ -82,8 +107,13 @@ export interface VrDashboardViewModel {
     osc_mute_sync: string;
     osc_strategy: string;
     osc_hint: string;
+    unitext_title?: string;
+    unitext_include_microphone?: string;
+    unitext_mute_sync?: string;
+    unitext_include_speaker?: string;
+    unitext_preserve_original?: string;
+    unitext_port_conflict?: string;
     close: string;
-    content_hint: string;
     headset_hint: string;
     tools: string;
     vision_unconfigured: string;
@@ -104,23 +134,39 @@ export interface VrDashboardViewModel {
     anchor_mode?: string;
     anchor_world?: string;
     follow_view?: string;
+    wrist_menu?: string;
+    layout_edit?: string;
+    layout_edit_enter?: string;
+    layout_edit_waiting?: string;
+    layout_edit_save?: string;
+    layout_edit_cancel?: string;
+    layout_edit_reset?: string;
+    layout_edit_reset_selected?: string;
+    layout_edit_auto_level?: string;
+    layout_edit_face_head?: string;
+    layout_edit_shared_wrist?: string;
   };
   enabled: boolean;
   capture: { running: boolean; available: boolean };
+  network_capture?: { visible: boolean; running: boolean; available: boolean };
   content: VrDashboardChoice;
   ocr_available: boolean;
   vision_available: boolean;
   osc_available: boolean;
   headset: { enabled: boolean; preview_visible: boolean; width: string; opacity: string; position: VrDashboardNumberField[]; appearance?: VrDashboardAppearanceField[] };
   wrist: { enabled: boolean; anchor_mode: string; follow_view: boolean; hand: VrDashboardChoice; preview_visible: boolean; width: string; opacity: string; position: VrDashboardNumberField[]; appearance?: VrDashboardAppearanceField[] };
+  wrist_menu?: { enabled: boolean };
   ocr: { available: boolean; enabled: boolean; backend: string; gesture: boolean };
   vision: { enabled: boolean; configured: boolean; model: string };
   language: {
-    recognition: VrDashboardChoice; mode: VrDashboardChoice;
+    speaker_recognition: VrDashboardRecognitionChoice;
+    microphone_recognition: VrDashboardRecognitionChoice;
+    mode: VrDashboardChoice;
     speaker_targets: VrDashboardChoice[]; microphone_targets: VrDashboardChoice[];
     can_add: boolean; presets: VrDashboardChoice; can_save_preset: boolean;
   };
   osc: { enabled: boolean; original: boolean; mute_sync: boolean; strategy: VrDashboardChoice; endpoint: string };
+  unitext: VrDashboardUniText;
   status: string;
   save_state: "idle" | "saving" | "saved" | "error";
   error: string | null;

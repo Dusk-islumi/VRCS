@@ -9,11 +9,8 @@ use crate::config::ApiProfile;
 use crate::llm::model_catalog::ModelCatalog;
 use crate::providers::{
     self, CAPABILITY_IMAGE_UNDERSTANDING, CAPABILITY_SPEECH_TO_TEXT, CAPABILITY_TEXT_GENERATION,
-    CAPABILITY_TEXT_TRANSLATION, GROQ_PROVIDER, OPENROUTER_PROVIDER, ProviderServiceDefinition,
-    ServiceAdapter,
+    CAPABILITY_TEXT_TRANSLATION, GROQ_PROVIDER, ProviderServiceDefinition, ServiceAdapter,
 };
-
-const DIAGNOSTIC_MAX_OUTPUT_TOKENS: u32 = 1_024;
 
 use super::cloud::{ensure_asr_profile_ready, profile_api_key, profile_not_found};
 use super::{ApiResult, ServiceContext, api_error};
@@ -156,22 +153,15 @@ pub(super) async fn credential_test(
                             .then_some(config.vision.model.as_str())
                     })
                     .or_else(|| {
+                        (config.ocr.vision_model.profile_id.as_deref() == Some(profile.id.as_str()))
+                            .then_some(config.ocr.vision_model.model.as_str())
+                    })
+                    .or_else(|| {
                         (config.model_defaults.vision.profile_id.as_deref()
                             == Some(profile.id.as_str()))
                         .then_some(config.model_defaults.vision.model.as_str())
                     });
                 let model = test_model(&state, profile, service, capability, preferred).await?;
-                let details = client.openrouter_model_details(profile, &key, &model).await;
-                let max_output_tokens = if profile.provider == OPENROUTER_PROVIDER
-                    && crate::llm::openrouter::needs_reasoning_budget(
-                        details.as_ref(),
-                        false,
-                        &model,
-                    ) {
-                    4096
-                } else {
-                    128
-                };
                 client
                     .generate_with_image(
                         profile,
@@ -180,7 +170,7 @@ pub(super) async fn credential_test(
                             model: &model,
                             instructions: "Describe the supplied test image briefly.",
                             input: "What color is the image?",
-                            max_output_tokens,
+                            max_output_tokens: None,
                             thinking_enabled: false,
                             reasoning_control: None,
                         },
@@ -230,6 +220,13 @@ async fn test_recognition_service(
             asr::test_streaming_connection(config, &profile.id, Some(service.id))
                 .await
                 .map_err(|error| {
+                    if asr::alibaba_quota::exhausted(&error) {
+                        return api_error(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            asr::alibaba_quota::ERROR_CODE,
+                            error,
+                        );
+                    }
                     api_error(
                         StatusCode::SERVICE_UNAVAILABLE,
                         crate::credentials::error_reason_code(&error)
@@ -293,7 +290,7 @@ async fn test_text_generation(
                 model: &model,
                 instructions: "Reply with OK only.",
                 input: "Connection test",
-                max_output_tokens: DIAGNOSTIC_MAX_OUTPUT_TOKENS,
+                max_output_tokens: None,
                 thinking_enabled: false,
                 reasoning_control: None,
             },
@@ -443,21 +440,11 @@ async fn compatible_diagnostic(
         checks.push(skipped("streaming"));
         return Ok(diagnostic_value(false, started, checks));
     };
-    let details = client
-        .openrouter_model_details(profile, &api_key, &model)
-        .await;
-    let max_output_tokens = if profile.provider == OPENROUTER_PROVIDER
-        && crate::llm::openrouter::needs_reasoning_budget(details.as_ref(), false, &model)
-    {
-        4096
-    } else {
-        DIAGNOSTIC_MAX_OUTPUT_TOKENS
-    };
     let request = || crate::llm::LlmRequest {
         model: &model,
         instructions: "Reply with OK only.",
         input: "Connection test",
-        max_output_tokens,
+        max_output_tokens: None,
         thinking_enabled: false,
         reasoning_control: None,
     };

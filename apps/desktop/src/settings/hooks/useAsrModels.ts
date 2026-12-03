@@ -53,7 +53,7 @@ export function useAsrModels({
     setModelDirectoryText(settings.storage.model_directory);
   }, [settings.storage.model_directory]);
 
-  const fetchQwenModels = useCallback(async (isCancelled: () => boolean): Promise<boolean> => {
+  const fetchQwenModels = useCallback(async (isCancelled: () => boolean): Promise<boolean | null> => {
     try {
       const [next, runtime] = await Promise.all([providersApi.qwenModels(), providersApi.qwenRuntime()]);
       if (isCancelled()) return false;
@@ -70,7 +70,7 @@ export function useAsrModels({
       if (isCancelled()) return false;
       setQwenModelsReady(false);
       setQwenMessage(localizedError(reason, t, "errors.asr.models"));
-      return false;
+      return null;
     }
   }, [onModelsChanged, t]);
   const loadQwenModels = useCallback(
@@ -92,20 +92,34 @@ export function useAsrModels({
   useEffect(() => {
     if (!active || !transferBusy) return;
     let cancelled = false;
-    let timer: number | null = window.setTimeout(function poll() {
-      if (document.hidden) {
-        timer = window.setTimeout(poll, 750);
-        return;
+    let timer: number | null = null;
+    const schedule = (delay = 750) => {
+      if (cancelled || document.hidden || timer !== null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        void poll();
+      }, delay);
+    };
+    const poll = async () => {
+      if (cancelled || document.hidden) return;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
       }
-      void fetchQwenModels(() => cancelled).then((stillBusy) => {
-        if (!cancelled && stillBusy) {
-          timer = window.setTimeout(poll, 750);
-        }
-      });
-    }, 750);
+      const status = await fetchQwenModels(() => cancelled);
+      if (cancelled) return;
+      if (status === true) schedule(750);
+      else if (status === null) schedule(3_000);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) void poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    schedule();
     return () => {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [active, transferBusy, fetchQwenModels]);
 

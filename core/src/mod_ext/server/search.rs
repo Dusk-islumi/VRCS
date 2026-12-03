@@ -1,14 +1,12 @@
 //! Filtered subtitle search query parsing & execution extracted from `core/src/server/search.rs`.
 
-use std::sync::Arc;
-
 use axum::Json;
 use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::mod_ext::db::search::SubtitleSearchFilter;
-use crate::server::{ApiResult, ContentState, api_error, db_call};
+use crate::server::{ApiResult, ContentState, api_error};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct SubtitleSearchQuery {
@@ -82,16 +80,15 @@ pub(crate) async fn execute_filtered_search(
     limit: u32,
     offset: u32,
 ) -> ApiResult<Json<Value>> {
-    let page = db_call(Arc::clone(&state.db), move |db| {
-        db.search_subtitles_filtered(&filter, limit, offset)
-    })
-    .await
-    .map_err(|error| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "subtitles.search.failed",
-            error.to_string(),
-        )
-    })?;
+    let page = state
+        .db_read_call(move |db| db.search_subtitles_filtered(&filter, limit, offset))
+        .await
+        .map_err(|error| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "subtitles.search.failed",
+                error.to_string(),
+            )
+        })?;
     Ok(Json(json!(page)))
 }

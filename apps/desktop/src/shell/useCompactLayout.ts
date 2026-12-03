@@ -5,7 +5,11 @@ import type { LiveTranscription } from "../capture/types";
 import { useTranslationPartialsForSubtitles } from "../core-client/realtime-state";
 import { useBatchedPreview } from "../shared/hooks/streaming-preview";
 import type { SpeakerIdentity, Subtitle } from "../subtitles/types";
-import { compactPartialMatchesSubtitle, compactPreviewText } from "./compact-mode";
+import {
+  COMPACT_SCROLL_HISTORY_LIMIT,
+  compactPartialMatchesSubtitle,
+  compactPreviewText,
+} from "./compact-mode";
 import { latestCaptionsByTrack } from "./player-previews";
 import {
   allocateLatestLines, COMPACT_FONT_PRESETS, fitRecentGroups,
@@ -89,7 +93,11 @@ function useCandidateGroups(subtitles: Subtitle[], previews: LiveTranscription[]
         : pending;
       const translation = preview ?? subtitle.translations[0];
       return {
-        key: `subtitle:${subtitle.id ?? `${subtitle.source}:${subtitle.created_at}`}`,
+        key: perPlayer && subtitle.source !== "chatbox"
+          ? subtitle.source === "microphone"
+            ? "track:microphone"
+            : `track:${subtitle.source ?? "speaker"}:${subtitle.speaker?.id ?? "unidentified"}`
+          : `subtitle:${subtitle.id ?? `${subtitle.source}:${subtitle.created_at}`}`,
         speaker: subtitle.speaker, source: subtitle.source,
         context: subtitle.text,
         text: compactPreviewText(subtitle.text),
@@ -106,9 +114,13 @@ function useCandidateGroups(subtitles: Subtitle[], previews: LiveTranscription[]
     for (const live of lives) {
       const completed = subtitles.find((subtitle) => compactPartialMatchesSubtitle(live, subtitle));
       const group: CompactGroup = {
-        key: completed
-          ? `subtitle:${completed.id ?? `${completed.source}:${completed.created_at}`}`
-          : `partial:${live.source}:${live.source_utterance_id ?? live.utterance_id}`,
+        key: perPlayer
+          ? live.source === "microphone"
+            ? "track:microphone"
+            : `track:${live.source}:${live.speaker?.id ?? "unidentified"}`
+          : completed
+            ? `subtitle:${completed.id ?? `${completed.source}:${completed.created_at}`}`
+            : `partial:${live.source}:${live.source_utterance_id ?? live.utterance_id}`,
         speaker: live.speaker, source: live.source, live: true,
         context: live.text,
         text: compactPreviewText(live.text),
@@ -135,20 +147,24 @@ function useCandidateGroups(subtitles: Subtitle[], previews: LiveTranscription[]
   }, [candidates, partials, batched, lives, subtitles, perPlayer]);
 }
 
-export function useCompactLayout({ subtitles, previews, fontSize, selectionTarget, transparentBackground, perPlayer = false }: {
+export function useCompactLayout({ subtitles, previews, fontSize, selectionTarget, transparentBackground, perPlayer = false, scrollStream = false }: {
   subtitles: Subtitle[];
   previews: LiveTranscription[];
   fontSize: CompactFontSize;
   selectionTarget: SelectionTarget | null;
   transparentBackground: boolean;
   perPlayer?: boolean;
+  scrollStream?: boolean;
 }) {
   const contentRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
-  const [availableHeight, setAvailableHeight] = useState(window.innerHeight);
   const preset = COMPACT_FONT_PRESETS[fontSize];
+  const minLineHeight = Math.min(preset.originalLine, preset.translationLine);
   // A nonempty group takes at least one line. This only bounds DOM work.
-  const limit = Math.ceil(availableHeight / Math.min(preset.originalLine, preset.translationLine)) + 1;
+  const [viewportLimit, setViewportLimit] = useState(() => Math.ceil(window.innerHeight / minLineHeight) + 1);
+  const viewportLimitRef = useRef(viewportLimit);
+  viewportLimitRef.current = viewportLimit;
+  const limit = scrollStream ? Math.max(viewportLimit, COMPACT_SCROLL_HISTORY_LIMIT) : viewportLimit;
   const candidates = useCandidateGroups(subtitles, previews, limit, perPlayer);
   const [selectionFrozen, setSelectionFrozen] = useState(false);
   const frozen = Boolean(selectionTarget) || selectionFrozen;
@@ -222,15 +238,14 @@ export function useCompactLayout({ subtitles, previews, fontSize, selectionTarge
     };
   }, [freezeSelection]);
 
-  const layoutInputsRef = useRef({ groups, fontSize, preset, frozen, selectionTarget, transparentBackground, perPlayer });
-  layoutInputsRef.current = { groups, fontSize, preset, frozen, selectionTarget, transparentBackground, perPlayer };
+  const layoutInputsRef = useRef({ groups, fontSize, preset, frozen, selectionTarget, transparentBackground, perPlayer, scrollStream });
+  layoutInputsRef.current = { groups, fontSize, preset, frozen, selectionTarget, transparentBackground, perPlayer, scrollStream };
 
   const reflow = useCallback(() => {
     if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
     frameRef.current = null;
     const viewport = contentRef.current;
-    const measure = measureRef.current;
-    if (!viewport || !measure) return;
+    if (!viewport) return;
     const {
       groups: currentGroups,
       fontSize: currentFontSize,
@@ -239,27 +254,59 @@ export function useCompactLayout({ subtitles, previews, fontSize, selectionTarge
       selectionTarget: currentSelectionTarget,
       transparentBackground: currentTransparentBackground,
       perPlayer: currentPerPlayer,
+      scrollStream: currentScrollStream,
     } = layoutInputsRef.current;
     const width = viewport.clientWidth;
     const height = viewport.clientHeight;
-    setAvailableHeight((previous) => previous === height ? previous : height);
     if (!width || !height) return;
-    const geometry = `${width}:${height}:${currentFontSize}:${currentTransparentBackground}`;
+    const nextViewportLimit = Math.ceil(height / Math.min(currentPreset.originalLine, currentPreset.translationLine)) + 1;
+    if (nextViewportLimit !== viewportLimitRef.current) {
+      setViewportLimit(nextViewportLimit);
+    }
+    const geometry = `${width}:${height}:${currentFontSize}:${currentTransparentBackground}:${currentPerPlayer}:${currentScrollStream}`;
     if ((currentFrozen || freezeRef.current) && geometryRef.current === geometry
       && measuredSelectionRef.current === currentSelectionTarget) return;
-    const rows = Array.from(measure.children) as HTMLElement[];
-    if (rows.length !== currentGroups.length) return;
     const chatboxStart = currentGroups.findIndex(group => group.source === "chatbox");
-    const scrollable = !currentFrozen && chatboxStart >= 0;
-    geometryRef.current = geometry;
-    measuredSelectionRef.current = currentSelectionTarget;
-    if (!currentFrozen && currentPerPlayer && chatboxStart !== 0 && currentGroups.length > 1) {
+    const scrollable = !currentFrozen && (currentScrollStream || chatboxStart >= 0);
+    if (!currentFrozen && currentScrollStream) {
+      geometryRef.current = geometry;
+      measuredSelectionRef.current = currentSelectionTarget;
+      setLayout(previous => sameGroups(previous.groups, currentGroups) && !previous.parallel
+        && previous.scrollable === true && previous.latestBudget === undefined
+        ? previous : { groups: currentGroups, latestBudget: undefined, scrollable: true });
+      return;
+    }
+    if (!currentFrozen && currentPerPlayer && chatboxStart !== 0 && currentGroups.length > 0) {
+      geometryRef.current = geometry;
+      measuredSelectionRef.current = currentSelectionTarget;
       const budget = { original: currentPreset.originalLine, translation: currentPreset.translationLine };
       setLayout(previous => sameGroups(previous.groups, currentGroups) && previous.parallel === true && previous.scrollable === scrollable
         && previous.latestBudget?.original === budget.original && previous.latestBudget?.translation === budget.translation
         ? previous : { groups: currentGroups, latestBudget: budget, parallel: true, scrollable });
       return;
     }
+    if (!currentFrozen && scrollable) {
+      geometryRef.current = geometry;
+      measuredSelectionRef.current = currentSelectionTarget;
+      setLayout(previous => sameGroups(previous.groups, currentGroups) && !previous.parallel
+        && previous.scrollable === true && previous.latestBudget === undefined
+        ? previous : { groups: currentGroups, latestBudget: undefined, scrollable: true });
+      return;
+    }
+    if (!currentGroups.length) {
+      geometryRef.current = geometry;
+      measuredSelectionRef.current = currentSelectionTarget;
+      setLayout((previous) => (!previous.groups.length && !previous.parallel && !previous.scrollable
+        && previous.latestBudget === undefined
+        ? previous : { groups: [], latestBudget: undefined, scrollable: false }));
+      return;
+    }
+    const measure = measureRef.current;
+    if (!measure) return;
+    const rows = Array.from(measure.children) as HTMLElement[];
+    if (rows.length !== currentGroups.length) return;
+    geometryRef.current = geometry;
+    measuredSelectionRef.current = currentSelectionTarget;
     const heights = rows.map((row) => row.getBoundingClientRect().height);
     let count = fitRecentGroups(heights, height);
     let latestBudget: CompactTextBudget | undefined;
@@ -287,13 +334,18 @@ export function useCompactLayout({ subtitles, previews, fontSize, selectionTarge
     if (frameRef.current === null) frameRef.current = requestAnimationFrame(reflow);
   }, [reflow]);
 
+  const hasChatbox = groups.some((group) => group.source === "chatbox");
+  const needsMeasurement = frozen
+    || (!scrollStream && !hasChatbox && !(perPlayer && groups.length > 0));
+  const showMeasurements = needsMeasurement && groups.length > 0;
+
   useLayoutEffect(() => {
     const viewport = contentRef.current;
     const measure = measureRef.current;
-    if (!viewport || !measure) return;
+    if (!viewport) return;
     const observer = new ResizeObserver(scheduleReflow);
     observer.observe(viewport);
-    observer.observe(measure);
+    if (measure) observer.observe(measure);
     let disposed = false;
     // Font changes can affect wrapping even when the measurement layer's total height is unchanged.
     const fontsChanged = () => {
@@ -310,17 +362,15 @@ export function useCompactLayout({ subtitles, previews, fontSize, selectionTarge
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
     };
-  }, [scheduleReflow]);
+  }, [scheduleReflow, showMeasurements]);
 
   useLayoutEffect(() => {
-    // Commit the selected group before paint, even when native resizing has not
-    // changed the viewport yet. A frozen list must never hide the lookup target.
-    if (measuredSelectionRef.current !== selectionTarget) reflow();
-    else scheduleReflow();
-  }, [groups, fontSize, frozen, selectionTarget, transparentBackground, perPlayer, reflow, scheduleReflow]);
+    // Commit measured layout before paint instead of lagging behind measurement by a frame.
+    reflow();
+  }, [groups, fontSize, frozen, selectionTarget, transparentBackground, perPlayer, scrollStream, reflow]);
 
   return {
-    contentRef, measureRef, measurementGroups: groups,
+    contentRef, measureRef, measurementGroups: needsMeasurement ? groups : [],
     visibleGroups: layout.groups, parallel: layout.parallel, scrollable: layout.scrollable, latestBudget: layout.latestBudget, frozen,
   };
 }

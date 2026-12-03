@@ -194,6 +194,8 @@ fn service_value(service: &ProviderServiceDefinition) -> Value {
         "capabilities": service.capabilities,
         "adapter": adapter_id(service.adapter),
         "recognition_transport": service.recognition_transport,
+        "recognition_language_mode": service.recognition_language_mode,
+        "recognition_segmentation": crate::providers::recognition_segmentation(service.id),
         "recognition_languages": service.recognition_languages,
         "partial_results": service.partial_results,
         "models": service.models,
@@ -560,29 +562,18 @@ pub(super) async fn profile_create(
         }
         let mut candidate = state.config.config.read().expect("config lock").clone();
         candidate.asr.api_profiles.push(profile.clone());
-        commit_profile_config(&state, candidate).await?;
-        if let Some(api_key) = input
+        let api_key = input
             .api_key
-            .filter(|value| profile.requires_api_key() && !value.trim().is_empty())
-            && let Err(error) =
-                credentials::write_credential_async(&profile.id, &profile.provider, &api_key).await
-        {
-            let mut rollback = state.config.config.read().expect("config lock").clone();
-            rollback
-                .asr
-                .api_profiles
-                .retain(|item| item.id != profile.id);
-            if let Err(recovery) = commit_profile_config(&state, rollback).await {
-                return Err(api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "settings.rollback_failed",
-                    format!(
-                        "{error}; configuration rollback failed: {}",
-                        api_detail(&recovery)
-                    ),
-                ));
-            }
-            return Err(credential_error(error));
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| profile.requires_api_key() && !value.is_empty());
+        if let Some(api_key) = api_key {
+            let mut validated = candidate.clone();
+            validated.resolve_model_assignments();
+            validated.validate_settings().map_err(profile_invalid)?;
+            super::settings::commit_profile_candidate(&state, candidate, &profile, api_key).await?;
+        } else {
+            commit_profile_config(&state, candidate).await?;
         }
         let config = state.config.config.read().expect("config lock").clone();
         Ok(Json(
@@ -757,8 +748,6 @@ pub(super) async fn profile_delete(
                 tracing::debug!(%error, "Skipping credential cleanup during profile delete because Secret Service is unavailable");
             } else {
                 let mut recovery_errors = Vec::new();
-                // Linux restores every original item itself; rewriting one selected
-                // value here would corrupt distinct duplicate/legacy snapshots.
                 #[cfg(not(target_os = "linux"))]
                 if let Err(recovery) = restore_credential(&profile, previous_credential).await {
                     recovery_errors.push(format!("credential rollback failed: {recovery}"));
@@ -796,6 +785,7 @@ pub(super) async fn credential_write(
             ));
         }
         let _config_control = state.config.config_control.lock().await;
+        let _capture_control = state.capture.capture_control.lock().await;
         let config = state.config.config.read().expect("config lock").clone();
         let profile = config
             .asr
@@ -815,6 +805,7 @@ pub(super) async fn credential_write(
             .await
             .map_err(credential_error)?;
         reload_after_credential_change(&state, &config, &profile, previous).await?;
+        bump_config_revision(&state);
         Ok(Json(
             profile_value(&profile, &config)
                 .await
@@ -831,6 +822,7 @@ pub(super) async fn credential_delete(
 ) -> ApiResult<Json<Value>> {
     credentials::finish_mutation(async move {
         let _config_control = state.config.config_control.lock().await;
+        let _capture_control = state.capture.capture_control.lock().await;
         let config = state.config.config.read().expect("config lock").clone();
         let profile = config
             .asr
@@ -858,6 +850,7 @@ pub(super) async fn credential_delete(
             .await
             .map_err(credential_error)?;
         reload_after_credential_change(&state, &config, &profile, previous).await?;
+        bump_config_revision(&state);
         Ok(Json(
             profile_value(&profile, &config)
                 .await
@@ -1116,6 +1109,17 @@ async fn commit_profile_config(
     Ok(())
 }
 
+fn bump_config_revision(state: &SettingsContext) {
+    state
+        .config
+        .config_revision
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    state
+        .config
+        .config_changed
+        .send_modify(|revision| *revision = revision.wrapping_add(1));
+}
+
 async fn reload_after_credential_change(
     state: &SettingsContext,
     config: &crate::config::AppConfig,
@@ -1128,14 +1132,7 @@ async fn reload_after_credential_change(
         .load(std::sync::atomic::Ordering::SeqCst)
         || !super::capture::uses_asr_profile(config, &profile.id)
     {
-        return Ok(());
-    }
-    let _capture_control = state.capture.capture_control.lock().await;
-    if !state
-        .capture
-        .capture_requested
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
+        notify_vision_if_matching(state, config, &profile.id);
         return Ok(());
     }
     if let Err(error) = super::capture::validate_capture_config(state, config).await {
@@ -1175,7 +1172,23 @@ async fn reload_after_credential_change(
         }
         return Err(error);
     }
+    notify_vision_if_matching(state, config, &profile.id);
     Ok(())
+}
+
+fn notify_vision_if_matching(
+    state: &SettingsContext,
+    config: &crate::config::AppConfig,
+    profile_id: &str,
+) {
+    let mut resolved = config.clone();
+    resolved.resolve_model_assignments();
+    if resolved.vision.profile_id.as_deref() == Some(profile_id) {
+        state
+            .config
+            .vision_config_tx
+            .send_replace(crate::config::apply_feature_gates(&resolved).vision);
+    }
 }
 
 pub(crate) async fn restore_credential(
@@ -1373,12 +1386,26 @@ fn clear_model_bindings(config: &mut crate::config::AppConfig, profile_id: &str)
     if config.learning_ai.profile_id.as_deref() == Some(profile_id) {
         config.learning_ai.profile_id = None;
     }
+    if config.ocr.vision_model.profile_id.as_deref() == Some(profile_id) {
+        config.ocr.vision_model.profile_id = None;
+        config.ocr.vision_model.model.clear();
+        config.ocr.vision_model.reasoning_control = None;
+    }
 }
 
 fn disable_vision_profile(config: &mut crate::config::AppConfig, profile_id: &str) {
     if config.vision.profile_id.as_deref() == Some(profile_id) {
         config.vision.enabled = false;
         config.vision.profile_id = None;
+    }
+    if config.ocr.vision_model.profile_id.as_deref() == Some(profile_id) {
+        config.ocr.vision_model.profile_id = None;
+        config.ocr.vision_model.model.clear();
+        config.ocr.vision_model.reasoning_control = None;
+        if config.ocr.use_vision_model {
+            config.ocr.enabled = false;
+            config.ocr.desktop_enabled = false;
+        }
     }
 }
 
@@ -1648,7 +1675,8 @@ mod tests {
         config.language_presets.push(crate::config::LanguagePreset {
             id: "meeting".into(),
             name: "Meeting".into(),
-            recognition_language: "auto".into(),
+            speaker_recognition_languages: Vec::new(),
+            microphone_recognition_languages: Vec::new(),
             translation_mode: "manual".into(),
             speaker_targets: config.translation.microphone_targets.clone(),
             microphone_targets: Vec::new(),
@@ -1903,6 +1931,15 @@ mod tests {
         assert_eq!(value["services"][1]["id"], SERVICE_GROQ_TRANSCRIPTION);
         assert_eq!(value["services"][1]["model_listing"], false);
         assert!(value["services"][1]["adapter"].is_string());
+
+        let custom = provider_value(providers::definition(OPENAI_COMPATIBLE_PROVIDER).unwrap());
+        assert_eq!(custom["connection"]["base_url"]["mode"], "editable");
+        assert_eq!(
+            custom["services"][1]["id"],
+            providers::SERVICE_OPENAI_COMPATIBLE_TRANSCRIPTION
+        );
+        assert_eq!(custom["services"][1]["model_listing"], true);
+        assert_eq!(custom["services"][1]["supports_context"], true);
     }
 
     #[test]

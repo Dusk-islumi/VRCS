@@ -1,16 +1,19 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useRef, useState } from "react";
 import type { ComponentProps, CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, LoaderCircle } from "lucide-react";
 
 import { useHealth } from "../core-client/health-store";
+import { ALIBABA_FREE_TIER_ERROR, AlibabaQuotaHelp } from "../providers/AlibabaQuotaHelp";
 
 import type { Page } from "./app-types";
-import { prefersReducedMotion } from "./app-motion";
+import { useAnimatedPresence } from "../shared/hooks/use-animated-presence";
 import { ErrorBanner } from "./components/ErrorBanner";
 import { PastConversationNotice } from "./components/PastConversationNotice";
 import { WorkspaceFrame } from "./components/WorkspaceFrame";
 import { ChatboxComposer } from "../chatbox/ChatboxComposer";
+import { conversationViewKey } from "../conversations/conversation-state";
+import { useConversationTransition } from "../conversations/useConversationTransition";
 import { useLiveConversationScroll } from "../conversations/useLiveConversationScroll";
 import { ModConversationSidebar } from "../mod/shell/ModConversationSidebar";
 import {
@@ -21,9 +24,12 @@ import {
 } from "../mod/shell/ModShellExtensions";
 
 import type { SettingsCategory } from "../settings/settings-types";
+import type { ApiSettingsTab } from "../settings/sections/ApiSettingsSection";
+import { errorRequiresTranslationModelSettings } from "../settings/translation/translation-readiness";
 import { BottomDock } from "../shell/BottomDock";
 import { WindowChrome } from "../shell/WindowChrome";
 import { LiveView, TopStatus } from "../subtitles/components/SubtitleViews";
+import { RuntimeUpdateNotice } from "../updates/RuntimeUpdateNotice";
 import { UpdateDetailsDialog } from "../updates/UpdateDetailsDialog";
 import { UpdateNotice } from "../updates/UpdateNotice";
 import { SelectionToolOverlays } from "./SelectionToolOverlays";
@@ -80,12 +86,14 @@ function PageLoading() {
 }
 
 export function DesktopShell({
+  hidden = false,
   page,
   settingsInitialCategory,
   setPage,
   setSettingsInitialCategory,
   workspace,
 }: {
+  hidden?: boolean;
   page: Page;
   settingsInitialCategory: SettingsCategory;
   setPage: (page: Page) => void;
@@ -110,15 +118,48 @@ export function DesktopShell({
     locale,
     playerDisplay,
   } = workspace;
+  const conversationIds = useMemo(
+    () => conversations.conversations.map((item) => item.id),
+    [conversations.conversations],
+  );
+  const liveTargetKey = subtitles.targetViewKey ?? conversationViewKey(
+    conversations.selectedConversation?.id ?? null,
+    subtitles.focusedSubtitleId ?? null,
+  );
+  const liveCommittedKey = subtitles.committedViewKey ?? conversationViewKey(
+    subtitles.openedConversationId ?? null,
+    subtitles.focusedSubtitleId ?? null,
+  );
+  const liveStage = useConversationTransition({
+    targetKey: liveTargetKey,
+    committedKey: liveCommittedKey,
+    targetId: conversations.selectedConversation?.id ?? null,
+    committedId: conversations.displayedConversation?.id ?? subtitles.openedConversationId ?? null,
+    orderedIds: conversationIds,
+    loading: conversations.selectedLoading,
+    data: {
+      conversation: conversations.displayedConversation ?? conversations.selectedConversation,
+      subtitles: conversations.selectedSubtitles,
+      hasOlder: conversations.selectedConversationHasOlder,
+      focusedSubtitleId: subtitles.focusedSubtitleId,
+    },
+  });
+  const stageWaiting = liveStage.phase === "waiting" || liveStage.phase === "skeleton";
+  const stageTransitioning = liveStage.phase === "exiting" || stageWaiting;
+  const displayedConversation = liveStage.displayedData.conversation;
   const liveScroll = useLiveConversationScroll({
     page,
     activeConversationId: conversations.activeConversation?.id ?? null,
-    selectedConversationId: conversations.selectedConversation?.id ?? null,
-    openedConversationId: subtitles.openedConversationId,
-    loadingConversationSubtitles: subtitles.loadingConversation,
-    selectedConversationUpdatedAt: conversations.selectedConversation?.updatedAt ?? null,
-    focusedSubtitleId: subtitles.focusedSubtitleId,
+    selectedConversationId: displayedConversation?.id ?? conversations.selectedConversation?.id ?? null,
+    openedConversationId: displayedConversation?.id ?? subtitles.openedConversationId,
+    loadingConversationSubtitles: stageTransitioning,
+    selectedConversationUpdatedAt: displayedConversation?.updatedAt ?? null,
+    focusedSubtitleId: liveStage.displayedData.focusedSubtitleId,
   });
+  const scrollButtonPresence = useAnimatedPresence(
+    page === "live" && !stageTransitioning && !liveScroll.followingLiveSubtitles && !chatbox.open,
+    140,
+  );
   const features = settings.value?.features;
   const titleConfig = settings.value?.conversation_titles;
   const titleConfigured = Boolean(titleConfig?.model.trim()
@@ -128,32 +169,89 @@ export function DesktopShell({
   const [visionOpenError, setVisionOpenError] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [initialSpeakerId, setInitialSpeakerId] = useState<string | null>(null);
-  const openVision = () => {
+  const [settingsNavigation, setSettingsNavigation] = useState<{
+    category: SettingsCategory;
+    apiTab?: ApiSettingsTab;
+    token: number;
+  } | null>(null);
+  const openVision = useCallback(() => {
     setVisionOpenError(false);
     void openDesktopVision().catch(() => setVisionOpenError(true));
-  };
+  }, []);
   const chatboxButtonRef = useRef<HTMLButtonElement | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const previewSidebarWidth = useCallback((width: number) => {
     shellRef.current?.style.setProperty("--conversation-sidebar-width", `${width}px`);
   }, []);
   const openTitleSettings = useCallback(() => {
+    setSettingsNavigation(null);
     setSettingsInitialCategory("api");
     setPage("settings");
   }, [setPage, setSettingsInitialCategory]);
-
-  useEffect(() => {
-    const preloadDeferredPages = () => {
-      if (features?.learning) preloadPage("learning");
-      preloadPage("settings");
-    };
-    if ("requestIdleCallback" in window) {
-      const idleCallback = window.requestIdleCallback(preloadDeferredPages, { timeout: 1500 });
-      return () => window.cancelIdleCallback(idleCallback);
-    }
-    const timer = globalThis.setTimeout(preloadDeferredPages, 250);
-    return () => globalThis.clearTimeout(timer);
-  }, [features?.learning]);
+  const openModelAssignments = useCallback(() => {
+    selection.clear();
+    runtime.clearErrorFrom("settings");
+    setSettingsInitialCategory("api");
+    setSettingsNavigation((current) => ({
+      category: "api",
+      apiTab: "models",
+      token: (current?.token ?? 0) + 1,
+    }));
+    setPage("settings");
+  }, [runtime.clearErrorFrom, selection.clear, setPage, setSettingsInitialCategory]);
+  const openLocalModels = useCallback(() => {
+    selection.clear();
+    runtime.clearErrorFrom("settings");
+    setSettingsInitialCategory("api");
+    setSettingsNavigation((current) => ({
+      category: "api",
+      apiTab: "local",
+      token: (current?.token ?? 0) + 1,
+    }));
+    setPage("settings");
+  }, [runtime.clearErrorFrom, selection.clear, setPage, setSettingsInitialCategory]);
+  const openRecognition = useCallback(() => {
+    selection.clear();
+    setSettingsInitialCategory("recognition");
+    setSettingsNavigation((current) => ({ category: "recognition", token: (current?.token ?? 0) + 1 }));
+    setPage("settings");
+  }, [selection.clear, setPage, setSettingsInitialCategory]);
+  const appUpdateNoticeVisible = Boolean(
+    integrations.updater.noticeVisible
+      && integrations.updater.update
+      && !integrations.updater.detailsOpen,
+  );
+  const showModelAssignmentsAction = errorRequiresTranslationModelSettings(runtime.errorCode);
+  const activeAsrProfile = providers.catalog.profiles.find(
+    (profile) => profile.id === settings.value?.asr.active_profile_id,
+  );
+  const handlePlayerSource = useCallback(
+    (action: Parameters<typeof applyPlayerSourceAction>[1], speaker: Parameters<typeof applyPlayerSourceAction>[2]) =>
+      settings.update(current => applyPlayerSourceAction(current, action, speaker)),
+    [settings.update],
+  );
+  const handlePlayerSourceMode = useCallback(
+    (mode: Parameters<typeof applyPlayerSourceMode>[1]) =>
+      settings.update(current => applyPlayerSourceMode(current, mode)),
+    [settings.update],
+  );
+  const handleProximityChange = useCallback(
+    (radius_m: number) => settings.update(current => applyPlayerProximity(current, radius_m)),
+    [settings.update],
+  );
+  const handleViewPriorityChange = useCallback(
+    (enabled: boolean, horizontal_fov_deg: number) =>
+      settings.update(current => applyPlayerViewPriority(current, enabled, horizontal_fov_deg)),
+    [settings.update],
+  );
+  const handleClearSettingsError = useCallback(
+    () => runtime.clearErrorFrom("settings"),
+    [runtime.clearErrorFrom],
+  );
+  const handleStartOnboarding = useCallback(() => {
+    if (runtime.health?.capture_requested) return;
+    onboarding.restart();
+  }, [onboarding.restart, runtime.health?.capture_requested]);
 
   const selectConversation = useCallback((id: string) => {
     conversations.selectConversation(id);
@@ -177,27 +275,16 @@ export function DesktopShell({
     chatbox.close();
     requestAnimationFrame(() => chatboxButtonRef.current?.focus());
   }, [chatbox.close]);
-  const chatboxVisible = page === "live" && chatbox.open;
-  const [chatboxRetained, setChatboxRetained] = useState(false);
-  const chatboxClosing = !chatboxVisible && chatboxRetained;
-  const chatboxMounted = chatboxVisible || (page === "live" && chatboxRetained);
-  useEffect(() => {
-    if (chatboxVisible) {
-      setChatboxRetained(true);
-      return;
-    }
-    if (page !== "live" || prefersReducedMotion()) {
-      setChatboxRetained(false);
-      return;
-    }
-    if (!chatboxRetained) return;
-    const timer = window.setTimeout(() => setChatboxRetained(false), 180);
-    return () => window.clearTimeout(timer);
-  }, [chatboxVisible, page, chatboxRetained]);
+  const chatboxVisible = !hidden && page === "live" && chatbox.open;
+  const chatboxPresence = useAnimatedPresence(chatboxVisible, hidden || page !== "live" ? 0 : 130);
+  const chatboxMounted = !hidden && page === "live" && chatboxPresence.mounted;
 
   return (
     <div
       ref={shellRef}
+      hidden={hidden}
+      inert={hidden}
+      aria-hidden={hidden || undefined}
       className={[
         "app-shell",
         page === "live" ? "live-shell" : "",
@@ -208,7 +295,7 @@ export function DesktopShell({
         "--conversation-sidebar-width": `${conversations.sidebarWidth}px`,
       } as CSSProperties}
     >
-      <WindowChrome />
+      {!hidden && <WindowChrome />}
       <div className="app-body">
         {page === "live" && (
           <ModConversationSidebar
@@ -281,10 +368,10 @@ export function DesktopShell({
                     defaultLanguages={playerDisplay.defaultLanguages}
                     preferences={playerDisplay.preferences}
                     onPreferences={playerDisplay.update}
-                    onSource={(action, speaker) => settings.update(current => applyPlayerSourceAction(current, action, speaker))}
-                    onSourceMode={(mode) => settings.update(current => applyPlayerSourceMode(current, mode))}
-                    onProximityChange={(radius_m) => settings.update(current => applyPlayerProximity(current, radius_m))}
-                    onViewPriorityChange={(enabled, horizontal_fov_deg) => settings.update(current => applyPlayerViewPriority(current, enabled, horizontal_fov_deg))}
+                    onSource={handlePlayerSource}
+                    onSourceMode={handlePlayerSourceMode}
+                    onProximityChange={handleProximityChange}
+                    onViewPriorityChange={handleViewPriorityChange}
                   />
                 </>
               }
@@ -297,20 +384,36 @@ export function DesktopShell({
             {runtime.error && (
               <ErrorBanner
                 error={runtime.error}
-                retryable={runtime.startupFailed}
+                retryable={runtime.startupFailed && runtime.errorCode !== ALIBABA_FREE_TIER_ERROR}
                 onRetry={() => void runtime.retry()}
+                actionLabel={showModelAssignmentsAction ? t("settings.translation.goToModelAssignments") : undefined}
+                onAction={showModelAssignmentsAction ? openModelAssignments : undefined}
                 onClose={runtime.clearError}
-              />
+              >
+                {runtime.errorCode === ALIBABA_FREE_TIER_ERROR && (
+                  <AlibabaQuotaHelp
+                    detail={runtime.errorDetail}
+                    onChangeSource={openRecognition}
+                    region={activeAsrProfile?.region}
+                    provider={activeAsrProfile?.provider}
+                  />
+                )}
+              </ErrorBanner>
             )}
 
             {page === "live" && (
-              <>
-                {conversations.selectedConversation
+              <div
+                className="conversation-stage"
+                data-transition-phase={liveStage.phase}
+                data-transition-direction={liveStage.direction}
+              >
+                {!stageWaiting
+                  && displayedConversation
                   && conversations.activeConversation
-                  && conversations.selectedConversation.id !== conversations.activeConversation.id
+                  && displayedConversation.id !== conversations.activeConversation.id
                   && (
                     <PastConversationNotice
-                      conversation={conversations.selectedConversation}
+                      conversation={displayedConversation}
                       locale={locale}
                       onReturnCurrent={() => conversations.selectConversation(
                         conversations.activeConversation!.id,
@@ -318,18 +421,19 @@ export function DesktopShell({
                     />
                   )}
                 <LiveView
-                  subtitles={conversations.selectedSubtitles}
+                  subtitles={liveStage.displayedData.subtitles}
                   playerName={settings.value?.vrchat_player_id?.trim() || undefined}
                   hiddenTracks={playerDisplay.hiddenTracks}
                   hiddenSourceLanguages={playerDisplay.hiddenSourceLanguages}
                   scrollContainerRef={liveScroll.liveScrollRef}
                   running={
                     (runtime.health?.capture_requested ?? false)
-                    && conversations.selectedConversation?.id === conversations.activeConversation?.id
-                    && subtitles.focusedSubtitleId === null
+                    && !stageTransitioning
+                    && displayedConversation?.id === conversations.activeConversation?.id
+                    && liveStage.displayedData.focusedSubtitleId === null
                   }
-                  hasOlder={conversations.selectedConversationHasOlder}
-                  loading={conversations.selectedLoading}
+                  hasOlder={liveStage.displayedData.hasOlder}
+                  loading={liveStage.phase === "skeleton"}
                   loadingOlder={subtitles.loadingOlder}
                   onLoadOlder={subtitles.loadOlder}
                   onSelect={selection.selectText}
@@ -346,9 +450,10 @@ export function DesktopShell({
                   isLearningSelectionBusy={learning.actions.isSubtitleSelectionLearningBusy}
                   isLearningSelectionCaptured={learning.actions.isSubtitleSelectionLearningCaptured}
                   translatingSubtitleIds={subtitles.translatingIds}
-                  focusedSubtitleId={subtitles.focusedSubtitleId}
+                  focusedSubtitleId={liveStage.displayedData.focusedSubtitleId}
+                  transitionPhase={liveStage.phase}
                 />
-              </>
+              </div>
             )}
 
             {renderModPage({ page, locale, initialSpeakerId, fallback: <PageLoading /> })}
@@ -364,10 +469,7 @@ export function DesktopShell({
                   workspace={learning.workspace}
                   ankiAvailable={features?.anki ?? false}
                   ankiEnabled={Boolean(features?.anki && settings.value?.anki.enabled)}
-                  onOpenAiSettings={() => {
-                    setSettingsInitialCategory("api");
-                    setPage("settings");
-                  }}
+                  onOpenAiSettings={openTitleSettings}
                   onSelect={selection.selectText}
                   onTranslate={subtitles.translationHandler}
                   translatingSubtitleIds={subtitles.translatingIds}
@@ -375,6 +477,8 @@ export function DesktopShell({
                   loading={conversations.selectedLoading}
                   loadingOlder={subtitles.loadingOlder}
                   onLoadOlder={subtitles.loadOlder}
+                  targetViewKey={subtitles.targetViewKey}
+                  committedViewKey={subtitles.committedViewKey}
                 />
               </Suspense>
             )}
@@ -383,6 +487,7 @@ export function DesktopShell({
               <Suspense fallback={<PageLoading />}>
                 <LiveSettingsPanel
                   initialCategory={settingsInitialCategory}
+                  navigationTarget={settingsNavigation}
                   settings={settings.value}
                   playerAudioStart={capture.playerAudioStart}
                   interfaceScale={settings.interfaceScale}
@@ -402,12 +507,9 @@ export function DesktopShell({
                   onModelsChanged={settings.asr.refresh}
                   onInterfaceScaleChange={settings.setInterfaceScale}
                   onSave={settings.save}
-                  onClearSettingsError={() => runtime.clearErrorFrom("settings")}
+                  onClearSettingsError={handleClearSettingsError}
                   onTestOsc={settings.testOsc}
-                  onStartOnboarding={() => {
-                    if (runtime.health?.capture_requested) return;
-                    onboarding.restart();
-                  }}
+                  onStartOnboarding={handleStartOnboarding}
                   updater={integrations.updater}
                 />
               </Suspense>
@@ -415,10 +517,13 @@ export function DesktopShell({
         </WorkspaceFrame>
       </div>
 
-      {page === "live" && !liveScroll.followingLiveSubtitles && !chatbox.open && (
+      {scrollButtonPresence.mounted && (
         <button
-          className="live-scroll-to-bottom"
+          className={`live-scroll-to-bottom${scrollButtonPresence.closing ? " closing" : ""}`}
           type="button"
+          disabled={scrollButtonPresence.closing}
+          aria-hidden={scrollButtonPresence.closing || undefined}
+          tabIndex={scrollButtonPresence.closing ? -1 : undefined}
           aria-label={t(subtitles.focusedSubtitleId !== null
             ? "live.returnToLatest"
             : "live.returnToBottom")}
@@ -426,6 +531,7 @@ export function DesktopShell({
             ? "live.returnToLatestShort"
             : "live.returnToBottomShort")}
           onClick={() => {
+            if (scrollButtonPresence.closing) return;
             if (subtitles.focusedSubtitleId !== null && conversations.selectedConversation) {
               void subtitles.openConversation(conversations.selectedConversation.id);
             } else {
@@ -446,12 +552,18 @@ export function DesktopShell({
         running={runtime.health?.capture_requested ?? false}
         captureDisabled={!runtime.ready || capture.pending || (!runtime.health?.capture_requested && !capture.available)}
         captureReason={capture.unavailableReason}
+        networkCaptureVisible={capture.networkCaptureVisible}
+        networkCaptureRunning={runtime.health?.network_capture_requested ?? false}
+        networkCaptureDisabled={!runtime.ready || capture.networkPending || (!runtime.health?.network_capture_requested && !capture.networkAvailable)}
         chatboxOpen={page === "live" && chatbox.open}
         chatboxDisabled={!runtime.ready || settings.value === null}
         chatboxButtonRef={chatboxButtonRef}
         onPageChange={(next) => {
           selection.clear();
-          if (next === "settings") setSettingsInitialCategory("system");
+          if (next === "settings") {
+            setSettingsNavigation(null);
+            setSettingsInitialCategory("system");
+          }
           setPage(next);
         }}
         onPageIntent={preloadPage}
@@ -467,6 +579,7 @@ export function DesktopShell({
           else openChatbox();
         }}
         onCapture={() => void capture.toggleCapture()}
+        onNetworkCapture={() => void capture.toggleNetworkCapture()}
       />
 
       {chatboxMounted && (
@@ -478,10 +591,10 @@ export function DesktopShell({
           feedback={chatbox.feedback}
           translationStale={chatbox.translationStale}
           oscEnabled={settings.value?.osc.enabled ?? false}
+          unitextEnabled={settings.value?.unitext?.enabled ?? false}
           languageCodes={providers.translationLanguageCodes}
           allowCustomLanguage={providers.allowCustomTranslationLanguage}
-          closing={chatboxClosing}
-          onCloseComplete={() => setChatboxRetained(false)}
+          closing={chatboxPresence.closing}
           onDraftChange={chatbox.setDraft}
           onTranslate={chatbox.translate}
           onSend={chatbox.send}
@@ -489,39 +602,47 @@ export function DesktopShell({
         />
       )}
 
-      <SelectionToolOverlays
-        selection={selection}
-        learning={learning}
-        ankiEnabled={Boolean(features?.anki && settings.value?.anki.enabled)}
-      />
-      <UpdateNotice
-        updater={integrations.updater}
-        transcriptionRunning={runtime.health?.capture_requested ?? false}
-        hideError={page === "settings"}
-      />
-      <ModGlobalOverlays
-        page={page}
-        coreReady={runtime.ready}
-        conversations={conversations.conversations}
-        globalSearchOpen={globalSearchOpen}
-        setGlobalSearchOpen={setGlobalSearchOpen}
-        onSelectConversation={(conversationId) => {
-          if (page !== "live") setPage("live");
-          selectConversation(conversationId);
-        }}
-        onSelectSubtitle={(conversationId, subtitleId) => {
-          if (page !== "live") setPage("live");
-          selectConversationAt(conversationId, subtitleId);
-        }}
-        onOpenSpeakerProfile={(profileId) => {
-          setInitialSpeakerId(profileId);
-          setPage("speakers");
-        }}
-      />
-      <UpdateDetailsDialog
-        updater={integrations.updater}
-        transcriptionRunning={runtime.health?.capture_requested ?? false}
-      />
+      {!hidden && (
+        <>
+          <SelectionToolOverlays
+            selection={selection}
+            learning={learning}
+            ankiEnabled={Boolean(features?.anki && settings.value?.anki.enabled)}
+          />
+          <UpdateNotice
+            updater={integrations.updater}
+            transcriptionRunning={runtime.health?.capture_requested ?? false}
+            hideError={page === "settings"}
+          />
+          <RuntimeUpdateNotice
+            enabled={runtime.ready && onboarding.status === "complete" && !appUpdateNoticeVisible}
+            onOpenLocalModels={openLocalModels}
+          />
+          <ModGlobalOverlays
+            page={page}
+            coreReady={runtime.ready}
+            conversations={conversations.conversations}
+            globalSearchOpen={globalSearchOpen}
+            setGlobalSearchOpen={setGlobalSearchOpen}
+            onSelectConversation={(conversationId) => {
+              if (page !== "live") setPage("live");
+              selectConversation(conversationId);
+            }}
+            onSelectSubtitle={(conversationId, subtitleId) => {
+              if (page !== "live") setPage("live");
+              selectConversationAt(conversationId, subtitleId);
+            }}
+            onOpenSpeakerProfile={(profileId) => {
+              setInitialSpeakerId(profileId);
+              setPage("speakers");
+            }}
+          />
+          <UpdateDetailsDialog
+            updater={integrations.updater}
+            transcriptionRunning={runtime.health?.capture_requested ?? false}
+          />
+        </>
+      )}
     </div>
   );
 }

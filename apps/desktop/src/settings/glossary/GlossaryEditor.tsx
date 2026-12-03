@@ -1,5 +1,4 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDown,
   ArrowUp,
@@ -259,12 +258,10 @@ export function GlossaryEditor({
     }, null, 2)}\n`;
     try {
       if (isTauri()) {
-        const path = await saveDialog({
-          defaultPath: exportFileName(source.name),
-          filters: [{ name: "JSON", extensions: ["json"] }],
+        await invoke<boolean>("write_glossary_file", {
+          defaultName: exportFileName(source.name),
+          contents: payload,
         });
-        if (!path) return;
-        await invoke("write_glossary_file", { path, contents: payload });
         return;
       }
       const url = URL.createObjectURL(new Blob([payload], { type: "application/json;charset=utf-8" }));
@@ -450,52 +447,49 @@ export function GlossaryEditor({
         })}
       </div>
 
-      {localDraft && (
-        <LocalGlossaryDialog
-          draft={localDraft}
-          saving={editorSaving}
-          error={editorError}
-          returnFocusRef={returnFocusRef}
-          onChange={(draft) => {
-            setEditorError("");
-            setLocalDraft(draft);
-          }}
-          onError={setEditorError}
-          onSave={saveLocalDraft}
-          onClose={() => {
-            setEditorError("");
-            setLocalDraft(null);
-          }}
-        />
-      )}
-      {subscriptionDraft && (
-        <SubscriptionGlossaryDialog
-          draft={subscriptionDraft}
-          saving={editorSaving}
-          error={editorError}
-          returnFocusRef={returnFocusRef}
-          onChange={(draft) => {
-            setEditorError("");
-            setSubscriptionDraft(draft);
-          }}
-          onSave={saveSubscriptionDraft}
-          onClose={() => {
-            setEditorError("");
-            setSubscriptionDraft(null);
-          }}
-        />
-      )}
-      {pendingRemoval && (
-        <ConfirmDialog
-          title={t("common.delete")}
-          message={t("settings.glossary.confirmDeleteGlossary", { name: pendingRemoval.name })}
-          confirmLabel={t("common.delete")}
-          icon={<Trash2 size={16} />}
-          returnFocusRef={removalTriggerRef}
-          onClose={() => setPendingRemoval(null)}
-          onConfirm={confirmRemoval}
-        />
-      )}
+      <LocalGlossaryDialog
+        open={Boolean(localDraft)}
+        draft={localDraft}
+        saving={editorSaving}
+        error={editorError}
+        returnFocusRef={returnFocusRef}
+        onChange={(draft) => {
+          setEditorError("");
+          setLocalDraft(draft);
+        }}
+        onError={setEditorError}
+        onSave={saveLocalDraft}
+        onClose={() => {
+          setEditorError("");
+          setLocalDraft(null);
+        }}
+      />
+      <SubscriptionGlossaryDialog
+        open={Boolean(subscriptionDraft)}
+        draft={subscriptionDraft}
+        saving={editorSaving}
+        error={editorError}
+        returnFocusRef={returnFocusRef}
+        onChange={(draft) => {
+          setEditorError("");
+          setSubscriptionDraft(draft);
+        }}
+        onSave={saveSubscriptionDraft}
+        onClose={() => {
+          setEditorError("");
+          setSubscriptionDraft(null);
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(pendingRemoval)}
+        title={t("common.delete")}
+        message={t("settings.glossary.confirmDeleteGlossary", { name: pendingRemoval?.name ?? "" })}
+        confirmLabel={t("common.delete")}
+        icon={<Trash2 size={16} />}
+        returnFocusRef={removalTriggerRef}
+        onClose={() => setPendingRemoval(null)}
+        onConfirm={confirmRemoval}
+      />
     </div>
   );
 }

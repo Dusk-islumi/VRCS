@@ -157,7 +157,7 @@ impl VisionService {
         let profile = vision_profile(&snapshot)?;
         let credential_revision = crate::credentials::revision();
         let api_key = credential(profile)?;
-        let question_asr = snapshot.asr.clone();
+        let question_asr = snapshot.asr.for_source("microphone");
         crate::asr::validate_question_backend(&question_asr)?;
         if question_asr.backend != crate::config::QWEN_MANAGED_BACKEND
             && question_asr.backend != crate::mod_ext::config::LOCAL_STREAMING_BACKEND
@@ -396,7 +396,8 @@ impl VisionService {
                     model: &snapshot.vision.model,
                     instructions: &instructions,
                     input: question,
-                    max_output_tokens: snapshot.vision.max_output_tokens,
+                    max_output_tokens: (snapshot.vision.max_output_tokens > 0)
+                        .then_some(snapshot.vision.max_output_tokens),
                     thinking_enabled: snapshot.vision.thinking_enabled,
                     reasoning_control: snapshot.vision.reasoning_control.clone(),
                 },
@@ -1047,7 +1048,7 @@ mod tests {
         assert!(validate_image(&image, &config).is_err());
         config.image_max_bytes = image.len();
         let mut oversized = image.clone();
-        oversized[16..20].copy_from_slice(&2000_u32.to_be_bytes());
+        oversized[16..20].copy_from_slice(&(config.image_max_edge + 1).to_be_bytes());
         assert!(validate_image(&oversized, &config).is_err());
     }
 

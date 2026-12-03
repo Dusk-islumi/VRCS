@@ -1,12 +1,17 @@
 import type {
+  OcrVisionModelSettings,
   VrOcrModelStatus,
   VrOcrSettings,
   VrOcrWristSettings,
   VrOverlayHeadsetSettings,
   VrOverlaySettings,
+  VrOverlayWristMenuSettings,
   VrOverlayWristSettings,
 } from "../integrations/types";
-import type { Settings } from "./types";
+import { profileSupportsCapability } from "../providers/provider-catalog.ts";
+import type { ApiProfileView } from "../providers/types";
+import { EMPTY_MODEL_BINDING, resolveModelSelection } from "./model-selection.ts";
+import type { ModelBinding, Settings } from "./types";
 
 export type VrOverlayDisplayKind = "headset" | "wrist";
 export type VrOverlayPositionField = "offset_x_m" | "offset_y_m" | "offset_z_m" | "distance_m" | "pitch_deg" | "yaw_deg" | "roll_deg";
@@ -28,6 +33,25 @@ export const VR_OVERLAY_POSITION_RANGES = {
     pitch_deg: { min: -180, max: 180, step: 1 },
     yaw_deg: { min: -180, max: 180, step: 1 },
     roll_deg: { min: -180, max: 180, step: 1 },
+  },
+} as const;
+
+export const VR_OVERLAY_POSITION_SLIDER_RANGES = {
+  headset: {
+    offset_x_m: { min: -2, max: 2, step: 0.02 },
+    offset_y_m: { min: -2, max: 2, step: 0.02 },
+    distance_m: { min: 0.25, max: 5, step: 0.05 },
+    pitch_deg: { min: -90, max: 90, step: 2 },
+    yaw_deg: { min: -180, max: 180, step: 5 },
+    roll_deg: { min: -180, max: 180, step: 5 },
+  },
+  wrist: {
+    offset_x_m: { min: -0.5, max: 0.5, step: 0.01 },
+    offset_y_m: { min: -0.5, max: 0.5, step: 0.01 },
+    offset_z_m: { min: -0.5, max: 0.5, step: 0.01 },
+    pitch_deg: { min: -180, max: 180, step: 5 },
+    yaw_deg: { min: -180, max: 180, step: 5 },
+    roll_deg: { min: -180, max: 180, step: 5 },
   },
 } as const;
 
@@ -95,7 +119,7 @@ export const DEFAULT_VR_OVERLAY_HEADSET_SETTINGS: VrOverlayHeadsetSettings = {
   yaw_deg: 0,
   roll_deg: 0,
   width_m: 1.2,
-  opacity: 0.92,
+  opacity: 0.9,
   display_seconds: 6,
   fade_seconds: 1,
   font_size_px: 54,
@@ -124,7 +148,7 @@ export const DEFAULT_VR_OVERLAY_WRIST_SETTINGS: VrOverlayWristSettings = {
   yaw_deg: 0,
   roll_deg: 0,
   width_m: 0.32,
-  opacity: 0.94,
+  opacity: 0.9,
   font_size_px: 32,
   background_opacity: 0.65,
 };
@@ -139,8 +163,16 @@ export const DEFAULT_OCR_WRIST_SETTINGS: VrOcrWristSettings = {
   yaw_deg: 0,
   roll_deg: 0,
   width_m: 0.32,
-  opacity: 0.94,
+  opacity: 0.9,
   font_size_px: 32,
+};
+
+export const DEFAULT_OCR_VISION_MODEL: OcrVisionModelSettings = {
+  use_default_model: true,
+  profile_id: null,
+  model: "",
+  thinking_enabled: false,
+  reasoning_control: null,
 };
 
 export const DEFAULT_OCR_SETTINGS: VrOcrSettings = {
@@ -153,6 +185,8 @@ export const DEFAULT_OCR_SETTINGS: VrOcrSettings = {
   timeout_seconds: 30,
   minimum_confidence: 0.6,
   region_fraction: 0.6,
+  use_vision_model: false,
+  vision_model: { ...DEFAULT_OCR_VISION_MODEL },
   targets: [{ target_language: "zh-Hans", profile_id: null, model: "gpt-5-mini", thinking_enabled: false }],
   hand_gesture_enabled: true,
   display_seconds: 15,
@@ -160,8 +194,20 @@ export const DEFAULT_OCR_SETTINGS: VrOcrSettings = {
   wrist: { ...DEFAULT_OCR_WRIST_SETTINGS },
 };
 
+export const DEFAULT_VR_OVERLAY_WRIST_MENU_SETTINGS: VrOverlayWristMenuSettings = {
+  enabled: false,
+  hand: "left",
+  offset_x_m: 0,
+  offset_y_m: 0.06,
+  offset_z_m: 0.18,
+  pitch_deg: -90,
+  yaw_deg: 0,
+  roll_deg: 0,
+  width_m: 0.225,
+};
+
 export const DEFAULT_VR_OVERLAY_SETTINGS: VrOverlaySettings = {
-  wrist_menu: { enabled: false, hand: "left" },
+  wrist_menu: { ...DEFAULT_VR_OVERLAY_WRIST_MENU_SETTINGS },
   enabled: false,
   backend: "auto",
   translation_display: "all_languages",
@@ -173,6 +219,23 @@ export function isOcrReady(
   modelState?: VrOcrModelStatus["state"],
 ): boolean {
   return modelState === "ready";
+}
+
+export function isOcrModeReady(
+  config: VrOcrSettings,
+  modelState: VrOcrModelStatus["state"] | undefined,
+  profiles: ApiProfileView[],
+  visionDefault: ModelBinding = EMPTY_MODEL_BINDING,
+): boolean {
+  if (!config.use_vision_model) {
+    return isOcrReady(modelState);
+  }
+  const resolved = resolveModelSelection(
+    { ...(config.vision_model ?? DEFAULT_OCR_VISION_MODEL), use_default_model: config.vision_model?.use_default_model ?? true },
+    visionDefault,
+  );
+  const profile = profiles.find((item) => item.id === resolved.profile_id);
+  return Boolean(profile && profileSupportsCapability(profile, "image_understanding") && resolved.model.trim());
 }
 
 export function patchVrOverlay(

@@ -1,16 +1,18 @@
 use std::{
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
 
 use windows::{
+    Foundation::TypedEventHandler,
     Graphics::{
         Capture::{
             Direct3D11CaptureFramePool, GraphicsCaptureAccess, GraphicsCaptureAccessKind,
             GraphicsCaptureItem, GraphicsCaptureSession, IGraphicsCaptureSession3,
         },
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
+        SizeInt32,
     },
     Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus,
     Win32::{
@@ -27,7 +29,7 @@ use windows::{
                 ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
             },
             Dwm::DwmFlush,
-            Dxgi::{DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice},
+            Dxgi::{Common::DXGI_FORMAT, DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice},
             Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW},
         },
         System::{
@@ -49,7 +51,7 @@ use windows::{
             },
         },
     },
-    core::{BOOL, Error, HRESULT, Interface, factory},
+    core::{BOOL, Error, HRESULT, IInspectable, Interface, factory},
 };
 
 pub struct DesktopCapture {
@@ -211,10 +213,14 @@ impl Drop for ExcludedWindows {
 struct CaptureSession {
     pool: Direct3D11CaptureFramePool,
     session: Option<GraphicsCaptureSession>,
+    frame_token: Option<i64>,
 }
 
 impl Drop for CaptureSession {
     fn drop(&mut self) {
+        if let Some(token) = self.frame_token.take() {
+            let _ = self.pool.RemoveFrameArrived(token);
+        }
         if let Some(session) = &self.session {
             let _ = session.Close();
         }
@@ -228,6 +234,7 @@ static CAPTURE_DEVICE: Mutex<Option<CaptureDevice>> = Mutex::new(None);
 struct CaptureDevice {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
+    staging: Vec<Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)>>,
 }
 
 impl CaptureDevice {
@@ -255,7 +262,41 @@ impl CaptureDevice {
         }
         let device: ID3D11Device = device.ok_or_else(|| Error::from(E_POINTER))?;
         let context = context.ok_or_else(|| Error::from(E_POINTER))?;
-        Ok(Self { device, context })
+        Ok(Self {
+            device,
+            context,
+            staging: Vec::new(),
+        })
+    }
+
+    fn staging_texture(
+        &mut self,
+        slot: usize,
+        desc: &D3D11_TEXTURE2D_DESC,
+    ) -> windows::core::Result<ID3D11Texture2D> {
+        if self.staging.len() <= slot {
+            self.staging.resize_with(slot + 1, || None);
+        }
+        if let Some((w, h, format, texture)) = &self.staging[slot]
+            && *w == desc.Width
+            && *h == desc.Height
+            && *format == desc.Format
+        {
+            return Ok(texture.clone());
+        }
+        let mut staging_desc = *desc;
+        staging_desc.Usage = D3D11_USAGE_STAGING;
+        staging_desc.BindFlags = 0;
+        staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        staging_desc.MiscFlags = 0;
+        let mut staging = None;
+        unsafe {
+            self.device
+                .CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
+        }
+        let texture = staging.ok_or_else(|| Error::from(E_POINTER))?;
+        self.staging[slot] = Some((desc.Width, desc.Height, desc.Format, texture.clone()));
+        Ok(texture)
     }
 }
 
@@ -355,14 +396,16 @@ fn capture_monitor_inner(
     if cached.is_none() {
         *cached = Some(CaptureDevice::new()?);
     }
-    let graphics = cached.as_ref().unwrap();
+    let graphics = cached.as_mut().unwrap();
     let dxgi: IDXGIDevice = graphics.device.cast()?;
     let capture_device: IDirect3DDevice =
         unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()? };
     let interop: IGraphicsCaptureItemInterop = factory::<GraphicsCaptureItem, _>()?;
     let _excluded = ExcludedWindows::new(excluded_windows)?;
     let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor)? };
-    capture_monitor_into(&item, &capture_device, graphics, &rect, &mut capture)?;
+    let started = start_monitor_capture(&item, &capture_device, rect)?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    finish_monitor_capture(started, graphics, 0, deadline, &mut capture)?;
     Ok((capture, chosen_idx, infos))
 }
 
@@ -404,15 +447,20 @@ fn capture_desktop_inner(excluded_windows: &[isize]) -> windows::core::Result<De
     if cached.is_none() {
         *cached = Some(CaptureDevice::new()?);
     }
-    let graphics = cached.as_ref().unwrap();
+    let graphics = cached.as_mut().unwrap();
     let dxgi: IDXGIDevice = graphics.device.cast()?;
     let capture_device: IDirect3DDevice =
         unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()? };
     let interop: IGraphicsCaptureItemInterop = factory::<GraphicsCaptureItem, _>()?;
     let _excluded = ExcludedWindows::new(excluded_windows)?;
+    let mut pending = Vec::with_capacity(displays.len());
     for &(monitor, rect) in &displays {
         let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor)? };
-        capture_monitor_into(&item, &capture_device, graphics, &rect, &mut capture)?;
+        pending.push(start_monitor_capture(&item, &capture_device, rect)?);
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    for (slot, started) in pending.into_iter().enumerate() {
+        finish_monitor_capture(started, graphics, slot, deadline, &mut capture)?;
     }
     if monitors()? != displays {
         return Err(Error::new(
@@ -423,13 +471,18 @@ fn capture_desktop_inner(excluded_windows: &[isize]) -> windows::core::Result<De
     Ok(capture)
 }
 
-fn capture_monitor_into(
+struct StartedMonitor {
+    capture_session: CaptureSession,
+    frame_signal: Arc<(Mutex<bool>, Condvar)>,
+    bounds: RECT,
+    size: SizeInt32,
+}
+
+fn start_monitor_capture(
     item: &GraphicsCaptureItem,
     capture_device: &IDirect3DDevice,
-    graphics: &CaptureDevice,
-    bounds: &RECT,
-    capture: &mut DesktopCapture,
-) -> windows::core::Result<()> {
+    bounds: RECT,
+) -> windows::core::Result<StartedMonitor> {
     let size = item.Size()?;
     if size.Width != bounds.right - bounds.left || size.Height != bounds.bottom - bounds.top {
         return Err(Error::new(
@@ -446,6 +499,7 @@ fn capture_monitor_into(
     let mut capture_session = CaptureSession {
         pool,
         session: None,
+        frame_token: None,
     };
     let session = capture_session.pool.CreateCaptureSession(item)?;
     capture_session.session = Some(session.clone());
@@ -453,18 +507,47 @@ fn capture_monitor_into(
     if let Err(error) = disable_capture_border(&session) {
         tracing::warn!(%error, "Borderless desktop capture is unavailable; keeping the system border");
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let frame_signal = Arc::new((Mutex::new(false), Condvar::new()));
+    let signal = Arc::clone(&frame_signal);
+    capture_session.frame_token =
+        Some(capture_session.pool.FrameArrived(&TypedEventHandler::<
+            Direct3D11CaptureFramePool,
+            IInspectable,
+        >::new(move |_, _| {
+            let (lock, cvar) = &*signal;
+            *lock.lock().unwrap() = true;
+            cvar.notify_one();
+            Ok(())
+        }))?);
     session.StartCapture()?;
+    Ok(StartedMonitor {
+        capture_session,
+        frame_signal,
+        bounds,
+        size,
+    })
+}
+
+fn finish_monitor_capture(
+    started: StartedMonitor,
+    graphics: &mut CaptureDevice,
+    slot: usize,
+    deadline: Instant,
+    capture: &mut DesktopCapture,
+) -> windows::core::Result<()> {
     let frame = loop {
-        match capture_session.pool.TryGetNextFrame() {
+        *started.frame_signal.0.lock().unwrap() = false;
+        match started.capture_session.pool.TryGetNextFrame() {
             Ok(frame) => break frame,
-            Err(error) if is_pending_frame(&error) => wait_for_frame(deadline)?,
+            Err(error) if is_pending_frame(&error) => {
+                wait_for_frame_signal(&started.frame_signal, deadline)?
+            }
             Err(error) => return Err(error),
         }
     };
     let result = (|| {
         let content = frame.ContentSize()?;
-        if content.Width != size.Width || content.Height != size.Height {
+        if content.Width != started.size.Width || content.Height != started.size.Height {
             return Err(Error::new(
                 E_FAIL,
                 "The display layout changed; capture again",
@@ -474,9 +557,10 @@ fn capture_monitor_into(
         let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
         read_pixels_into(
             graphics,
+            slot,
             &texture,
-            bounds,
-            (size.Width as u32, size.Height as u32),
+            &started.bounds,
+            (started.size.Width as u32, started.size.Height as u32),
             deadline,
             capture,
         )
@@ -541,6 +625,27 @@ fn is_pending_frame(error: &Error) -> bool {
     matches!(error.code(), HRESULT(0) | E_POINTER)
 }
 
+fn wait_for_frame_signal(
+    signal: &(Mutex<bool>, Condvar),
+    deadline: Instant,
+) -> windows::core::Result<()> {
+    let (lock, cvar) = signal;
+    let mut guard = lock.lock().unwrap();
+    while !*guard {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(Error::new(
+                HRESULT::from_win32(ERROR_TIMEOUT.0),
+                "Timed out waiting for a desktop frame",
+            ));
+        }
+        let (next_guard, _) = cvar.wait_timeout(guard, deadline - now).unwrap();
+        guard = next_guard;
+    }
+    *guard = false;
+    Ok(())
+}
+
 fn wait_for_frame(deadline: Instant) -> windows::core::Result<()> {
     if Instant::now() >= deadline {
         return Err(Error::new(
@@ -553,31 +658,24 @@ fn wait_for_frame(deadline: Instant) -> windows::core::Result<()> {
 }
 
 fn read_pixels_into(
-    graphics: &CaptureDevice,
+    graphics: &mut CaptureDevice,
+    slot: usize,
     texture: &ID3D11Texture2D,
     bounds: &RECT,
     (width, height): (u32, u32),
     deadline: Instant,
     capture: &mut DesktopCapture,
 ) -> windows::core::Result<()> {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    unsafe { texture.GetDesc(&mut desc) };
+    if width > desc.Width || height > desc.Height {
+        return Err(Error::new(
+            E_FAIL,
+            "The display layout changed; capture again",
+        ));
+    }
+    let staging = graphics.staging_texture(slot, &desc)?;
     unsafe {
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        texture.GetDesc(&mut desc);
-        if width > desc.Width || height > desc.Height {
-            return Err(Error::new(
-                E_FAIL,
-                "The display layout changed; capture again",
-            ));
-        }
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.BindFlags = 0;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-        desc.MiscFlags = 0;
-        let mut staging = None;
-        graphics
-            .device
-            .CreateTexture2D(&desc, None, Some(&mut staging))?;
-        let staging = staging.ok_or_else(|| Error::from(E_POINTER))?;
         graphics.context.CopyResource(&staging, texture);
         graphics.context.Flush();
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -591,7 +689,6 @@ fn read_pixels_into(
             ) {
                 Ok(()) => break,
                 Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
-                    graphics.context.Flush();
                     wait_for_frame(deadline)?;
                 }
                 Err(error) => return Err(error),

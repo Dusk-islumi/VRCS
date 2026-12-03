@@ -10,6 +10,7 @@ import {
   clearLivePartials,
   clearTranslationPartial,
   clearTranslationPartials,
+  getLivePartials,
   publishAudioLevel,
   publishLivePartial,
   publishTranslationPartial,
@@ -39,6 +40,19 @@ type EventHandlers = {
   ) => void;
   onTranslationFailed: (subtitleId: number) => void;
 };
+
+const resyncListeners = new Set<() => void>();
+
+export function subscribeCoreStreamResync(listener: () => void): () => void {
+  resyncListeners.add(listener);
+  return () => {
+    resyncListeners.delete(listener);
+  };
+}
+
+function notifyCoreStreamResync(): void {
+  resyncListeners.forEach((listener) => listener());
+}
 
 export function useCoreEventStream({
   coreConfigured,
@@ -80,15 +94,19 @@ export function useCoreEventStream({
     let socket: WebSocket | null = null;
     let retry: number | null = null;
     let closed = false;
+    let hasConnected = false;
 
     const connect = () => {
       setConnection("connecting");
       socket = new WebSocket(coreWebSocketUrl());
       socket.onopen = () => {
         if (closed) return;
+        const reconnected = hasConnected;
+        hasConnected = true;
         clearSpeakerIdentities();
         setConnection("connected");
         handlersRef.current.onConnected();
+        if (reconnected) notifyCoreStreamResync();
       };
       socket.onmessage = (event) => {
         const message = parseSubtitleStreamMessage(event.data);
@@ -100,6 +118,13 @@ export function useCoreEventStream({
           return;
         }
         switch (message.type) {
+          case "resync_required":
+            clearLivePartials();
+            clearTranslationPartials();
+            clearSpeakerIdentities();
+            handlersRef.current.onConnected();
+            notifyCoreStreamResync();
+            break;
           case "speaker_updated":
             publishSpeakerIdentity(message.speaker);
             if (message.subtitle_ids?.length) {
@@ -114,8 +139,15 @@ export function useCoreEventStream({
             if (source === "speaker" || source === "microphone") {
               if (message.utterance_id) {
                 completeLivePartial(source, message.utterance_id);
-              } else {
+              } else if (source === "microphone") {
                 clearLivePartial(source);
+              } else {
+                const speakerId = message.subtitle.speaker?.id ?? null;
+                for (const item of getLivePartials(source)) {
+                  if ((item.speaker?.id ?? null) === speakerId) {
+                    completeLivePartial(source, item.utterance_id);
+                  }
+                }
               }
             }
             handlersRef.current.onSubtitle({

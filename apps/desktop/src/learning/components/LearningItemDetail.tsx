@@ -1,17 +1,24 @@
-import { useRef, useState, type RefObject, type UIEventHandler } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject, type UIEventHandler } from "react";
 import { useTranslation } from "react-i18next";
-import { Archive, ArrowLeft, BookOpenText, ChevronDown, CreditCard, MoreHorizontal, Pencil, RefreshCw, RotateCcw, Save, Sparkles, Trash2, TriangleAlert } from "lucide-react";
+import { Archive, ArrowLeft, ArrowLeftRight, BookOpenText, ChevronDown, CreditCard, MoreHorizontal, Pencil, RefreshCw, RotateCcw, Save, Sparkles, Trash2, TriangleAlert } from "lucide-react";
 
+import { prefersReducedMotion } from "../../app/app-motion";
 import { ConfirmDialog } from "../../app/components/ConfirmDialog";
 import { useDismissibleLayer } from "../../shared/hooks/use-dismissible-layer";
 import { useDropdownMenuMotion } from "../../shared/hooks/use-dropdown-menu-motion";
 import { DropdownField } from "../../shared/ui/DropdownField";
+import { localizedLanguageName } from "../../translation/translation-languages";
 import type { LearningWorkspaceController } from "../hooks/useLearningWorkspace";
+import {
+  buildLanguageDropdownOptions,
+  resolveLearningLanguages,
+  swapLearningLanguages,
+} from "../language-control";
 import { learningTaskForKind } from "../learning";
 import { learningItemEditor } from "../learning-edits";
 import type { LearningAnalysisFocus, LearningItem, LearningTaskType } from "../types";
 import { LearningAnalysisView } from "./LearningAnalysisView";
-import { LearningCardEditor } from "./LearningCardEditor";
+import { LearningCardEditor, type AppendFeedback } from "./LearningCardEditor";
 
 export function LearningItemDetail({
   item,
@@ -22,6 +29,7 @@ export function LearningItemDetail({
   onViewChange,
   onBack,
   onOpenAiSettings,
+  onOpenCardTemplates,
   scrollRef,
   onScroll,
 }: {
@@ -33,11 +41,102 @@ export function LearningItemDetail({
   onViewChange: (view: "study" | "card") => void;
   onBack: () => void;
   onOpenAiSettings: () => void;
+  onOpenCardTemplates?: (templateKey?: string) => void;
   scrollRef: RefObject<HTMLDivElement | null>;
   onScroll: UIEventHandler<HTMLDivElement>;
 }) {
-  const { t } = useTranslation();
-  const { workingText, cardType, draft } = learningItemEditor(item, workspace.itemEdits[item.id]);
+  const { t, i18n } = useTranslation();
+  const itemEdit = workspace.itemEdits[item.id];
+  const { workingText, cardType, templateId, draft } = learningItemEditor(item, itemEdit);
+  const [appendFeedback, setAppendFeedback] = useState<AppendFeedback | null>(null);
+  const locale = i18n.resolvedLanguage ?? workspace.locale ?? "en-US";
+  const languages = useMemo(() => resolveLearningLanguages({
+    itemSourceLanguage: item.source_language,
+    preferences: workspace.preferences,
+    itemOverride: itemEdit,
+    uiLocale: locale,
+  }), [item.source_language, itemEdit, locale, workspace.preferences]);
+  const explainInOptions = useMemo(() => buildLanguageDropdownOptions(
+    workspace.preferences.explainInLanguages ?? [],
+    languages.explainInLanguage,
+    locale,
+    { temporaryDescription: t("learning.ai.temporaryLanguage") },
+  ), [languages.explainInLanguage, locale, t, workspace.preferences.explainInLanguages]);
+  const speakingOptions = useMemo(() => buildLanguageDropdownOptions(
+    workspace.preferences.speakingLanguages ?? [],
+    languages.speakingValue,
+    locale,
+    {
+      autoLabel: t("learning.ai.autoSpeaking"),
+      autoDetectedCode: languages.detectedSourceLanguage,
+      formatAutoDetected: (language) => t("learning.ai.autoDetectedSpeaking", { language }),
+      temporaryDescription: t("learning.ai.temporaryLanguage"),
+    },
+  ), [languages.detectedSourceLanguage, languages.speakingValue, locale, t, workspace.preferences.speakingLanguages]);
+  const swapTooltip = languages.canSwap && languages.effectiveSpeakingLanguage
+    ? t("learning.ai.swapLanguagesTooltip", {
+      speaking: localizedLanguageName(languages.effectiveSpeakingLanguage, locale),
+      explainIn: localizedLanguageName(languages.explainInLanguage, locale),
+    })
+    : t("learning.ai.swapUnavailable");
+  const speakingFieldRef = useRef<HTMLDivElement>(null);
+  const explainInFieldRef = useRef<HTMLDivElement>(null);
+  const swapButtonRef = useRef<HTMLButtonElement>(null);
+  const swapAnimationsRef = useRef<Animation[]>([]);
+
+  useEffect(() => () => {
+    for (const animation of swapAnimationsRef.current) animation.cancel();
+    swapAnimationsRef.current = [];
+  }, []);
+
+  const handleSwapLanguages = () => {
+    const swapped = swapLearningLanguages(languages.effectiveSpeakingLanguage, languages.explainInLanguage);
+    if (!swapped) return;
+    workspace.editItem(item.id, swapped);
+    if (prefersReducedMotion()) return;
+    for (const animation of swapAnimationsRef.current) animation.cancel();
+    const nextAnimations: Animation[] = [];
+    const animateElement = (
+      element: Element | null | undefined,
+      keyframes: Keyframe[],
+      duration: number,
+      easing: string,
+    ) => {
+      const animation = element?.animate?.(keyframes, { duration, easing });
+      if (animation) nextAnimations.push(animation);
+    };
+    animateElement(
+      swapButtonRef.current?.querySelector("svg"),
+      [{ transform: "rotate(0deg)" }, { transform: "rotate(180deg)" }],
+      240,
+      "cubic-bezier(0.22, 1, 0.36, 1)",
+    );
+    animateElement(
+      speakingFieldRef.current?.querySelector(".dropdown-value"),
+      [{ opacity: 0, transform: "translateX(12px)" }, { opacity: 1, transform: "translateX(0)" }],
+      220,
+      "cubic-bezier(0.16, 1, 0.3, 1)",
+    );
+    animateElement(
+      speakingFieldRef.current?.querySelector(".dropdown-trigger"),
+      [{ transform: "translateX(4px)" }, { transform: "translateX(0)" }],
+      220,
+      "cubic-bezier(0.16, 1, 0.3, 1)",
+    );
+    animateElement(
+      explainInFieldRef.current?.querySelector(".dropdown-value"),
+      [{ opacity: 0, transform: "translateX(-12px)" }, { opacity: 1, transform: "translateX(0)" }],
+      220,
+      "cubic-bezier(0.16, 1, 0.3, 1)",
+    );
+    animateElement(
+      explainInFieldRef.current?.querySelector(".dropdown-trigger"),
+      [{ transform: "translateX(-4px)" }, { transform: "translateX(0)" }],
+      220,
+      "cubic-bezier(0.16, 1, 0.3, 1)",
+    );
+    swapAnimationsRef.current = nextAnimations;
+  };
   const [editing, setEditing] = useState(workingText !== item.working_text);
   const [task, setTask] = useState(item.analysis?.task_type ?? learningTaskForKind(item.kind));
   const [managementOpen, setManagementOpen] = useState(false);
@@ -52,6 +151,7 @@ export function LearningItemDetail({
   const archived = item.status === "archived";
   const workingTextDirty = workingText !== item.working_text;
   const canUseAi = Boolean(workspace.preferences.profileId && workspace.preferences.model.trim());
+  const aiIsPrimary = canUseAi && !item.analysis;
   const analysisDisabled = busy || archived || !canUseAi || !workingText.trim();
   const analyzing = workspace.busyByItem[item.id] === "analysis";
   const generating = workspace.busyByItem[item.id] === "draft";
@@ -64,6 +164,7 @@ export function LearningItemDetail({
     ?? item.dictionary_entries[0];
   const otherEntries = item.dictionary_entries.filter((entry) => entry !== primaryEntry);
   const collapsedEntries = item.kind === "word" ? otherEntries : item.dictionary_entries;
+  const wordReading = primaryEntry?.reading || item.analysis?.reading;
 
   const prepareWorkingText = async (): Promise<boolean> => {
     if (archived) return false;
@@ -74,14 +175,19 @@ export function LearningItemDetail({
   };
   const analyze = async (taskType: LearningTaskType, focus?: LearningAnalysisFocus) => {
     if (analysisDisabled || !await prepareWorkingText()) return;
-    await workspace.analyze(item.id, taskType, focus);
+    await workspace.analyze(item.id, taskType, focus, {
+      speakingLanguage: languages.effectiveSpeakingLanguage,
+      explanationLanguage: languages.explainInLanguage,
+    });
   };
   const openCard = async () => {
     if (!draft) {
       if (busy || archived || !await prepareWorkingText()) return;
-      const generated = await workspace.generateDraft(item.id, cardType);
+      const generated = await workspace.generateDraft(item.id, cardType, {
+        templateId,
+      });
       if (!generated) return;
-      workspace.editItem(item.id, { cardType: undefined, draft: undefined });
+      workspace.editItem(item.id, { cardType: undefined, templateId: undefined, draft: undefined });
     }
     onViewChange("card");
   };
@@ -99,11 +205,18 @@ export function LearningItemDetail({
   return (
     <div className="learning-detail-content">
       <header className="learning-detail-header">
-        <div className="learning-detail-title-row">
-          <div>
-            <span>{t(`learning.kinds.${item.kind}`)} · {t(`learning.statuses.${item.status}`)}</span>
-            <h2>{item.kind === "word" ? item.selected_text || primaryEntry?.term || item.working_text : t(`learning.detail.titles.${item.kind}`)}</h2>
-            {item.kind === "word" && primaryEntry?.reading && <p className="learning-word-reading" lang={item.source_language ?? undefined}>{primaryEntry.reading}</p>}
+        <div className="learning-detail-title">
+          <span>{t(`learning.kinds.${item.kind}`)} · {t(`learning.statuses.${item.status}`)}</span>
+          <h2>{item.kind === "word" ? item.selected_text || primaryEntry?.term || item.working_text : t(`learning.detail.titles.${item.kind}`)}</h2>
+          {item.kind === "word" && wordReading && <p className="learning-word-reading" lang={item.source_language ?? undefined}>{wordReading}</p>}
+        </div>
+        <div className="learning-detail-header-controls">
+          <div className="learning-detail-navigation">
+            <button className="secondary-button learning-back-button" type="button" onClick={onBack}><ArrowLeft size={15} />{t("learning.inbox.title")}</button>
+            <div className="learning-tabs" data-active-index={view === "card" ? 1 : 0} role="group" aria-label={t("learning.detail.views")}>
+              <button type="button" className={view === "study" ? "active" : ""} aria-pressed={view === "study"} onClick={() => onViewChange("study")}><BookOpenText size={15} />{t("learning.detail.study")}</button>
+              <button type="button" className={view === "card" ? "active" : ""} aria-pressed={view === "card"} onClick={() => onViewChange("card")}><CreditCard size={15} />{t("learning.detail.card")}</button>
+            </div>
           </div>
           <div className="learning-item-management" ref={managementRef} onKeyDown={(event) => {
             if (event.key === "Escape") managementButtonRef.current?.focus();
@@ -143,13 +256,6 @@ export function LearningItemDetail({
             )}
           </div>
         </div>
-        <div className="learning-detail-navigation">
-          <button className="secondary-button learning-back-button" type="button" onClick={onBack}><ArrowLeft size={15} />{t("learning.inbox.title")}</button>
-          <div className="learning-tabs" data-active-index={view === "card" ? 1 : 0} role="group" aria-label={t("learning.detail.views")}>
-            <button type="button" className={view === "study" ? "active" : ""} aria-pressed={view === "study"} onClick={() => onViewChange("study")}><BookOpenText size={15} />{t("learning.detail.study")}</button>
-            <button type="button" className={view === "card" ? "active" : ""} aria-pressed={view === "card"} onClick={() => onViewChange("card")}><CreditCard size={15} />{t("learning.detail.card")}</button>
-          </div>
-        </div>
       </header>
 
       <div className="learning-detail-scroll" ref={scrollRef} onScroll={onScroll} data-floating-boundary>
@@ -165,14 +271,33 @@ export function LearningItemDetail({
             )}
             <div className="learning-section-heading">
               <h3>{textLabel}</h3>
-              {workingTextDirty && <span role="status">{t("learning.detail.unsaved")}</span>}
-              {!editing && <button className="secondary-button" type="button" disabled={busy || archived} onClick={() => setEditing(true)}>{t("learning.detail.edit")}</button>}
+              <div className="learning-section-heading-actions">
+                {workingTextDirty && <span role="status">{t("learning.detail.unsaved")}</span>}
+                {!editing && <button className="secondary-button" type="button" disabled={busy || archived} onClick={() => setEditing(true)}>{t("learning.detail.edit")}</button>}
+              </div>
             </div>
             {editing ? (
               <>
                 <p className="learning-inline-hint">{t("learning.detail.correctionHint")}</p>
                 <div className="learning-field">
-                  <textarea aria-label={textLabel} value={workingText} disabled={busy || archived} onChange={(event) => workspace.editItem(item.id, { workingText: event.target.value })} />
+                  <textarea
+                    aria-label={textLabel}
+                    value={workingText}
+                    disabled={busy || archived}
+                    onChange={(event) => workspace.editItem(item.id, { workingText: event.target.value })}
+                    onKeyDown={(event) => {
+                      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                        event.preventDefault();
+                        if (!busy && !archived && workingText.trim()) {
+                          void prepareWorkingText().then((saved) => saved && setEditing(false));
+                        }
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        workspace.editItem(item.id, { workingText: undefined });
+                        setEditing(false);
+                      }
+                    }}
+                  />
                 </div>
                 <div className="learning-copy-actions">
                   <button className="secondary-button" type="button" disabled={busy} onClick={() => {
@@ -186,7 +311,7 @@ export function LearningItemDetail({
               </>
             ) : <p className="learning-reading-text" lang={item.source_language ?? undefined}>
               {item.kind === "word" && item.selected_text
-                ? workingText.split(item.selected_text).map((part, index) => <span key={index}>{index > 0 && <mark>{item.selected_text}</mark>}{part}</span>)
+                ? renderHighlightedText(workingText, item.selected_text)
                 : workingText}
             </p>}
             {item.source_translation && <div className="learning-source-translation"><span>{t("learning.detail.sourceTranslation")}</span><p>{item.source_translation}</p></div>}
@@ -212,25 +337,83 @@ export function LearningItemDetail({
               </details>
             )}
             <div className="learning-copy-actions">
-              <button className="primary-button" type="button" aria-busy={generating} disabled={busy || (!draft && (archived || !workingText.trim()))} onClick={() => void openCard()}>
+              <button className={aiIsPrimary ? "secondary-button" : "primary-button"} type="button" aria-busy={generating} disabled={busy || (!draft && (archived || !workingText.trim()))} onClick={() => void openCard()}>
                 {generating ? <RefreshCw className="learning-spin" size={15} /> : draft ? <Pencil size={15} /> : <CreditCard size={15} />}{t(generating ? "common.loading" : draft ? "learning.card.openDraft" : workingTextDirty ? "learning.card.saveAndCreate" : "learning.card.create")}
               </button>
             </div>
           </section>
 
           <section className="learning-ai-section">
-            <div className="learning-section-heading learning-ai-heading"><h3><Sparkles size={16} aria-hidden="true" />{t("learning.ai.title")}</h3></div>
+            <div className="learning-section-heading learning-ai-heading">
+              <h3><Sparkles size={16} aria-hidden="true" />{t("learning.ai.title")}</h3>
+            </div>
+            <div className="learning-ai-language-bar">
+              <div className="learning-control-field" ref={speakingFieldRef}>
+                <span>{t("learning.ai.speaking")}</span>
+                <DropdownField
+                  compact
+                  floating
+                  label={t("learning.ai.speaking")}
+                  value={languages.speakingValue}
+                  options={speakingOptions}
+                  disabled={busy || archived}
+                  onChange={(value) => workspace.editItem(item.id, { speakingLanguage: value })}
+                />
+              </div>
+              <button
+                ref={swapButtonRef}
+                className="secondary-button learning-swap-button"
+                type="button"
+                disabled={busy || archived || !languages.canSwap}
+                aria-label={t("learning.ai.swapLanguages")}
+                data-tooltip={swapTooltip}
+                onClick={handleSwapLanguages}
+              >
+                <ArrowLeftRight size={14} aria-hidden="true" />
+              </button>
+              <div className="learning-control-field" ref={explainInFieldRef}>
+                <span>{t("learning.ai.explainIn")}</span>
+                <DropdownField
+                  compact
+                  floating
+                  label={t("learning.ai.explainIn")}
+                  value={languages.explainInLanguage}
+                  options={explainInOptions}
+                  disabled={busy || archived}
+                  onChange={(value) => workspace.editItem(item.id, { explanationLanguage: value })}
+                />
+              </div>
+              <div className="learning-control-field learning-level-field">
+                <span>{t("learning.ai.explanationLevel")}</span>
+                <DropdownField
+                  compact
+                  floating
+                  label={t("learning.ai.explanationLevel")}
+                  value={workspace.preferences.explanationLevel ?? "beginner"}
+                  options={[
+                    { value: "beginner", label: t("learning.ai.levels.beginner") },
+                    { value: "intermediate", label: t("learning.ai.levels.intermediate") },
+                    { value: "advanced", label: t("learning.ai.levels.advanced") },
+                  ]}
+                  disabled={busy || archived}
+                  onChange={(value) => workspace.setExplanationLevel?.(value)}
+                />
+              </div>
+            </div>
             <div className="learning-task-actions">
-              <DropdownField
-                compact
-                floating
-                label={t("learning.ai.mode")}
-                value={task}
-                options={(["contextual_word_explanation", "sentence_analysis", "session_review"] as const).map((value) => ({ value, label: t(`learning.ai.tasks.${value}`) }))}
-                disabled={busy || archived}
-                onChange={(value) => setTask(value as LearningTaskType)}
-              />
-              <button className="primary-button" type="button" aria-busy={analyzing} disabled={analysisDisabled} onClick={() => void analyze(task)}>
+              <div className="learning-control-field">
+                <span>{t("learning.ai.mode")}</span>
+                <DropdownField
+                  compact
+                  floating
+                  label={t("learning.ai.mode")}
+                  value={task}
+                  options={(["contextual_word_explanation", "sentence_analysis", "word_for_word_breakdown", "session_review"] as const).map((value) => ({ value, label: t(`learning.ai.tasks.${value}`) }))}
+                  disabled={busy || archived}
+                  onChange={(value) => setTask(value as LearningTaskType)}
+                />
+              </div>
+              <button className={aiIsPrimary ? "primary-button" : "secondary-button"} type="button" aria-busy={analyzing} disabled={analysisDisabled} onClick={() => void analyze(task)}>
                 {analyzing && <RefreshCw className="learning-spin" size={15} />}
                 {t(analyzing ? "learning.ai.analyzing" : item.analysis?.task_type === task ? "learning.ai.reanalyze" : "learning.ai.analyze")}
               </button>
@@ -239,7 +422,16 @@ export function LearningItemDetail({
               <p className="learning-inline-hint">{t("learning.ai.configureHint")}</p>
               <button className="secondary-button" type="button" onClick={onOpenAiSettings}>{t("learning.ai.openSettings")}</button>
             </div>}
-            {analyzing && <p className="learning-inline-hint" role="status">{t("learning.ai.analyzing")}</p>}
+            {analyzing && (
+              <div className="learning-analyzing-row">
+                <p className="learning-inline-hint" role="status">{t("learning.ai.analyzing")}</p>
+                {workspace.cancelAnalysis && (
+                  <button className="secondary-button" type="button" onClick={() => workspace.cancelAnalysis(item.id)}>
+                    {t("common.cancel")}
+                  </button>
+                )}
+              </div>
+            )}
             {item.analysis && (
               <>
                 <div className="learning-focus-actions" role="group" aria-label={t("learning.ai.quickFocus")}>
@@ -259,12 +451,33 @@ export function LearningItemDetail({
         </div>
 
         <div className="learning-detail-view" hidden={view !== "card"}>
-          <LearningCardEditor item={item} workspace={workspace} ankiEnabled={ankiEnabled} ankiAvailable={ankiAvailable} workingText={workingText} prepareWorkingText={prepareWorkingText} />
+          <LearningCardEditor
+            item={item}
+            workspace={workspace}
+            ankiEnabled={ankiEnabled}
+            ankiAvailable={ankiAvailable}
+            workingText={workingText}
+            prepareWorkingText={prepareWorkingText}
+            appendFeedback={appendFeedback}
+            onAppendFeedbackChange={setAppendFeedback}
+            onOpenCardTemplates={onOpenCardTemplates}
+          />
         </div>
       </div>
-      {confirmDelete && (
-        <ConfirmDialog title={t("learning.actions.delete")} message={t("learning.actions.deleteConfirm")} confirmLabel={t("learning.actions.delete")} busy={deleting} icon={<Trash2 size={16} />} onClose={() => setConfirmDelete(false)} onConfirm={deleteItem} />
-      )}
+      <ConfirmDialog open={confirmDelete} title={t("learning.actions.delete")} message={t("learning.actions.deleteConfirm")} confirmLabel={t("learning.actions.delete")} busy={deleting} icon={<Trash2 size={16} />} onClose={() => setConfirmDelete(false)} onConfirm={deleteItem} />
     </div>
   );
+}
+
+function renderHighlightedText(text: string, term: string) {
+  if (/^[A-Za-z0-9'-]+$/.test(term)) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(`((?<![A-Za-z0-9'])${escaped}(?![A-Za-z0-9']))`, "gi");
+    return text.split(pattern).map((part, index) => (
+      index % 2 === 1 ? <mark key={index}>{part}</mark> : <span key={index}>{part}</span>
+    ));
+  }
+  return text.split(term).map((part, index) => (
+    <span key={index}>{index > 0 && <mark>{term}</mark>}{part}</span>
+  ));
 }

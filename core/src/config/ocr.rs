@@ -2,11 +2,20 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_VISION_SYSTEM_PROMPT: &str = "Answer the user's question about the image concisely. Use the requested answer language. If the image does not provide enough information, say so. Do not invent details.";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisionDisplayMode {
+    Wrist,
+    #[default]
+    World,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VisionConfig {
     pub enabled: bool,
     pub vr_enabled: bool,
+    pub display_mode: VisionDisplayMode,
     pub desktop_enabled: bool,
     pub desktop_shortcut: String,
     /// Deprecated question-specific ASR retained only to read older config files.
@@ -36,6 +45,7 @@ impl Default for VisionConfig {
         Self {
             enabled: false,
             vr_enabled: true,
+            display_mode: VisionDisplayMode::World,
             desktop_enabled: false,
             desktop_shortcut: "Ctrl+Alt+V".into(),
             legacy_asr: None,
@@ -49,11 +59,34 @@ impl Default for VisionConfig {
             max_capture_seconds: 30,
             asr_finalize_timeout_ms: 10_000,
             request_timeout_seconds: 60,
-            max_output_tokens: 1024,
-            image_max_edge: 1536,
+            max_output_tokens: 0,
+            image_max_edge: 2048,
             image_max_bytes: 4_194_304,
             display_seconds: 30.0,
             wrist: Some(VrOcrWristConfig::default()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OcrVisionModelConfig {
+    pub use_default_model: bool,
+    pub profile_id: Option<String>,
+    pub model: String,
+    pub thinking_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_control: Option<super::ReasoningSetting>,
+}
+
+impl Default for OcrVisionModelConfig {
+    fn default() -> Self {
+        Self {
+            use_default_model: true,
+            profile_id: None,
+            model: String::new(),
+            thinking_enabled: false,
+            reasoning_control: None,
         }
     }
 }
@@ -72,6 +105,8 @@ pub struct VrOcrConfig {
     pub region_fraction: f32,
     pub targets: Vec<super::TranslationTargetConfig>,
     pub model_selection: super::ModelSelection,
+    pub use_vision_model: bool,
+    pub vision_model: OcrVisionModelConfig,
     pub hand_gesture_enabled: bool,
     pub display_seconds: f32,
     pub background_opacity: f32,
@@ -167,6 +202,8 @@ impl Default for VrOcrConfig {
             region_fraction: 0.6,
             targets: vec![super::TranslationTargetConfig::new("zh-Hans")],
             model_selection: super::ModelSelection::default(),
+            use_vision_model: false,
+            vision_model: OcrVisionModelConfig::default(),
             hand_gesture_enabled: true,
             display_seconds: 15.0,
             background_opacity: 1.0,

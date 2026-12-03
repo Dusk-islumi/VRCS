@@ -59,14 +59,41 @@ fn player_proximity_radius_is_validated_even_when_disabled() {
 fn mimo_recognition_only_accepts_documented_languages_when_selected() {
     let mut config = AppConfig::default();
     config.asr.backend = crate::providers::SERVICE_MIMO_TRANSCRIPTION.into();
-    for language in ["auto", "zh", "en"] {
-        config.asr.language = language.into();
+    for languages in [
+        vec![],
+        vec!["zh".into()],
+        vec!["en".into()],
+        vec!["zh".into(), "ja".into()],
+    ] {
+        config.asr.speaker_languages = languages.clone();
+        config.asr.microphone_languages = languages;
         config.validate_settings().unwrap();
     }
-    config.asr.language = "ja".into();
+    config.asr.speaker_languages = vec!["ja".into()];
+    assert!(config.validate_settings().unwrap_err().contains("language"));
+    config.asr.speaker_languages.clear();
+    config.asr.microphone_languages = vec!["ja".into()];
     assert!(config.validate_settings().unwrap_err().contains("language"));
     config.asr.backend = crate::providers::SERVICE_QWEN_REALTIME.into();
     config.validate_settings().unwrap();
+}
+
+#[test]
+fn preferred_languages_enforce_bounds_uniqueness_and_supported_codes() {
+    let mut config = AppConfig::default();
+    config.asr.speaker_languages = ["zh", "ja", "en", "yue"].map(str::to_owned).to_vec();
+    config.asr.microphone_languages = ["en", "ko"].map(str::to_owned).to_vec();
+    config.validate_settings().unwrap();
+
+    config.asr.speaker_languages = ["zh", "ja", "en", "ko", "fr"].map(str::to_owned).to_vec();
+    assert!(config.validate_settings().is_err());
+
+    config.asr.speaker_languages.clear();
+    config.asr.microphone_languages = vec!["zh".into(), "zh".into()];
+    assert!(config.validate_settings().is_err());
+
+    config.asr.microphone_languages = vec!["auto".into()];
+    assert!(config.validate_settings().is_err());
 }
 
 #[test]
@@ -108,6 +135,52 @@ fn conversation_titles_require_text_generation_only_when_automatic() {
 }
 
 #[test]
+fn conversation_titles_validation_reports_specific_error_codes() {
+    let mut config = AppConfig::default();
+    config.conversation_titles.auto_generate = true;
+    config.conversation_titles.use_default_model = true;
+    config.conversation_titles.profile_id = None;
+    assert_eq!(
+        config.validate_settings_detailed().unwrap_err().code,
+        "settings.conversation_titles_default_model_missing"
+    );
+
+    config.conversation_titles.use_default_model = false;
+    assert_eq!(
+        config.validate_settings_detailed().unwrap_err().code,
+        "settings.conversation_titles_profile_missing"
+    );
+
+    config.conversation_titles.profile_id = Some("missing".into());
+    assert_eq!(
+        config.validate_settings_detailed().unwrap_err().code,
+        "settings.conversation_titles_profile_unavailable"
+    );
+
+    config.asr.api_profiles.push(ApiProfile {
+        id: "titles".into(),
+        name: "Titles".into(),
+        provider: "openai_compatible".into(),
+        base_url: Some("http://127.0.0.1:1234/v1".into()),
+        auth_mode: ApiAuthMode::None,
+        enabled_capabilities: vec!["text_translation".into()],
+        ..ApiProfile::default()
+    });
+    config.conversation_titles.profile_id = Some("titles".into());
+    assert_eq!(
+        config.validate_settings_detailed().unwrap_err().code,
+        "settings.conversation_titles_profile_unavailable"
+    );
+
+    config.asr.api_profiles[0].enabled_capabilities = vec!["text_generation".into()];
+    config.conversation_titles.model = "   ".into();
+    assert_eq!(
+        config.validate_settings_detailed().unwrap_err().code,
+        "settings.conversation_titles_model_required"
+    );
+}
+
+#[test]
 fn vision_defaults_and_limits_are_validated_even_when_disabled() {
     let mut config = AppConfig::default();
     assert!(config.validate_settings().is_ok());
@@ -128,6 +201,16 @@ fn vision_defaults_and_limits_are_validated_even_when_disabled() {
             .validate_settings()
             .unwrap_err()
             .contains("vision.wrist")
+    );
+    config.vision = super::ocr::VisionConfig::default();
+    config.vision.max_output_tokens = 0;
+    assert!(config.validate_settings().is_ok());
+    config.vision.max_output_tokens = 32_769;
+    assert!(
+        config
+            .validate_settings()
+            .unwrap_err()
+            .contains("vision.max_output_tokens")
     );
     config.vision = super::ocr::VisionConfig::default();
     config.vision.enabled = true;
@@ -406,7 +489,22 @@ fn validates_vr_overlay_boundaries_and_cross_fields() {
     config.vr_overlay.wrist.opacity = 1.0;
     config.vr_overlay.wrist.font_size_px = 72;
     config.vr_overlay.wrist.background_opacity = 1.0;
+    config.vr_overlay.wrist_menu.offset_x_m = -0.5;
+    config.vr_overlay.wrist_menu.offset_y_m = 0.5;
+    config.vr_overlay.wrist_menu.offset_z_m = -0.5;
+    config.vr_overlay.wrist_menu.pitch_deg = -180.0;
+    config.vr_overlay.wrist_menu.yaw_deg = 180.0;
+    config.vr_overlay.wrist_menu.roll_deg = -180.0;
+    config.vr_overlay.wrist_menu.width_m = 0.50;
     assert!(config.validate_settings().is_ok());
+
+    config.vr_overlay.wrist_menu.roll_deg = 181.0;
+    assert!(config.validate_settings().is_err());
+    config.vr_overlay.wrist_menu.roll_deg = 0.0;
+
+    config.vr_overlay.wrist_menu.offset_y_m = 0.6;
+    assert!(config.validate_settings().is_err());
+    config.vr_overlay.wrist_menu.offset_y_m = 0.06;
 
     config.vr_overlay.headset.fade_seconds = 5.1;
     assert!(config.validate_settings().is_err());
@@ -985,6 +1083,57 @@ fn openrouter_transcription_validates_defaults_and_speech_capability() {
 }
 
 #[test]
+fn openai_compatible_transcription_validates_defaults_and_speech_capability() {
+    let service = providers::SERVICE_OPENAI_COMPATIBLE_TRANSCRIPTION;
+    let mut config = AppConfig::default();
+    config.asr.backend = service.into();
+    config.asr.active_profile_id = Some("custom-asr".into());
+    config.asr.api_profiles.push(ApiProfile {
+        id: "custom-asr".into(),
+        name: "Custom ASR".into(),
+        provider: OPENAI_COMPATIBLE_PROVIDER.into(),
+        base_url: Some("https://example.com/v1".into()),
+        enabled_capabilities: vec![CAPABILITY_SPEECH_TO_TEXT.into()],
+        ..ApiProfile::default()
+    });
+    assert_eq!(config.asr.service_settings[service].model, "whisper-1");
+    assert!(config.validate_settings().is_ok());
+
+    let settings = config.asr.service_settings.get_mut(service).unwrap();
+    settings.model = "faster-whisper-large-v3".into();
+    settings.context = "a".repeat(400);
+    assert!(config.validate_settings().is_ok());
+
+    config
+        .asr
+        .service_settings
+        .get_mut(service)
+        .unwrap()
+        .context
+        .push('a');
+    assert!(config.validate_settings().is_err());
+
+    config
+        .asr
+        .service_settings
+        .get_mut(service)
+        .unwrap()
+        .context
+        .pop();
+    config.asr.api_profiles[0].auth_mode = crate::config::ApiAuthMode::None;
+    config.asr.api_profiles[0].base_url = Some("http://192.0.2.1:8080/v1".into());
+    assert!(config.validate_settings().is_ok());
+
+    config.asr.api_profiles[0].enabled_capabilities = text_capabilities();
+    assert!(
+        config
+            .validate_settings()
+            .unwrap_err()
+            .contains("has not enabled speech recognition")
+    );
+}
+
+#[test]
 fn local_qwen_transcription_uses_its_own_profile_and_default_model() {
     let mut config = AppConfig::default();
     config.asr.backend = crate::providers::SERVICE_QWEN_LOCAL_TRANSCRIPTION.into();
@@ -1271,4 +1420,99 @@ fn validates_osc_custom_message_format() {
     assert!(config.validate_settings().is_err());
     config.osc.custom_format = Some("{translation} / {original}".into());
     assert!(config.validate_settings().is_ok());
+}
+
+#[test]
+fn translation_validation_returns_specific_error_codes() {
+    let mut config = AppConfig::default();
+    config.translation.mode = "manual".into();
+    config.resolve_model_assignments();
+    let missing_default = config.validate_settings_detailed().unwrap_err();
+    assert_eq!(
+        missing_default.code,
+        "settings.translation_default_model_missing"
+    );
+
+    config.translation.model_selection.use_default_model = false;
+    config.resolve_model_assignments();
+    let missing_profile = config.validate_settings_detailed().unwrap_err();
+    assert_eq!(missing_profile.code, "settings.translation_profile_missing");
+
+    config.translation.model_selection.profile_id = Some("missing-profile".into());
+    config.resolve_model_assignments();
+    let unavailable_profile = config.validate_settings_detailed().unwrap_err();
+    assert_eq!(
+        unavailable_profile.code,
+        "settings.translation_profile_unavailable"
+    );
+
+    config.asr.api_profiles.push(ApiProfile {
+        id: "openai-profile".into(),
+        name: "OpenAI".into(),
+        provider: "openai".into(),
+        enabled_capabilities: vec!["text_translation".into()],
+        ..ApiProfile::default()
+    });
+    config.translation.model_selection.profile_id = Some("openai-profile".into());
+    config.translation.model_selection.model.clear();
+    config.resolve_model_assignments();
+    let missing_model = config.validate_settings_detailed().unwrap_err();
+    assert_eq!(missing_model.code, "settings.translation_model_required");
+
+    config.asr.api_profiles.push(ApiProfile {
+        id: "deepl-profile".into(),
+        name: "DeepL".into(),
+        provider: "deepl".into(),
+        enabled_capabilities: vec!["text_translation".into()],
+        ..ApiProfile::default()
+    });
+    config.translation.model_selection.profile_id = Some("deepl-profile".into());
+    config.translation.speaker_targets[0].target_language = "tlh-Latn".into();
+    config.resolve_model_assignments();
+    let unsupported_language = config.validate_settings_detailed().unwrap_err();
+    assert_eq!(
+        unsupported_language.code,
+        "settings.translation_language_unsupported"
+    );
+    assert_eq!(
+        unsupported_language.params,
+        Some(serde_json::json!({ "language": "tlh-Latn" }))
+    );
+}
+
+#[test]
+fn ocr_vision_mode_inherits_defaults_and_validates_cleanly() {
+    let mut config = AppConfig::default();
+    assert!(!config.ocr.use_vision_model);
+
+    config.asr.api_profiles.push(ApiProfile {
+        id: "vision-one".into(),
+        name: "Vision".into(),
+        provider: OPENAI_PROVIDER.into(),
+        enabled_capabilities: vec![crate::providers::CAPABILITY_IMAGE_UNDERSTANDING.into()],
+        ..ApiProfile::default()
+    });
+    config.model_defaults.vision = ModelBinding {
+        backend: TranslationBackend::Api,
+        profile_id: Some("vision-one".into()),
+        model: "gpt-4o".into(),
+    };
+    config.ocr.use_vision_model = true;
+    config.ocr.desktop_enabled = true;
+    config.ocr.targets.clear(); // source-only OCR is valid in vision mode
+    config.resolve_model_assignments();
+
+    assert_eq!(
+        config.ocr.vision_model.profile_id.as_deref(),
+        Some("vision-one")
+    );
+    assert_eq!(config.ocr.vision_model.model, "gpt-4o");
+    assert!(config.validate_settings().is_ok());
+
+    config.ocr.vision_model.use_default_model = false;
+    config.ocr.vision_model.model.clear();
+    assert!(config.validate_settings().is_err());
+
+    let legacy: Result<AppConfig, _> = serde_json::from_str(r#"{"ocr":{"backend":"vision"}}"#);
+    assert!(legacy.is_err());
 }

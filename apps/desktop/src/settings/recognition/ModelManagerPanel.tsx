@@ -23,6 +23,7 @@ export function ModelManagerPanel({
   runtime,
   onDownloadRuntime,
   onCancelRuntimeDownload,
+  showInstalledRuntime = false,
   showDirectory = true,
 }: {
   locale: string;
@@ -45,6 +46,7 @@ export function ModelManagerPanel({
   runtime?: QwenRuntimeStatus | null;
   onDownloadRuntime?: () => Promise<void>;
   onCancelRuntimeDownload?: () => Promise<void>;
+  showInstalledRuntime?: boolean;
   showDirectory?: boolean;
 }) {
   const { t } = useTranslation();
@@ -105,6 +107,7 @@ export function ModelManagerPanel({
             disabled={disabled}
             onDownload={onDownloadRuntime}
             onCancelDownload={onCancelRuntimeDownload}
+            showWhenInstalled={showInstalledRuntime}
           />}
           {qwen.models.map((model) => {
             const busy = model.status === "downloading" || model.status === "verifying";
@@ -138,16 +141,17 @@ export function ModelManagerPanel({
         </div>
       )}
       {qwen.message && <p className="model-manager-feedback" role="alert">{qwen.message}</p>}
-      {pendingRemoval && <ConfirmDialog
+      <ConfirmDialog
+        open={Boolean(pendingRemoval)}
         title={t("common.delete")}
-        message={t("settings.recognition.confirmDelete", { name: pendingRemoval.name })}
+        message={t("settings.recognition.confirmDelete", { name: pendingRemoval?.name ?? "" })}
         confirmLabel={t("common.delete")}
         busy={removing}
         icon={<Trash2 size={16} />}
         returnFocusRef={returnFocusRef}
         onClose={() => setPendingRemoval(null)}
         onConfirm={confirmRemoval}
-      />}
+      />
     </section>
   );
 }

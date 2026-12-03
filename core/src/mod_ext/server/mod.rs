@@ -195,7 +195,7 @@ mod tests {
                 asr_model_dir: Some(directory.path().join("models")),
             },
             false,
-            |_| async { Ok(()) },
+            |_, _| async { Ok(()) },
         )
         .await
         .unwrap();

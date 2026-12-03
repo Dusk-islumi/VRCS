@@ -9,7 +9,11 @@ mod dashboard;
 #[cfg(any(windows, linux_vr))]
 mod dialogue;
 #[cfg(any(windows, linux_vr, test))]
+pub(crate) mod gpu_ui;
+#[cfg(any(windows, linux_vr, test))]
 mod interaction;
+#[cfg(any(windows, linux_vr, test))]
+mod layout_edit;
 #[cfg(windows)]
 pub(crate) mod ocr_capture;
 #[cfg(windows)]
@@ -28,6 +32,8 @@ mod ocr_runtime;
 #[cfg(windows)]
 mod ocr_selection;
 mod ocr_status;
+#[cfg(windows)]
+mod ocr_stereo;
 #[cfg(any(windows, linux_vr))]
 mod ocr_wrist;
 #[cfg(all(linux_vr, target_arch = "x86_64"))]
@@ -46,14 +52,8 @@ pub(crate) mod renderer;
 mod runtime;
 #[cfg(any(windows, linux_vr))]
 pub(crate) mod surface;
-// The surface protocol and recovery rules are shared by both VR implementations.
-#[cfg(any(windows, linux_vr, test))]
-pub(crate) mod frame_receipt;
 #[cfg(any(windows, linux_vr, test))]
 pub(crate) mod surface_protocol;
-#[cfg(any(windows, linux_vr, test))]
-#[path = "surface/recovery.rs"]
-pub(crate) mod surface_recovery;
 #[cfg(any(windows, linux_vr, test))]
 mod transform;
 #[cfg(any(windows, linux_vr))]
@@ -92,6 +92,11 @@ pub fn vr_overlay_control_ready(
     require_control_owner(&window)?;
     manager
         .placement
+        .lock()
+        .map_err(|e| e.to_string())?
+        .cancel();
+    manager
+        .layout_edit
         .lock()
         .map_err(|e| e.to_string())?
         .cancel();
@@ -215,6 +220,26 @@ pub fn vr_overlay_placement_result(
         .lock()
         .map_err(|e| e.to_string())?
         .resolve(id, error.is_none(), error))
+}
+
+#[tauri::command]
+pub fn vr_overlay_layout_edit_result(
+    window: tauri::WebviewWindow,
+    epoch: u32,
+    id: u64,
+    error: Option<String>,
+    manager: State<'_, Manager>,
+) -> Result<bool, String> {
+    require_control_owner(&window)?;
+    let hub = manager.controls.lock().map_err(|e| e.to_string())?;
+    if !hub.active() || hub.snapshot().owner_epoch != epoch {
+        return Ok(false);
+    }
+    Ok(manager
+        .layout_edit
+        .lock()
+        .map_err(|e| e.to_string())?
+        .resolve_commit(id, error))
 }
 
 #[tauri::command]

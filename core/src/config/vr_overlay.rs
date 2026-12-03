@@ -25,6 +25,36 @@ pub struct VrOverlayWristMenuConfig {
     pub enabled: bool,
     #[serde(default = "default_wrist_hand")]
     pub hand: String,
+    #[serde(default)]
+    pub offset_x_m: f32,
+    #[serde(default = "default_wrist_menu_offset_y_m")]
+    pub offset_y_m: f32,
+    #[serde(default = "default_wrist_menu_offset_z_m")]
+    pub offset_z_m: f32,
+    #[serde(default = "default_wrist_menu_pitch_deg")]
+    pub pitch_deg: f32,
+    #[serde(default)]
+    pub yaw_deg: f32,
+    #[serde(default)]
+    pub roll_deg: f32,
+    #[serde(default = "default_wrist_menu_width_m")]
+    pub width_m: f32,
+}
+
+fn default_wrist_menu_offset_y_m() -> f32 {
+    0.06
+}
+
+fn default_wrist_menu_offset_z_m() -> f32 {
+    0.18
+}
+
+fn default_wrist_menu_pitch_deg() -> f32 {
+    -90.0
+}
+
+fn default_wrist_menu_width_m() -> f32 {
+    0.225
 }
 
 impl Default for VrOverlayWristMenuConfig {
@@ -32,6 +62,13 @@ impl Default for VrOverlayWristMenuConfig {
         Self {
             enabled: false,
             hand: default_wrist_hand(),
+            offset_x_m: 0.0,
+            offset_y_m: default_wrist_menu_offset_y_m(),
+            offset_z_m: default_wrist_menu_offset_z_m(),
+            pitch_deg: default_wrist_menu_pitch_deg(),
+            yaw_deg: 0.0,
+            roll_deg: 0.0,
+            width_m: default_wrist_menu_width_m(),
         }
     }
 }
@@ -163,7 +200,7 @@ fn default_headset_width_m() -> f32 {
 }
 
 fn default_headset_opacity() -> f32 {
-    0.92
+    0.9
 }
 
 fn default_headset_display_seconds() -> f32 {
@@ -223,7 +260,7 @@ fn default_wrist_width_m() -> f32 {
 }
 
 fn default_wrist_opacity() -> f32 {
-    0.94
+    0.9
 }
 
 fn default_wrist_font_size_px() -> u32 {
@@ -390,6 +427,28 @@ mod tests {
         assert!(
             serde_json::from_value::<VrOcrConfig>(serde_json::json!({"display_mode": "unknown"}))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn missing_vision_display_uses_world_and_saved_display_choices_round_trip() {
+        let mut value = serde_json::to_value(super::super::VisionConfig::default()).unwrap();
+        value.as_object_mut().unwrap().remove("display_mode");
+        let config: super::super::VisionConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            serde_json::to_value(&config).unwrap()["display_mode"],
+            "world"
+        );
+        for mode in ["world", "wrist"] {
+            let parsed: super::super::VisionConfig =
+                serde_json::from_value(serde_json::json!({ "display_mode": mode })).unwrap();
+            assert_eq!(serde_json::to_value(&parsed).unwrap()["display_mode"], mode);
+        }
+        assert!(
+            serde_json::from_value::<super::super::VisionConfig>(
+                serde_json::json!({ "display_mode": "unknown" })
+            )
+            .is_err()
         );
     }
 

@@ -4,18 +4,31 @@ import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import type { Settings } from "../settings/types";
 import { createControlExecutor, photoGestureControlState } from "./actions";
-import type { ControlRequest, ControlSnapshot, PlacementRequest } from "./protocol";
+import type { ControlRequest, ControlSnapshot, LayoutEditCommitRequest, PlacementRequest } from "./protocol";
 import type { PlayerAudioStart } from "../capture/usePlayerAudioStart";
 import type { ChatboxStatus, PlayerAudioStatus } from "../core-client/types";
 import { playerAudioProgress, playerAudioPrompt, type PlayerAudioDecision } from "../capture/player-audio-vr";
-import { usesVrchatNetwork } from "../capture/vrchat-network";
+import { networkCaptureFeatureEnabled, usesVrchatNetwork } from "../capture/vrchat-network";
 
 const CONTROL_LABEL_KEYS = [
   "emptyDialogue", "dragHint", "anchorWrist", "anchorWorld", "followView",
   "controlBusy", "controlFailed", "masterOff", "waitingContent", "settings",
 ] as const;
 
+type DashboardControlResultListener = (error: string | null) => void;
+const dashboardControlResultListeners = new Set<DashboardControlResultListener>();
+
+export function subscribeDashboardControlResults(
+  listener: DashboardControlResultListener,
+): () => void {
+  dashboardControlResultListeners.add(listener);
+  return () => {
+    dashboardControlResultListeners.delete(listener);
+  };
+}
+
 interface VrControlBridgeOptions {
+  os?: string;
   settings: Settings | null;
   getSettings: () => Settings | null;
   update: (apply: (settings: Settings) => Settings) => Promise<Settings>;
@@ -26,6 +39,12 @@ interface VrControlBridgeOptions {
   running: boolean;
   busy: boolean;
   setCaptureRunning: (target: boolean) => Promise<boolean>;
+  networkVisible?: boolean;
+  networkRequested?: boolean | undefined;
+  getNetworkRequested?: () => boolean;
+  networkRunning?: boolean;
+  networkBusy?: boolean;
+  setNetworkCaptureRunning?: (target: boolean) => Promise<boolean>;
   playerAudioStart: PlayerAudioStart;
   playerAudioStatus?: PlayerAudioStatus | null;
   chatboxStatus?: ChatboxStatus | null;
@@ -42,6 +61,8 @@ function buildControlView(
   const item = (requested: boolean, effective: boolean, available: boolean, label: string, busy = false, reason: string | null = null, hidden = false) =>
     ({ requested, effective, available, busy, label, reason, hidden });
   const requested = options.getRequested();
+  const networkVisible = options.networkVisible ?? networkCaptureFeatureEnabled(settings);
+  const networkRequested = options.getNetworkRequested?.() ?? Boolean(options.networkRequested);
   const gesture = photoGestureControlState(settings);
   return {
     owner_epoch: ownerEpoch,
@@ -55,12 +76,17 @@ function buildControlView(
       item(requested, options.running, options.available, t(requested ? "capture.stop" : "capture.start"), options.busy),
       item(settings?.ocr.hand_gesture_enabled ?? false, settings?.ocr.hand_gesture_enabled ?? false,
         options.available && options.sceneCapture && gesture.available, t("settings.vrDashboard.gesture"), false, null, gesture.hidden),
+      item(networkRequested, options.networkRunning ?? false, options.available && networkVisible, t(networkRequested ? "capture.networkStop" : "capture.networkStart"), options.networkBusy ?? false, null, !networkVisible),
     ],
   };
 }
 
 function controlKey(view: ControlSnapshot): string {
   return JSON.stringify({ dark: view.dark, labels: view.labels, items: view.items });
+}
+
+function controlStateKey(view: ControlSnapshot): string {
+  return JSON.stringify(view.items.map(({ requested, available, hidden }) => [requested, available, Boolean(hidden)]));
 }
 
 export function useVrControlBridge(options: VrControlBridgeOptions) {
@@ -71,7 +97,9 @@ export function useVrControlBridge(options: VrControlBridgeOptions) {
   tRef.current = t;
   const [epoch, setEpoch] = useState(0);
   const revision = useRef(0);
+  const stateRevision = useRef(0);
   const lastControlRef = useRef("");
+  const lastControlStateRef = useRef("");
   const audioRevision = useRef(0);
   const lastAudioViewRef = useRef("");
   const lastAudio = useRef<{ requested: boolean; status?: PlayerAudioStatus | ChatboxStatus | null; chatbox?: boolean }>({ requested: false });
@@ -88,12 +116,15 @@ export function useVrControlBridge(options: VrControlBridgeOptions) {
     const publish = async () => {
       const nextView = buildControlView(current.current, owner, revision.current, tRef.current);
       lastControlRef.current = controlKey(nextView);
+      lastControlStateRef.current = controlStateKey(nextView);
       const next = await invoke<ControlSnapshot>("vr_overlay_control_update", { view: nextView });
       revision.current = Math.max(revision.current, next.revision);
+      stateRevision.current = Math.max(stateRevision.current, next.revision);
     };
     const execute = createControlExecutor({
       update: (apply) => current.current.update(apply),
       setCaptureRunning: (target) => current.current.setCaptureRunning(target),
+      setNetworkCaptureRunning: (target) => current.current.setNetworkCaptureRunning?.(target) ?? Promise.resolve(false),
     });
     void (async () => {
       const receive = (request: ControlRequest) => {
@@ -103,7 +134,7 @@ export function useVrControlBridge(options: VrControlBridgeOptions) {
         void (async () => {
           let error: string | null = null;
           try {
-            if (request.base_revision < revision.current) throw new Error("State changed; try again");
+            if (request.base_revision < stateRevision.current) throw new Error("State changed; try again");
             await execute(request.action);
           } catch (reason) {
             error = reason instanceof Error ? reason.message : String(reason);
@@ -111,8 +142,13 @@ export function useVrControlBridge(options: VrControlBridgeOptions) {
           if (disposed || owner !== request.owner_epoch) return;
           try {
             await publish();
-          } finally {
-            await invoke("vr_overlay_control_result", { request, error });
+          } catch (publishError) {
+            console.warn("VR control publish failed", publishError);
+          }
+          if (disposed || owner !== request.owner_epoch) return;
+          await invoke("vr_overlay_control_result", { request, error });
+          if (request.source === "dashboard") {
+            dashboardControlResultListeners.forEach((listener) => listener(error));
           }
         })().catch((error) => console.warn("VR control result failed", error));
       };
@@ -130,6 +166,32 @@ export function useVrControlBridge(options: VrControlBridgeOptions) {
         })().catch((error) => console.warn("VR placement result failed", error));
       };
       stops.push(await listen<PlacementRequest>("vr-overlay-placement-request", ({ payload }) => place(payload)));
+      const commitLayoutEdit = (request: LayoutEditCommitRequest) => {
+        if (!owner && !disposed) { waiting.push(() => commitLayoutEdit(request)); return; }
+        if (disposed || request.owner_epoch !== owner || request.id <= (seen.get("layout_edit") ?? 0)) return;
+        seen.set("layout_edit", request.id);
+        void (async () => {
+          let error: string | null = null;
+          try {
+            await current.current.update((settings) => ({
+              ...settings,
+              vr_overlay: {
+                ...settings.vr_overlay,
+                headset: request.headset ? { ...settings.vr_overlay.headset, ...request.headset } : settings.vr_overlay.headset,
+                wrist: request.wrist ? { ...settings.vr_overlay.wrist, ...request.wrist } : settings.vr_overlay.wrist,
+                wrist_menu: request.wrist_menu
+                  ? { ...settings.vr_overlay.wrist_menu, ...request.wrist_menu }
+                  : settings.vr_overlay.wrist_menu,
+              },
+            }));
+          } catch (reason) {
+            error = reason instanceof Error ? reason.message : String(reason);
+          }
+          if (disposed || owner !== request.owner_epoch) return;
+          await invoke("vr_overlay_layout_edit_result", { epoch: owner, id: request.id, error });
+        })().catch((error) => console.warn("VR layout edit result failed", error));
+      };
+      stops.push(await listen<LayoutEditCommitRequest>("vr-overlay-layout-edit-commit", ({ payload }) => commitLayoutEdit(payload)));
       stops.push(await listen<PlayerAudioDecision>("vr-overlay-player-audio-decision", ({ payload }) => {
         if (!disposed && owner && payload.owner_epoch === owner) {
           current.current.playerAudioStart.decide(payload.accepted, payload.request_id);
@@ -138,10 +200,12 @@ export function useVrControlBridge(options: VrControlBridgeOptions) {
       if (disposed) { stops.forEach((stop) => stop()); return; }
       const initialView = buildControlView(current.current, 0, revision.current, tRef.current);
       lastControlRef.current = controlKey(initialView);
+      lastControlStateRef.current = controlStateKey(initialView);
       const ready = await invoke<ControlSnapshot>("vr_overlay_control_ready", { view: initialView });
       owner = ready.owner_epoch;
       if (disposed) { await invoke("vr_overlay_control_release", { epoch: owner }); return; }
       revision.current = ready.revision;
+      stateRevision.current = ready.revision;
       setEpoch(owner);
       waiting.splice(0).forEach((receive) => receive());
     })().catch((error) => {
@@ -152,24 +216,36 @@ export function useVrControlBridge(options: VrControlBridgeOptions) {
     return () => {
       disposed = true;
       lastControlRef.current = "";
+      lastControlStateRef.current = "";
       stops.forEach((stop) => stop());
       if (owner) void invoke("vr_overlay_control_release", { epoch: owner });
     };
   }, []);
 
   useEffect(() => {
-    if (!epoch || !options.playerAudioStart.notice) return;
-    setNow(performance.now());
-    const timer = window.setInterval(() => setNow(performance.now()), 200);
+    const notice = options.playerAudioStart.notice;
+    if (!epoch || !notice) return;
+    const currentNow = performance.now();
+    setNow(currentNow);
+    if (currentNow - notice.openedAt >= 3_000) return;
+    const timer = window.setInterval(() => {
+      const nextNow = performance.now();
+      setNow(nextNow);
+      if (nextNow - notice.openedAt >= 3_000) window.clearInterval(timer);
+    }, 200);
     return () => window.clearInterval(timer);
   }, [epoch, options.playerAudioStart.notice]);
 
   const settings = options.getSettings();
-  const notice = epoch ? playerAudioPrompt(options.playerAudioStart.notice, now, t) : null;
+  const notice = epoch ? playerAudioPrompt(options.playerAudioStart.notice, now, t, options.os) : null;
   // A missing health snapshot is not a confirmed stop.
-  const chatbox = settings?.audio.output.mode !== "vrchat_players" && Boolean(settings?.vrchat_chatbox.enabled);
-  const requested = usesVrchatNetwork(settings) && (options.requested ?? lastAudio.current.requested);
+  const chatbox = (options.requested ?? options.getRequested())
+    && settings?.audio.output.mode !== "vrchat_players"
+    && Boolean(settings?.vrchat_chatbox.enabled);
+  const networkRequested = options.getNetworkRequested?.() ?? Boolean(options.networkRequested);
+  const requested = networkRequested || (usesVrchatNetwork(settings) && (options.requested ?? lastAudio.current.requested));
   const status = (chatbox ? options.chatboxStatus : options.playerAudioStatus)
+    ?? options.playerAudioStatus
     ?? (lastAudio.current.chatbox === chatbox ? lastAudio.current.status : null);
   lastAudio.current = { requested, status: requested ? status : null, chatbox };
   const ready = !notice && !options.playerAudioStart.preparation && requested && status?.phase === "streaming";
@@ -206,6 +282,7 @@ export function useVrControlBridge(options: VrControlBridgeOptions) {
   const ocrGestureEnabled = Boolean(settings?.ocr.hand_gesture_enabled);
   const { hidden: ocrGestureHidden, available: ocrGestureAvailable } = photoGestureControlState(settings);
   const captureRequested = options.getRequested();
+  const networkVisible = options.networkVisible ?? networkCaptureFeatureEnabled(settings);
 
   useEffect(() => {
     if (!epoch) return;
@@ -214,8 +291,14 @@ export function useVrControlBridge(options: VrControlBridgeOptions) {
       const serialized = controlKey(nextView);
       if (serialized === lastControlRef.current) return;
       lastControlRef.current = serialized;
+      const nextStateKey = controlStateKey(nextView);
+      const stateChanged = nextStateKey !== lastControlStateRef.current;
+      lastControlStateRef.current = nextStateKey;
       void invoke<ControlSnapshot>("vr_overlay_control_update", { view: nextView })
-        .then((next) => { revision.current = Math.max(revision.current, next.revision); })
+        .then((next) => {
+          revision.current = Math.max(revision.current, next.revision);
+          if (stateChanged) stateRevision.current = Math.max(stateRevision.current, next.revision);
+        })
         .catch((error) => console.warn("VR control state update failed", error));
     };
     publish();
@@ -234,9 +317,13 @@ export function useVrControlBridge(options: VrControlBridgeOptions) {
     ocrGestureHidden,
     ocrGestureAvailable,
     captureRequested,
+    networkVisible,
+    networkRequested,
     options.available,
     options.running,
     options.busy,
+    options.networkRunning,
+    options.networkBusy,
     options.sceneCapture,
     t,
   ]);

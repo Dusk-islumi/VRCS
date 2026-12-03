@@ -3,6 +3,7 @@ import type { AudioOutputSettings, MicrophoneSettings, VadSettings } from "../ca
 import type { ChatboxMessageFormat } from "../chatbox/types";
 import type {
   ExternalApiSettings,
+  OscInboundSettings,
   UniTextSettings,
   VrOverlaySettings,
   VrOcrSettings,
@@ -11,11 +12,11 @@ import type {
 import type { ModTranslationBackend } from "../mod/types";
 import type { AsrSettings } from "../providers/types";
 
-export type ModelDownloadSource = "auto" | "official" | "modelscope";
+export type ModelDownloadSource = "auto" | "official" | "mirror";
 export type TranslationBackend = "api" | "plamo_local" | ModTranslationBackend;
 
 export interface Settings {
-  schema_version: 46;
+  schema_version: 50;
   model_defaults: ModelDefaults;
   learning_ai: LearningAiSettings;
   vrchat_chatbox: VrchatChatboxConfig;
@@ -54,6 +55,7 @@ export interface Settings {
     translation_strategy: OscTranslationStrategy;
     message_format?: ChatboxMessageFormat;
     custom_format?: string | null;
+    inbound?: OscInboundSettings;
   };
   unitext: UniTextSettings;
   dictionary: {
@@ -98,10 +100,13 @@ export interface FeatureSettings {
 
 export type FeatureKey = keyof FeatureSettings;
 
+export type VisionDisplayMode = "wrist" | "world";
+
 export interface VisionSettings {
   use_default_model?: boolean;
   enabled: boolean;
   vr_enabled: boolean;
+  display_mode: VisionDisplayMode;
   desktop_enabled: boolean;
   desktop_shortcut: string;
   profile_id: string | null;
@@ -166,7 +171,8 @@ export type OscTranslationStrategy = "preferred_only" | "round_robin" | "all_lan
 export interface LanguagePreset {
   id: string;
   name: string;
-  recognition_language: AsrSettings["language"];
+  speaker_recognition_languages: AsrSettings["speaker_languages"];
+  microphone_recognition_languages: AsrSettings["microphone_languages"];
   translation_mode: TranslationSettings["mode"];
   speaker_targets: TranslationTargetSettings[];
   microphone_targets: TranslationTargetSettings[];

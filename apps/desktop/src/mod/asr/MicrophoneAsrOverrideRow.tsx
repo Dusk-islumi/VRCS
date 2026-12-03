@@ -6,23 +6,7 @@ import { speakersApi, type SpeakerSettings } from "../speakers/api";
 import { localEngineApi, type LocalEngineModel } from "../local-engine-api";
 import { Select } from "../../settings/SettingsControls";
 import type { Settings } from "../../settings/types";
-
-const NON_CHINESE_LOCAL_ENGINES = new Set([
-  "parakeet_tdt_en",
-  "parakeet_tdt_v3_eu",
-  "moonshine_v2_small_en",
-  "moonshine_v2_small_ja",
-]);
-
-function isNonChineseSpeakerAsr(asr: Settings["asr"]): boolean {
-  if (asr.backend === "local_streaming_asr") {
-    const engine = asr.local_streaming?.engine ?? "sensevoice_small";
-    return NON_CHINESE_LOCAL_ENGINES.has(engine)
-      || (engine === "moonshine_v2_medium" && asr.language !== "zh");
-  }
-  const lang = (asr.language ?? "auto").toLowerCase();
-  return lang !== "" && lang !== "auto" && !lang.startsWith("zh");
-}
+import { isNonChineseMicrophoneAsr } from "./recognition-services";
 
 export function MicrophoneAsrOverrideRow({
   draft,
@@ -55,7 +39,7 @@ export function MicrophoneAsrOverrideRow({
 
   const currentValue = speakerSettings?.microphone_asr_engine ?? "auto_chinese";
   const installed = (id: string) => models.find((m) => m.id === id)?.status === "installed";
-  const speakerNonZh = isNonChineseSpeakerAsr(draft.asr);
+  const speakerNonZh = isNonChineseMicrophoneAsr(draft.asr);
   const autoResolvedName = installed("funasr_nano")
     ? "Fun-ASR-Nano-2512"
     : installed("sensevoice_small")

@@ -4,10 +4,6 @@ import { useTranslation } from "react-i18next";
 
 import { timestamp } from "../../app/app-utils";
 import type { LookupOrigin } from "../../app/app-types";
-import {
-  interfaceLayoutPixels,
-  readAppliedInterfaceScaleFactor,
-} from "../../app/interface-scale";
 import { contentLanguageTag } from "../../app/ui-language";
 import { useTranslationPartials } from "../../core-client/realtime-state";
 import { BubbleSpeakerPicker } from "../../mod/speakers/BubbleSpeakerPicker";
@@ -21,6 +17,7 @@ import {
 import type { Subtitle } from "../types";
 import { useSpeakerIdentity } from "../speaker-state";
 import { isAudioTrack, isOtherPlayerSource } from "../player-history";
+import { useAnimatedPresence } from "../../shared/hooks/use-animated-presence";
 import { SubtitleAnalysisPopover } from "./SubtitleAnalysisPopover";
 import { SubtitleContextMenu } from "./SubtitleContextMenu";
 import { MessageSourceIcon } from "./MessageSourceIcon";
@@ -45,6 +42,7 @@ export const SubtitleBubble = memo(function SubtitleBubble({
   onOpenLearningItem,
   onCopyFeedback,
   translating = false,
+  watchTranslationPartials = true,
   learningBusy = false,
   learningCaptured = false,
   selectionLearningBusy = false,
@@ -68,6 +66,7 @@ export const SubtitleBubble = memo(function SubtitleBubble({
   onOpenLearningItem?: (itemId: number) => void;
   onCopyFeedback: (tone: "success" | "error", text: string) => void;
   translating?: boolean;
+  watchTranslationPartials?: boolean;
   learningBusy?: boolean;
   learningCaptured?: boolean;
   selectionLearningBusy?: boolean;
@@ -78,7 +77,7 @@ export const SubtitleBubble = memo(function SubtitleBubble({
   const source: SubtitleSource = subtitle.source ?? "speaker";
   const speaker = useSpeakerIdentity(subtitle.speaker);
   const mine = !isOtherPlayerSource(source);
-  const translationPartials = useTranslationPartials(subtitle.id);
+  const translationPartials = useTranslationPartials(watchTranslationPartials ? subtitle.id : null);
   const completedTranslations = subtitle.translations.filter(
     (translation) =>
       !translation.source_group || translation.source_group.subtitle_ids.at(-1) === subtitle.id,
@@ -109,6 +108,7 @@ export const SubtitleBubble = memo(function SubtitleBubble({
   const [menuPosition, setMenuPosition] = useState<ReturnType<typeof subtitleContextMenuPosition> | null>(null);
   const [selectedText, setSelectedText] = useState("");
   const [analysisState, setAnalysisState] = useState<"idle" | "analyzing" | "completed" | "error">("idle");
+  const [analysisError, setAnalysisError] = useState("");
   const [analysisResult, setAnalysisResult] = useState<Extract<SubtitleAnalysisOutcome, { status: "completed" }> | null>(null);
   const [analysisPopoverOpen, setAnalysisPopoverOpen] = useState(false);
   const analysisAvailable = Boolean(selectionMode ? onAnalyzeSelection : onAnalyzeSentence);
@@ -116,6 +116,11 @@ export const SubtitleBubble = memo(function SubtitleBubble({
   analysisAvailableRef.current = analysisAvailable;
   const analysisTargetRef = useRef(actionTargetKey);
   analysisTargetRef.current = actionTargetKey;
+  const analysisPresence = useAnimatedPresence(
+    analysisAvailable && analysisPopoverOpen && analysisResult ? analysisResult : null,
+    140,
+  );
+  const menuPresence = useAnimatedPresence(menuPosition, 120);
   const origin: LookupOrigin = {
     id: subtitle.id,
     language: subtitle.language,
@@ -129,6 +134,7 @@ export const SubtitleBubble = memo(function SubtitleBubble({
   useEffect(() => {
     setMenuPosition(null);
     setAnalysisState("idle");
+    setAnalysisError("");
     setAnalysisResult(null);
     setAnalysisPopoverOpen(false);
   }, [actionTargetKey, analysisAvailable]);
@@ -162,11 +168,17 @@ export const SubtitleBubble = memo(function SubtitleBubble({
     if (!analyze || analysisState === "analyzing") return;
     const targetKey = actionTargetKey;
     setAnalysisPopoverOpen(false);
+    setAnalysisError("");
     setAnalysisState("analyzing");
     try {
       const outcome = await analyze();
       if (!analysisAvailableRef.current || analysisTargetRef.current !== targetKey) return;
       if (!outcome) {
+        setAnalysisState("error");
+        return;
+      }
+      if (outcome.status === "failed") {
+        setAnalysisError(outcome.error);
         setAnalysisState("error");
         return;
       }
@@ -193,6 +205,7 @@ export const SubtitleBubble = memo(function SubtitleBubble({
     <article
       ref={articleRef}
       data-subtitle-id={subtitle.id ?? undefined}
+      data-popover-open={menuPosition !== null || analysisPopoverOpen ? "true" : undefined}
       className={`message-group source-${source} ${selected ? "subtitle-selected" : ""} ${focused ? "subtitle-search-focused" : ""}`}
       aria-selected={selected}
       aria-current={focused ? "true" : undefined}
@@ -266,22 +279,30 @@ export const SubtitleBubble = memo(function SubtitleBubble({
           </button>
         )}
         {analysisState === "error" && (selectionMode ? onAnalyzeSelection : onAnalyzeSentence) && (
-          <button className="subtitle-analysis-feedback error" type="button" onClick={() => void analyzeSentence()}>
+          <button
+            className="subtitle-analysis-feedback error"
+            type="button"
+            title={analysisError || undefined}
+            data-tooltip={analysisError || undefined}
+            onClick={() => void analyzeSentence()}
+          >
             <Sparkles size={13} />{t("live.contextMenu.analysisRetry")}
           </button>
         )}
       </div>
-      {analysisAvailable && analysisPopoverOpen && analysisResult && (
+      {analysisPresence.mounted && analysisPresence.value && (
         <SubtitleAnalysisPopover
           anchorRef={bubbleRef}
-          analysis={analysisResult.analysis}
-          onOpenLearning={onOpenLearningItem ? () => onOpenLearningItem(analysisResult.itemId) : undefined}
+          analysis={analysisPresence.value.analysis}
+          closing={analysisPresence.closing}
+          onOpenLearning={onOpenLearningItem ? () => onOpenLearningItem(analysisPresence.value!.itemId) : undefined}
           onClose={() => setAnalysisPopoverOpen(false)}
         />
       )}
-      {menuPosition && (
+      {menuPresence.mounted && menuPresence.value && (
         <SubtitleContextMenu
-          position={menuPosition}
+          position={menuPresence.value}
+          closing={menuPresence.closing}
           selectedText={selectedText}
           translation={actionTranslation}
           translating={selectionMode ? false : translating}
@@ -325,18 +346,13 @@ function selectedTextWithin(root: HTMLElement | null): string {
 }
 
 function subtitleContextMenuPosition(clientX: number, clientY: number) {
-  const scale = readAppliedInterfaceScaleFactor();
-  const x = interfaceLayoutPixels(clientX, scale);
-  const y = interfaceLayoutPixels(clientY, scale);
-  const viewportWidth = interfaceLayoutPixels(window.innerWidth, scale);
-  const viewportHeight = interfaceLayoutPixels(window.innerHeight, scale);
   const width = 236;
   const expectedHeight = 330;
   const gap = 4;
-  const side = viewportHeight - y >= expectedHeight ? "below" : "above";
+  const side = window.innerHeight - clientY >= expectedHeight ? "below" : "above";
   return {
-    top: side === "below" ? y + gap : y - gap,
-    left: Math.max(8, Math.min(x + gap, viewportWidth - width - 8)),
+    top: side === "below" ? clientY + gap : clientY - gap,
+    left: Math.max(8, Math.min(clientX + gap, window.innerWidth - width - 8)),
     side,
   } as const;
 }

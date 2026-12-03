@@ -42,6 +42,7 @@ impl TranscriptionPipeline {
             threshold,
             vad_path: self.vad_model_path.clone(),
             vad_runtime: self.vad_runtime.clone(),
+            vad_preparer: self.vad_preparer.clone(),
             shutdown: self.shutdown.clone(),
             stop: stop_rx,
             status,
@@ -76,6 +77,7 @@ struct PlayerRun {
     threshold: f32,
     vad_path: PathBuf,
     vad_runtime: VadRuntimeState,
+    vad_preparer: VadPreparer,
     shutdown: watch::Receiver<bool>,
     stop: watch::Receiver<bool>,
     status: SharedStatus,
@@ -125,17 +127,35 @@ async fn run_players(
 ) -> Result<(), String> {
     let keep_warm = crate::asr::connection_rate_controlled(&input.asr);
     let mut tasks: HashMap<String, PlayerTask> = HashMap::new();
+    let blocked_players = Arc::clone(
+        &input
+            .status
+            .lock()
+            .expect("player status")
+            .proximity
+            .blocked_players,
+    );
     let mut retired = tokio::task::JoinSet::new();
+    // All player tracks use the same recognition profile and model.
+    let (quota_stop, mut quota_failure) = watch::channel(None::<String>);
     let mut retiring: HashMap<String, usize> = HashMap::new();
     let mut retry_after: HashMap<String, Instant> = HashMap::new();
     let mut sweep = tokio::time::interval(Duration::from_millis(50));
+    let (speaker_tx, mut speaker_rx) = mpsc::channel::<crate::models::SpeakerIdentity>(256);
+    let speaker_deps = input.dependencies.clone();
+    let speaker_task = tokio::spawn(async move {
+        while let Some(speaker) = speaker_rx.recv().await {
+            speaker_deps.publish_speaker(speaker).await;
+        }
+    });
     loop {
-        if *input.shutdown.borrow() || *input.stop.borrow() {
+        if *input.shutdown.borrow() || *input.stop.borrow() || quota_failure.borrow().is_some() {
             break;
         }
         let event = tokio::select! {
             _ = input.shutdown.changed() => break,
             _ = input.stop.changed() => break,
+            _ = quota_failure.changed() => break,
             _ = sweep.tick(), if !tasks.is_empty() || !retry_after.is_empty() => {
                 retry_after.retain(|_, until| *until > Instant::now());
                 if !tasks.is_empty() {
@@ -145,14 +165,14 @@ async fn run_players(
                         Duration::from_secs(16)
                     };
                     let expired: Vec<_> = {
-                        let status = input.status.lock().expect("player status");
+                        let blocked = blocked_players.lock().expect("blocked players");
                         tasks
                             .iter()
                             .filter_map(|(id, t)| {
-                                let blocked = status.proximity.blocked_players.contains(id.as_str());
+                                let is_blocked = blocked.contains(id.as_str());
                                 let deselected = !t.dependencies.current_player_selected();
-                                (deselected || blocked || t.last_frame.elapsed() > max_idle)
-                                    .then(|| (id.clone(), deselected || blocked))
+                                (deselected || is_blocked || t.last_frame.elapsed() > max_idle)
+                                    .then(|| (id.clone(), deselected || is_blocked))
                             })
                             .collect()
                     };
@@ -182,7 +202,7 @@ async fn run_players(
                 if let Some(task) = tasks.get(&speaker.id) {
                     task.dependencies.update_player(&speaker);
                 }
-                input.dependencies.publish_speaker(speaker).await;
+                let _ = speaker_tx.try_send(speaker);
             }
             AudioEvent::Closed(id) => {
                 if let Some(task) = tasks.remove(&id) {
@@ -202,13 +222,7 @@ async fn run_players(
             }
             AudioEvent::Admitted(id) => {
                 let task = tasks.remove(&id);
-                input
-                    .status
-                    .lock()
-                    .expect("player status")
-                    .proximity
-                    .blocked_players
-                    .remove(&id);
+                blocked_players.lock().expect("blocked players").remove(&id);
                 if let Some(task) = task {
                     task.dependencies.invalidate_player();
                     task.discard.store(true, Ordering::SeqCst);
@@ -238,12 +252,9 @@ async fn run_players(
                 }
                 let id = speaker.id.clone();
                 // Discard frames already queued when the selection or source policy changed too.
-                let proximity_blocked = input
-                    .status
+                let proximity_blocked = blocked_players
                     .lock()
-                    .expect("player status")
-                    .proximity
-                    .blocked_players
+                    .expect("blocked players")
                     .contains(&id);
                 if proximity_blocked {
                     if let Some(task) = tasks.remove(&id) {
@@ -259,7 +270,7 @@ async fn run_players(
                 if let Some(task) = tasks.get(&id)
                     && task.dependencies.update_player(&speaker)
                 {
-                    input.dependencies.publish_speaker(speaker.clone()).await;
+                    let _ = speaker_tx.try_send(speaker.clone());
                 }
                 if retry_after
                     .get(&id)
@@ -302,7 +313,7 @@ async fn run_players(
                     if speaker.display_name.is_some() || speaker.user_id.is_some() {
                         // Also repair history if capture backpressure dropped
                         // a metadata notification while this player was idle.
-                        input.dependencies.publish_speaker(speaker.clone()).await;
+                        let _ = speaker_tx.try_send(speaker.clone());
                     }
                     let dependencies = input.dependencies.clone().with_player(speaker);
                     let player_dependencies = dependencies.clone();
@@ -311,6 +322,7 @@ async fn run_players(
                     let vad = input.vad.clone();
                     let vad_path = input.vad_path.clone();
                     let vad_runtime = input.vad_runtime.clone();
+                    let vad_preparer = input.vad_preparer.clone();
                     let shutdown = input.shutdown.clone();
                     let threshold = input.threshold;
                     let smart_turn = input.smart_turn.clone();
@@ -318,6 +330,7 @@ async fn run_players(
                     let task_discard = Arc::clone(&discard);
                     let ready = Arc::new(AtomicBool::new(false));
                     let task_ready = Arc::clone(&ready);
+                    let quota_stop = quota_stop.clone();
                     let priority = crate::work_priority::Context::for_player(&id);
                     let task = tokio::spawn(async move {
                         let result = priority
@@ -330,6 +343,7 @@ async fn run_players(
                                 vad,
                                 vad_path,
                                 vad_runtime,
+                                vad_preparer,
                                 threshold,
                                 smart_turn,
                                 discard,
@@ -337,6 +351,11 @@ async fn run_players(
                             ))
                             .await;
                         dependencies.reset_recognition("speaker");
+                        if let Err(detail) = &result
+                            && crate::asr::alibaba_quota::exhausted(detail)
+                        {
+                            quota_stop.send_replace(Some(detail.clone()));
+                        }
                         result
                     });
                     tasks.insert(
@@ -384,6 +403,17 @@ async fn run_players(
         retire_player(id, task, &mut retired, &mut retiring);
     }
     while retired.join_next().await.is_some() {}
+    drop(speaker_tx);
+    let _ = speaker_task.await;
+    if let Some(detail) = quota_failure.borrow().clone() {
+        input.dependencies.publish_live(LiveTranscription::Failed {
+            utterance_id: None,
+            source: "speaker".into(),
+            code: crate::asr::alibaba_quota::ERROR_CODE.into(),
+            detail: detail.clone(),
+        });
+        return Err(detail);
+    }
     let status = input.status.lock().expect("player status");
     if status.phase == "failed" {
         Err(status
@@ -405,6 +435,7 @@ async fn run_player(
     vad: VadConfig,
     vad_path: PathBuf,
     vad_runtime: VadRuntimeState,
+    vad_preparer: VadPreparer,
     threshold: f32,
     smart_turn: Option<crate::smart_turn::SmartTurnRuntime>,
     discard: Arc<AtomicBool>,
@@ -484,17 +515,17 @@ async fn run_player(
         priming.clear();
     }
     ready.store(true, Ordering::SeqCst);
-    let detector = tokio::task::spawn_blocking(move || {
-        VoiceDetector::load_with_runtime(&vad_path, vad_runtime)
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let (detector, segmenter, _) = prepare_detector_and_segmenter(
+        session.segmentation_mode(),
+        16_000,
+        &vad,
+        smart_turn.is_some(),
+        &vad_preparer,
+        vad_path,
+        vad_runtime,
+    )
+    .await?;
     let mut capture = AudioCapture::from_stream(receiver, priming);
-    let segmenter = if smart_turn.is_some() {
-        SpeechSegmenter::smart(16_000, vad.silence_seconds, vad.max_speech_seconds)
-    } else {
-        SpeechSegmenter::new(16_000, vad.silence_seconds, vad.max_speech_seconds)
-    };
     run(
         &mut capture,
         detector,

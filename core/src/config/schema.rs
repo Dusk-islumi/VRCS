@@ -7,7 +7,7 @@ use super::{
     VrchatContextConfig, VrcxConfig,
 };
 
-pub const SCHEMA_VERSION: u32 = 46;
+pub const SCHEMA_VERSION: u32 = 50;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn model_download_source_round_trips_and_rejects_unknown_sources() {
-        for source in ["auto", "official", "modelscope"] {
+        for source in ["auto", "official", "mirror"] {
             let mut value = serde_json::to_value(AppConfig::default()).unwrap();
             value["storage"]["model_download_source"] = source.into();
             let config: AppConfig = serde_json::from_value(value).unwrap();
@@ -135,6 +135,13 @@ mod tests {
                 source
             );
         }
+        let mut legacy = serde_json::to_value(AppConfig::default()).unwrap();
+        legacy["storage"]["model_download_source"] = "modelscope".into();
+        let config: AppConfig = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            serde_json::to_value(config).unwrap()["storage"]["model_download_source"],
+            "mirror"
+        );
         let mut value = serde_json::to_value(AppConfig::default()).unwrap();
         value["storage"]["model_download_source"] = "unknown".into();
         assert!(serde_json::from_value::<AppConfig>(value).is_err());
@@ -241,10 +248,11 @@ mod tests {
                 "active_profile_id",
                 "api_profiles",
                 "backend",
-                "language",
                 "local_streaming",
                 "managed_qwen",
+                "microphone_languages",
                 "service_settings",
+                "speaker_languages",
             ],
         );
         assert_keys(&value["asr"]["local_streaming"], ["engine", "threads"]);
@@ -310,11 +318,21 @@ mod tests {
             [
                 "custom_format",
                 "enabled",
+                "inbound",
                 "message_format",
                 "mute_sync_enabled",
                 "port",
                 "preserve_original_text",
                 "translation_strategy",
+            ],
+        );
+        assert_keys(
+            &value["osc"]["inbound"],
+            [
+                "enabled",
+                "forward_unmatched",
+                "intercept_chatbox_input",
+                "port",
             ],
         );
         assert_keys(
@@ -328,6 +346,7 @@ mod tests {
                 "mute_sync_enabled",
                 "port",
                 "preserve_original_text",
+                "show_player_id",
                 "tier",
             ],
         );
@@ -409,7 +428,20 @@ mod tests {
                 "yaw_deg",
             ],
         );
-        assert_keys(&value["vr_overlay"]["wrist_menu"], ["enabled", "hand"]);
+        assert_keys(
+            &value["vr_overlay"]["wrist_menu"],
+            [
+                "enabled",
+                "hand",
+                "offset_x_m",
+                "offset_y_m",
+                "offset_z_m",
+                "pitch_deg",
+                "roll_deg",
+                "width_m",
+                "yaw_deg",
+            ],
+        );
         assert_keys(
             &value["vrcx"],
             [
@@ -426,6 +458,7 @@ mod tests {
                 "asr_finalize_timeout_ms",
                 "desktop_enabled",
                 "desktop_shortcut",
+                "display_mode",
                 "display_seconds",
                 "enabled",
                 "image_max_bytes",
@@ -442,10 +475,12 @@ mod tests {
                 "wrist",
             ],
         );
+        assert_eq!(value["vision"]["display_mode"], "world");
         assert_eq!(value["vision"]["answer_language"], "zh-Hans");
         assert_eq!(value["vision"]["vr_enabled"], true);
         assert_eq!(value["vision"]["desktop_enabled"], false);
         assert_eq!(value["vision"]["desktop_shortcut"], "Ctrl+Alt+V");
+        assert_eq!(value["vision"]["image_max_edge"], 2048);
         assert_eq!(value["vision"]["image_max_bytes"], 4_194_304);
         assert_eq!(value["vision"]["wrist"], value["ocr"]["wrist"]);
         assert_eq!(value["schema_version"], SCHEMA_VERSION);
@@ -559,6 +594,26 @@ mod tests {
                 .unwrap()
                 .get("glossary")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn unitext_show_player_id_defaults_true_and_round_trips_false() {
+        let mut value = serde_json::to_value(AppConfig::default()).unwrap();
+        value["unitext"]
+            .as_object_mut()
+            .unwrap()
+            .remove("show_player_id");
+        let config: AppConfig = serde_json::from_value(value).unwrap();
+        assert!(config.unitext.show_player_id);
+
+        let mut updated = serde_json::to_value(config).unwrap();
+        updated["unitext"]["show_player_id"] = false.into();
+        let round_trip: AppConfig = serde_json::from_value(updated).unwrap();
+        assert!(!round_trip.unitext.show_player_id);
+        assert_eq!(
+            serde_json::to_value(round_trip).unwrap()["unitext"]["show_player_id"],
+            false
         );
     }
 

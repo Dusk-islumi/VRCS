@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { request } from "../../core-client/transport";
@@ -6,42 +6,86 @@ import type { VrOcrModelStatus } from "../../integrations/types";
 
 export function useOcrModels() {
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [models, setModels] = useState<VrOcrModelStatus | null>(null);
+  const stateRef = useRef<VrOcrModelStatus["state"] | undefined>(undefined);
+  stateRef.current = models?.state;
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState("");
+  const schedulePollRef = useRef<(delayMs: number) => void>(() => undefined);
+  const cancelPollRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const controller = new AbortController();
+    let controller: AbortController | null = null;
+
+    const cancelPoll = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      controller?.abort();
+      controller = null;
+    };
+
+    const schedule = (delayMs: number) => {
+      if (disposed || timer !== undefined || document.hidden) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void poll();
+      }, delayMs);
+    };
+
     const poll = async () => {
+      if (disposed || document.hidden) return;
+      cancelPoll();
+      const nextController = new AbortController();
+      controller = nextController;
       try {
-        const next = await request<VrOcrModelStatus>("/api/ocr/models", { signal: controller.signal });
-        if (disposed) return;
+        const next = await request<VrOcrModelStatus>("/api/ocr/models", { signal: nextController.signal });
+        if (disposed || nextController.signal.aborted) return;
+        stateRef.current = next.state;
         setModels(next);
         setError("");
-        if (next.state === "downloading") timer = setTimeout(() => void poll(), 1_000);
+        if (next.state === "downloading") schedule(1_000);
       } catch {
-        if (disposed) return;
-        setError(t("settings.vrOcr.modelFailed"));
-        timer = setTimeout(() => void poll(), 3_000);
+        if (disposed || nextController.signal.aborted) return;
+        setError(tRef.current("settings.vrOcr.modelFailed"));
+        schedule(3_000);
       }
     };
+
+    schedulePollRef.current = schedule;
+    cancelPollRef.current = cancelPoll;
+    const onVisibility = () => {
+      if (!document.hidden && (stateRef.current === undefined || stateRef.current === "downloading")) {
+        void poll();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     void poll();
     return () => {
       disposed = true;
-      if (timer) clearTimeout(timer);
-      controller.abort();
+      schedulePollRef.current = () => undefined;
+      cancelPollRef.current = () => undefined;
+      cancelPoll();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [models?.state, t]);
+  }, []);
 
   const download = async () => {
     if (busy) return false;
+    cancelPollRef.current();
     setBusy(true);
     setError("");
     try {
-      setModels(await request<VrOcrModelStatus>("/api/ocr/models/download", { method: "POST" }));
+      const next = await request<VrOcrModelStatus>("/api/ocr/models/download", { method: "POST" });
+      stateRef.current = next.state;
+      setModels(next);
+      if (next.state === "downloading") schedulePollRef.current(1_000);
       return true;
     } catch {
       setError(t("settings.vrOcr.modelFailed"));
@@ -53,10 +97,13 @@ export function useOcrModels() {
 
   const remove = async () => {
     if (removing) return false;
+    cancelPollRef.current();
     setRemoving(true);
     setError("");
     try {
-      setModels(await request<VrOcrModelStatus>("/api/ocr/models", { method: "DELETE" }));
+      const next = await request<VrOcrModelStatus>("/api/ocr/models", { method: "DELETE" });
+      stateRef.current = next.state;
+      setModels(next);
       return true;
     } catch {
       setError(t("settings.vrOcr.modelDeleteFailed"));

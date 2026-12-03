@@ -67,7 +67,7 @@ export function buildLookupLearningCapture(lookup: Lookup): LearningItemCreateIn
 }
 
 export function normalizeLearningCardDraft(draft: LearningCardDraft): LearningCardDraft {
-  return {
+  const normalized: LearningCardDraft = {
     card_type: draft.card_type,
     term: draft.term.trim(),
     reading: optionalText(draft.reading),
@@ -76,6 +76,9 @@ export function normalizeLearningCardDraft(draft: LearningCardDraft): LearningCa
     dictionary: optionalText(draft.dictionary),
     language: optionalText(draft.language),
   };
+  const templateId = optionalText(draft.template_id);
+  if (templateId) normalized.template_id = templateId;
+  return normalized;
 }
 
 export function mergeLearningItemPages(
@@ -146,8 +149,9 @@ function compareSubtitlesChronologically(left: Subtitle, right: Subtitle): numbe
 }
 
 function compareLearningItemsNewestFirst(left: LearningItem, right: LearningItem): number {
-  const byTime = new Date(right.created_at).getTime() - new Date(left.created_at).getTime();
-  if (byTime !== 0) return byTime;
+  if (left.created_at !== right.created_at) {
+    return left.created_at < right.created_at ? 1 : -1;
+  }
   return right.id - left.id;
 }
 

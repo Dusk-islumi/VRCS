@@ -28,7 +28,7 @@ import { normalizeReasoningControlForModel } from "../../translation/translation
 import type { ReasoningSetting } from "../../translation/translation-thinking";
 import { SettingsDialog } from "../components/SettingsDialog";
 import { useProfileModels } from "../hooks/useProfileModels";
-import { resolveModelSelection, translationSelectionReady } from "../model-selection";
+import { defaultBindingNeedsModel, resolveModelSelection } from "../model-selection";
 import { ReasoningControlField } from "../ReasoningControlField";
 import type { ModelBinding, ModelSelection, TranslationTargetSettings } from "../types";
 import { visionModels } from "../vision-settings";
@@ -129,19 +129,22 @@ export function DefaultModelEditor({ title, icon, value, profiles, capability, o
   onChange: (value: ModelBinding) => void;
 }) {
   const translation = capability === "text_translation";
-  const [pendingApi, setPendingApi] = useState<ModelBinding | null>(null);
-  const displayed = translation ? pendingApi ?? value : value;
+  const [pending, setPending] = useState<{ binding: ModelBinding; autoSelect: boolean } | null>(null);
+  const displayed = pending?.binding ?? value;
   const apply = (next: ModelChoice) => {
     const binding = {
       backend: next.backend ?? "api",
       profile_id: next.profile_id,
       model: next.model.trim(),
     } satisfies ModelBinding;
-    if (translation && binding.backend === "api" && !translationSelectionReady(binding, profiles)) {
-      setPendingApi(binding);
+    if (defaultBindingNeedsModel(capability, binding, profiles)) {
+      const autoSelect = (capability === "text_translation" || capability === "text_generation")
+        && (binding.profile_id !== displayed.profile_id
+          || binding.backend !== (displayed.backend ?? "api"));
+      setPending({ binding, autoSelect });
       return;
     }
-    setPendingApi(null);
+    setPending(null);
     onChange(binding);
   };
   return <section className="system-settings-group model-default-card">
@@ -151,7 +154,7 @@ export function DefaultModelEditor({ title, icon, value, profiles, capability, o
       </div>
     </div>
     <ModelBindingEditor value={displayed} profiles={profiles} capability={capability}
-      autoSelectModel={translation} hideBackend={translation} onChange={apply} />
+      autoSelectModel={Boolean(pending?.autoSelect)} hideBackend={translation} onChange={apply} />
   </section>;
 }
 
@@ -316,7 +319,7 @@ export function ModelSelectionField({ label, dialogLabel, icon, code, value, fal
     <button ref={triggerRef} className="secondary-button model-selection-change" type="button" disabled={disabled}
       aria-label={`${t("common.edit")} · ${targetTitle}`} data-tooltip={t("settings.modelAssignments.changeModel")}
       onClick={() => { setDraft(value); setOpen(true); }}><Pencil size={14} /><span>{t("common.edit")}</span></button>
-    {open && <SettingsDialog label={targetTitle} saving={false} returnFocusRef={triggerRef} autoFocus
+    <SettingsDialog open={open} label={targetTitle} saving={false} returnFocusRef={triggerRef} autoFocus
       className="model-selection-dialog" onClose={() => setOpen(false)}>
       <div className="model-selection-dialog-shell">
         <div className="model-selection-dialog-heading">
@@ -343,6 +346,6 @@ export function ModelSelectionField({ label, dialogLabel, icon, code, value, fal
             onClick={() => { onChange(draftResolved); setOpen(false); }}>{t("common.save")}</button>
         </div>
       </div>
-    </SettingsDialog>}
+    </SettingsDialog>
   </div>;
 }

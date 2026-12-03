@@ -3,6 +3,7 @@ import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import { supportsLlmModels } from "../../providers/api-profile-purpose";
+import { ALIBABA_FREE_TIER_ERROR, AlibabaQuotaHelp } from "../../providers/AlibabaQuotaHelp";
 import {
   apiProfileDraftFromView,
   apiProfileFromEditorDraft,
@@ -36,6 +37,7 @@ function supportLevel(profile: ApiProfileView) {
 }
 
 function ApiProfileEditorDialog({
+  open = true,
   draft,
   saving,
   credential,
@@ -51,7 +53,8 @@ function ApiProfileEditorDialog({
   onClose,
   onRemoveCredential,
 }: {
-  draft: ApiProfileEditorDraft;
+  open?: boolean;
+  draft: ApiProfileEditorDraft | null;
   saving: boolean;
   credential?: ApiProfileView["credential"];
   providerDefinitions: ProviderDefinition[];
@@ -69,27 +72,30 @@ function ApiProfileEditorDialog({
   const { t } = useTranslation();
   return (
     <SettingsDialog
-      label={t(draft.id ? "settings.apiManagement.editProfile" : "settings.apiManagement.addProfile")}
+      open={open && Boolean(draft)}
+      label={t(draft?.id ? "settings.apiManagement.editProfile" : "settings.apiManagement.addProfile")}
       saving={saving}
       returnFocusRef={returnFocusRef}
       onClose={onClose}
     >
-      <ApiProfileEditor
-        draft={draft}
-        saving={saving}
-        credential={credential}
-        providerDefinitions={providerDefinitions}
-        floatingSelects
-        error={error}
-        errorField={errorField}
-        warning={warning}
-        capabilityTests={capabilityTests}
-        capabilityFeedback={capabilityFeedback}
-        onChange={onChange}
-        onSave={onSave}
-        onCancel={onClose}
-        onRemoveCredential={onRemoveCredential}
-      />
+      {draft && (
+        <ApiProfileEditor
+          draft={draft}
+          saving={saving}
+          credential={credential}
+          providerDefinitions={providerDefinitions}
+          floatingSelects
+          error={error}
+          errorField={errorField}
+          warning={warning}
+          capabilityTests={capabilityTests}
+          capabilityFeedback={capabilityFeedback}
+          onChange={onChange}
+          onSave={onSave}
+          onCancel={onClose}
+          onRemoveCredential={onRemoveCredential}
+        />
+      )}
     </SettingsDialog>
   );
 }
@@ -97,10 +103,12 @@ function ApiProfileEditorDialog({
 export function ApiManagementSettingsSection({
   settings,
   onRefreshSettings,
+  onOpenRecognition,
   embedded = false,
 }: {
   settings: Settings;
   onRefreshSettings: () => Promise<void>;
+  onOpenRecognition: () => void;
   embedded?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -119,6 +127,7 @@ export function ApiManagementSettingsSection({
   const editingProfile = editor?.id
     ? profiles.profiles.find((profile) => profile.id === editor.id)
     : undefined;
+  const editingFeedback = editingProfile && profiles.rowFeedback[editingProfile.id];
   const testableCapabilities = editingProfile ? profileEnabledCapabilities(editingProfile).filter(
     (capability) => capability !== "speech_to_text"
       || recognitionServicesForProfile(editingProfile, profiles.providerDefinitions).length > 0,
@@ -279,6 +288,7 @@ export function ApiManagementSettingsSection({
           const capabilityLabels = formatLocalizedList(profileEnabledCapabilities(profile).map(
             (capability) => t(`settings.apiManagement.capabilities.${capability}`),
           ), locale);
+          const feedback = profiles.rowFeedback[profile.id];
           return (
             <section className={`api-profile-row ${transcriptionActive || translationActive ? "active" : ""}`} aria-label={profile.name} key={profile.id}>
                 <div className="api-profile-identity">
@@ -293,13 +303,21 @@ export function ApiManagementSettingsSection({
                     <strong>{profile.name}</strong>
                     <small>{definition?.display_name ?? profile.provider_display_name} · {capabilityLabels}{profileSupportLevel ? ` · ${t(`settings.apiManagement.supportLevels.${profileSupportLevel}`)}` : ""}{detail ? ` · ${detail}` : ""}</small>
                     {unavailable && <small className="api-model-catalog-error">{t(`settings.apiManagement.profileStatus.${profile.status}`)}</small>}
-                    {profiles.rowMessages[profile.id] && (
+                    {feedback && (
                       <small
-                        className={profiles.rowMessageErrors[profile.id] ? "api-model-catalog-error" : undefined}
-                        role={profiles.rowMessageErrors[profile.id] ? "alert" : "status"}
+                        className={feedback.failed ? "api-model-catalog-error" : undefined}
+                        role={feedback.failed ? "alert" : "status"}
                       >
-                        {profiles.rowMessages[profile.id]}
+                        {feedback.message}
                       </small>
+                    )}
+                    {feedback?.code === ALIBABA_FREE_TIER_ERROR && (
+                      <AlibabaQuotaHelp
+                        detail={feedback.detail}
+                        region={profile.region}
+                        provider={profile.provider}
+                        onChangeSource={onOpenRecognition}
+                      />
                     )}
                     {modelCatalog?.error && <small className="api-model-catalog-error">{modelCatalog.error}</small>}
                   </span>
@@ -342,61 +360,66 @@ export function ApiManagementSettingsSection({
           );
         })}
       </div>
-      {editor && (
-        <ApiProfileEditorDialog
-          draft={editor}
-          saving={profiles.isBusy(editor.id ?? "create")}
-          error={profiles.editorError}
-          errorField={profiles.editorErrorField}
-          warning={affectedFeatures ? t("settings.apiManagement.affectedFeatures", { features: affectedFeatures }) : ""}
-          capabilityTests={capabilityTests}
-          capabilityFeedback={editingProfile && (
-            <div className="api-profile-tests">
-              {testRequiresSave && <small className="api-environment-note">{t("settings.apiManagement.saveBeforeTest")}</small>}
-              {profiles.rowMessages[editingProfile.id] && (
-                <small
-                  className={profiles.rowMessageErrors[editingProfile.id] ? "api-model-catalog-error" : "api-environment-note"}
-                  role={profiles.rowMessageErrors[editingProfile.id] ? "alert" : "status"}
-                >
-                  {profiles.rowMessages[editingProfile.id]}
-                </small>
-              )}
-              {editorModels?.error && <small className="api-model-catalog-error">{editorModels.error}</small>}
-            </div>
-          )}
-          credential={editingProfile?.credential}
-          providerDefinitions={profiles.providerDefinitions}
-          returnFocusRef={editorTriggerRef}
-          onChange={(draft) => { profiles.clearEditorError(); setEditor(draft); }}
-          onSave={() => void saveEditor()}
-          onClose={() => setEditor(null)}
-          onRemoveCredential={editingProfile
-            ? () => void profiles.removeCredential(editingProfile.id)
-            : undefined}
-        />
-      )}
-      {pendingRemoval && (
-        <ConfirmDialog
-          title={t("common.delete")}
-          message={pendingRemoval.message}
-          confirmLabel={t("common.delete")}
-          busy={removing}
-          icon={<Trash2 size={16} />}
-          returnFocusRef={removalTriggerRef}
-          onClose={() => setPendingRemoval(null)}
-          onConfirm={confirmRemoval}
-        />
-      )}
-      {pendingUpdate && (
-        <ConfirmDialog
-          title={t("settings.apiManagement.editProfile")}
-          message={pendingUpdate.message}
-          confirmLabel={t("common.save")}
-          busy={profiles.isBusy(pendingUpdate.draft.id ?? "create")}
-          onClose={() => setPendingUpdate(null)}
-          onConfirm={confirmUpdate}
-        />
-      )}
+      <ApiProfileEditorDialog
+        open={Boolean(editor)}
+        draft={editor}
+        saving={editor ? profiles.isBusy(editor.id ?? "create") : false}
+        error={profiles.editorError}
+        errorField={profiles.editorErrorField}
+        warning={affectedFeatures ? t("settings.apiManagement.affectedFeatures", { features: affectedFeatures }) : ""}
+        capabilityTests={capabilityTests}
+        capabilityFeedback={editingProfile && (
+          <div className="api-profile-tests">
+            {testRequiresSave && <small className="api-environment-note">{t("settings.apiManagement.saveBeforeTest")}</small>}
+            {editingFeedback && (
+              <small
+                className={editingFeedback.failed ? "api-model-catalog-error" : "api-environment-note"}
+                role={editingFeedback.failed ? "alert" : "status"}
+              >
+                {editingFeedback.message}
+              </small>
+            )}
+            {editingFeedback?.code === ALIBABA_FREE_TIER_ERROR && (
+              <AlibabaQuotaHelp
+                detail={editingFeedback.detail}
+                region={editingProfile.region}
+                provider={editingProfile.provider}
+                onChangeSource={onOpenRecognition}
+              />
+            )}
+            {editorModels?.error && <small className="api-model-catalog-error">{editorModels.error}</small>}
+          </div>
+        )}
+        credential={editingProfile?.credential}
+        providerDefinitions={profiles.providerDefinitions}
+        returnFocusRef={editorTriggerRef}
+        onChange={(draft) => { profiles.clearEditorError(); setEditor(draft); }}
+        onSave={() => void saveEditor()}
+        onClose={() => setEditor(null)}
+        onRemoveCredential={editingProfile
+          ? () => void profiles.removeCredential(editingProfile.id)
+          : undefined}
+      />
+      <ConfirmDialog
+        open={Boolean(pendingRemoval)}
+        title={t("common.delete")}
+        message={pendingRemoval?.message ?? ""}
+        confirmLabel={t("common.delete")}
+        busy={removing}
+        icon={<Trash2 size={16} />}
+        returnFocusRef={removalTriggerRef}
+        onClose={() => setPendingRemoval(null)}
+        onConfirm={confirmRemoval}
+      />
+      <ConfirmDialog
+        open={Boolean(pendingUpdate)}
+        title={t("settings.apiManagement.editProfile")}
+        message={pendingUpdate?.message ?? ""}
+        confirmLabel={t("common.save")}
+        busy={pendingUpdate ? profiles.isBusy(pendingUpdate.draft.id ?? "create") : false}
+        onClose={() => setPendingUpdate(null)}
+        onConfirm={confirmUpdate}
+      />
       {profiles.message && (
         <small
           className={profiles.messageIsError ? "api-credential-message is-error" : "api-credential-message"}

@@ -43,6 +43,9 @@
       "pin": "Pin",
       "unpin": "Unpin",
       "pinned": "Pinned",
+      "dragHint": "Point at the handle and hold grip to drag",
+      "anchorWrist": "Attach to wrist",
+      "followView": "Follow view",
       "close": "Close",
       "cancel": "Cancel",
       "expand": "Expand",
@@ -82,7 +85,8 @@
       "retry": "Retry",
       "save": "Save",
       "unavailable": "Unavailable",
-      "understood": "Got it"
+      "understood": "Got it",
+      "update": "Update"
     },
     "diagnostics": {
       "fatalTitle": "VRCS encountered an unexpected error",
@@ -131,6 +135,12 @@
         "translation": "Translation",
         "bilingual": "Bilingual"
       },
+      "outputTarget": "Output target",
+      "outputTargets": {
+        "osc": "OSC",
+        "unitext": "UniText",
+        "both": "Both"
+      },
       "format": "Message format",
       "formats": {
         "originalFirst": "Original, then translation",
@@ -147,7 +157,7 @@
       "smartTruncate": "Send with smart truncation",
       "send": "Send to VRChat",
       "sending": "Sending…",
-      "oscDisabled": "Enable OSC in Settings before sending.",
+      "outputDisabled": "Enable OSC or UniText in Settings before sending.",
       "errors": {
         "translate": "We couldn't translate this message.",
         "send": "We couldn't send the Chatbox message."
@@ -156,7 +166,10 @@
     "capture": {
       "start": "Start transcription",
       "stop": "Stop transcription",
-      "pause": "Pause transcription"
+      "pause": "Pause transcription",
+      "networkStart": "Start network capture",
+      "networkStop": "Stop network capture",
+      "networkDisabled": "Enable network capture in Settings first"
     },
     "date": {
       "today": "Today",
@@ -199,6 +212,10 @@
       "backgroundOpacityCurrent": "Background opacity: {{percent}}%",
       "subtitleOnlyMode": "Switch to subtitle-only mode",
       "backgroundMode": "Switch to background mode",
+      "compactModeScroll": "Switch to scrolling subtitles",
+      "compactModeFixed": "Switch to fixed-player subtitles",
+      "alwaysOnTopEnable": "Keep window on top",
+      "alwaysOnTopDisable": "Disable always on top",
       "resize": "Drag to resize the subtitle window",
       "close": "Close window"
     },
@@ -221,16 +238,19 @@
       "networkVerifyingKey": "Verifying voice connection",
       "networkAcquiringKey": "Acquiring voice key",
       "networkRetryingKey": "Retrying voice key",
+      "networkStandbyReady": "Network capture ready · Standby",
       "networkReceivingPlayers": "Receiving {{players}} player tracks",
       "networkWaitingPlayers": "Waiting for player voice",
       "networkReceivingChatbox": "Receiving Chatbox",
       "networkFailed": "Network capture error",
-      "pausedVrchatMuted": "Sending paused because VRChat is muted",
-      "sendReady": "Ready to send",
-      "vrchatSendDisabled": "Chatbox sending is off",
-      "vrchatSendChecking": "Checking chatbox sending",
-      "vrchatSendError": "Chatbox sending error",
-      "muteUnknown": "Mute state unknown, sending paused",
+      "pausedVrchatMuted": "Muted",
+      "sendReady": "Ready",
+      "vrchatSendDisabled": "Off",
+      "vrchatSendChecking": "Checking",
+      "vrchatSendError": "Error",
+      "muteUnknown": "Mute unknown",
+      "vrchatSendDiscovering": "Discovering",
+      "vrchatSendNotDetected": "Not detected",
       "connection": {
         "connecting": "Connecting",
         "connected": "Connected",
@@ -273,7 +293,26 @@
         "termsTitle": "Service terms and account risks",
         "terms": "Capturing, decrypting or processing VRChat voice and room traffic may violate VRChat terms of service and may lead to account restrictions or bans. Review the applicable rules and decide whether to accept these risks.",
         "anticheatTitle": "Anti-cheat and compatibility",
-        "anticheat": "This tool does not directly read game process memory or modify game files. However, using any third-party tool carries a risk of being flagged as abnormal by Easy Anti-Cheat (EAC). This project does not guarantee account safety."
+        "anticheat": "This tool does not directly read game process memory or modify game files. However, using any third-party tool carries a risk of being flagged as abnormal by Easy Anti-Cheat (EAC). This project does not guarantee account safety.",
+        "linux": {
+          "title": "Start VRChat network capture",
+          "intro": "Per-player voice and Chatbox share an experimental Linux network capture session. Read the requirements and risks carefully before continuing.",
+          "principleTitle": "How it works",
+          "principle": "The main VRCS app runs with normal user privileges. Once a VRChat process is detected, VRCS starts a session-scoped network helper through system polkit (pkexec) to passively receive local VRChat traffic using a kernel packet filter. After the first world finishes loading following login, the helper performs a read-only scan of VRChat process memory (/proc/<pid>/mem) to recover and verify the network session key. Voice is decoded into separate PCM tracks via the system Opus library only when enabled; Chatbox text goes directly to subtitles and text translation.",
+          "privileges": "This feature requires the root-installed VRCS system package (/usr/bin/vrcs-desktop and its polkit policy), a running polkit authentication agent in your desktop session, and kernel.yama.ptrace_scope not set to 3. After startup, the helper drops to your user account, permanently drops packet-capture capabilities once its filter is locked, retains only CAP_SYS_PTRACE for key scanning, and exits automatically when capture stops, VRCS closes, or the game exits.",
+          "termsTitle": "Service terms and account risks",
+          "terms": "Capturing, decrypting or processing VRChat voice and room traffic may violate VRChat terms of service and may lead to account restrictions or bans. Review the applicable rules and decide whether to accept these risks.",
+          "anticheatTitle": "Anti-cheat and compatibility",
+          "anticheat": "The Linux network helper directly reads VRChat (Wine/Proton) process memory in read-only mode through /proc using CAP_SYS_PTRACE. Although this tool does not modify game memory or game files and does not inject code into the game, directly reading game process memory and using third-party tools carry an elevated risk of being flagged as abnormal by Easy Anti-Cheat (EAC). Distribution differences, kernel security policies, or Proton updates may also break capture. This project does not guarantee account safety or ongoing compatibility.",
+          "privacyTitle": "Audio and data handling",
+          "privacy": "Enabled voice tracks go to the configured recognition and translation services. Received Chatbox text goes to the configured text translation service when translation is requested. Cloud services receive this data and concurrent requests may increase charges. The helper disables core dumps and clears scan buffers after use; the main app never receives raw process memory, and VRCS does not save raw audio or session keys to disk. Text, translations and player display names are saved in history. Voice tracks do not apply in-game distance attenuation, volume or mute filtering.",
+          "privacyConsent": "Inform all participants, obtain their consent and follow applicable privacy requirements. Do not use this feature for nonconsensual monitoring, harassment or infringement.",
+          "disclaimerTitle": "Experimental feature disclaimer",
+          "disclaimer": "Linux network capture is an experimental adaptation provided as is, without guarantees of accuracy, stability, compatibility or fitness. Authorization failures, dropped packets, delays, missing names or recognition errors may occur due to system configuration, security policies or game updates. To the extent permitted by applicable law, developers are not liable for account penalties, data loss, system instability or other losses arising from its use. Follow the terms and licenses of third-party services and resources. If you disagree, cancel and stop using this feature.",
+          "countdown": "Please read; continue in {{seconds}} seconds",
+          "ready": "Continue only after reviewing the information above.",
+          "confirm": "I understand; continue"
+        }
       },
       "vrchat": {
         "title": "VRChat is not running",
@@ -529,11 +568,30 @@
         "edit": "Correct text",
         "viewSource": "View original source"
       },
+      "settings": {
+        "title": "Learning settings",
+        "description": "Configure default source/study and explanation languages and presets for AI analysis."
+      },
       "ai": {
         "title": "AI analysis",
         "configureHint": "Set up AI to analyze this content. You can read it and make cards now.",
         "openSettings": "Open model settings",
         "explanationLanguage": "Explanation language",
+        "speaking": "Speaking",
+        "speakingHint": "Language for terms, bolded sentence segments, and examples. Mark one as default.",
+        "autoSpeaking": "Auto",
+        "autoDetectedSpeaking": "{{language}} (auto-detected)",
+        "explainIn": "Explain in",
+        "explainInHint": "Language for explanations and translations. Mark one as default.",
+        "defaultBadge": "Default",
+        "defaultSelected": "{{language}} (default)",
+        "setDefault": "Set {{language}} as default",
+        "addLanguage": "Add language",
+        "swap": "Swap",
+        "swapLanguages": "Swap source and explanation languages",
+        "swapLanguagesTooltip": "Swap {{speaking}} and {{explainIn}}",
+        "swapUnavailable": "Select a different source language first to swap",
+        "temporaryLanguage": "Temporary",
         "followUiLanguage": "Follow app language",
         "explanationLevel": "Explanation detail",
         "quickFocus": "Explore further",
@@ -545,6 +603,7 @@
         "tasks": {
           "contextual_word_explanation": "Explain word in context",
           "sentence_analysis": "Analyze sentence",
+          "word_for_word_breakdown": "Word-for-word breakdown",
           "session_review": "Review conversation"
         },
         "levels": {
@@ -561,12 +620,15 @@
         "title": "AI analysis result",
         "stale": "The text has changed. Run analysis again to update this result.",
         "summary": "Summary",
+        "sentenceTranslation": "Full translation",
         "currentMeaning": "Meaning in this sentence",
         "baseForm": "Base form",
         "partOfSpeech": "Part of speech",
         "register": "Register",
         "segments": "Sentence breakdown",
+        "wordBreakdown": "Word-for-word breakdown",
         "grammarPoints": "Grammar points",
+        "grammarSuffixNotes": "Grammar & suffix notes",
         "uncertainties": "Keep in mind",
         "memoryTip": "Memory tip",
         "examples": "Examples",
@@ -581,7 +643,76 @@
         "types": {
           "vocabulary": "Vocabulary",
           "sentence": "Sentence",
+          "wordForWordBreakdown": "Word-for-word breakdown",
           "fillBlank": "Fill in the blank"
+        },
+        "sections": {
+          "sentenceAndTranslation": "Sentence & Translation",
+          "wordBreakdown": "Word-for-Word Breakdown",
+          "grammarSuffixNotes": "Grammar & Suffix Notes"
+        },
+        "appendAnalysis": "Append AI analysis",
+        "appendedBack": "Appended to back using your card template. Edit or trim below.",
+        "appendedFront": "Appended to front using your card template. Edit or trim below.",
+        "appendedBoth": "Appended to front and back using your card template. Edit or trim below.",
+        "appendDuplicate": "This card already contains those analysis sections.",
+        "appendTruncated": "Appended analysis, truncated to fit the length limit.",
+        "undoAppend": "Undo append",
+        "generateBreakdownWithAi": "Break down with AI",
+        "blocks": {
+          "reading": "Reading",
+          "meaning": "Meaning",
+          "source_sentence": "Original Sentence",
+          "sentence_translation": "Full Translation",
+          "contextual_meaning": "Meaning in Context",
+          "summary": "Summary",
+          "word_facts": "Details",
+          "segments": "Word Breakdown",
+          "grammar_points": "Grammar & Suffix Notes",
+          "memory_tip": "Memory Tip",
+          "examples": "Examples"
+        },
+        "templates": {
+          "title": "Card templates & layout",
+          "customize": "Customize card template",
+          "resetDefault": "Reset default",
+          "newType": "New card type",
+          "defaultCustomName": "Custom card {{index}}",
+          "customName": "Card type name",
+          "deleteCustomConfirm": "Delete custom card \"{{name}}\"? This cannot be undone.",
+          "basePrompt": "Front prompt source",
+          "availableBlocks": "Available blocks",
+          "allPlaced": "All blocks are placed on the card.",
+          "newBlock": "New block",
+          "newBlockTitle": "New custom block",
+          "editBlockTitle": "Edit custom block",
+          "editBlock": "Edit {{block}}",
+          "blockName": "Block name",
+          "blockNamePlaceholder": "e.g., Etymology, Politeness Contrast",
+          "blockPrompt": "Custom prompt",
+          "blockPromptPlaceholder": "Describe what the AI should output for this block, e.g., List root words and a brief mnemonic as concise bullets.",
+          "primaryPrompt": "Primary front prompt (locked)",
+          "dropFront": "Drop blocks here to show on the front",
+          "dropBack": "Drop blocks here to show on the back",
+          "removeBlock": "Remove {{block}}",
+          "promptSamples": {
+            "vocabulary": "食べる",
+            "sentence": "猫が魚を食べてます。",
+            "fillBlank": "猫が____を食べてます。"
+          },
+          "blockSamples": {
+            "reading": "たべる",
+            "meaning": "1. to eat",
+            "source_sentence": "猫が魚を食べてます。",
+            "sentence_translation": "The cat is eating fish.",
+            "contextual_meaning": "Means \"is eating\" in this context.",
+            "summary": "Casual polite progressive expression.",
+            "word_facts": "- Base: 食べる · verb",
+            "segments": "- 猫が (ねこが) [subject]: cat\n- 食べてます [predicate]: is eating",
+            "grammar_points": "- 〜てます: colloquial contraction of 〜ています — polite",
+            "memory_tip": "In casual speech, い in 〜ています is often dropped.",
+            "examples": "- 朝ごはんを食べます。— I eat breakfast."
+          }
         },
         "create": "Make a card",
         "saveAndCreate": "Save and make a card",
@@ -615,6 +746,7 @@
       "dialogLabel": "Dictionary definition for {{term}}",
       "close": "Close dictionary",
       "noDefinitions": "No definition was found in imported dictionaries.",
+      "showMore": "Show {{count}} more",
       "context": "Original context",
       "learning": {
         "add": "Add to learning",
@@ -686,7 +818,9 @@
       "nightlyDescription": "Nightly builds may be unstable.",
       "checkNow": "Check now",
       "availableTitle": "{{version}} is available",
-      "availableDescription": "A new version of VRCS is ready to install.",
+      "runtimeAvailableTitle": "llama.cpp runtime update available",
+      "runtimeUpdateNow": "Update runtime",
+      "openLocalModels": "Manage models",
       "downloadAndInstall": "Download and install",
       "openReleasePage": "Open release page",
       "viewDetails": "View release notes",
@@ -697,6 +831,10 @@
       "restartNotice": "VRCS will close and restart automatically after installing.",
       "noNotes": "No release notes were provided for this version. Open the GitHub release page for details.",
       "loadingNotes": "Loading release notes…",
+      "notesLanguage": "Release notes language",
+      "changelog": "Changelog",
+      "selectVersion": "Select version",
+      "currentBadge": "Current",
       "lastChecked": "Last checked {{time}}",
       "versionTransition": "v{{current}} → v{{next}}",
       "nightlyWaitStableHint": "Your current Nightly build stays active until a higher Stable version is released.",
@@ -715,18 +853,6 @@
         "installingRestart": "Installing update and restarting…"
       },
       "errors": {
-        "conversations": {
-          "title_interrupted": "The previous title request was interrupted. Try again.",
-          "title_service_failed": "Title generation failed. Check the model service and try again.",
-          "title_not_configured": "Check the API profile, credentials, and model in Settings → API and models → Model assignments.",
-          "title_timeout": "Title generation timed out. Try again.",
-          "title_empty": "This conversation has no original transcript to summarize.",
-          "title_invalid_output": "The model did not return a valid single-line title. Try again.",
-          "title_unavailable": "End the conversation and restore its default title before generating a title."
-        },
-        "feature": {
-          "disabled": "This feature is turned off. Turn it on in System settings → Features."
-        },
         "unavailable": "Updates are not configured for this build.",
         "busy": "An update operation is already running.",
         "no_pending": "Check for updates again before installing.",
@@ -744,10 +870,10 @@
     "settings": {
       "downloads": {
         "source": "Download source",
-        "sourceDescription": "Choose where VRCS downloads local models and runtimes.",
+        "sourceDescription": "Choose where VRCS downloads local models, runtimes, and app updates.",
         "auto": "Automatic",
         "official": "Official source",
-        "modelscope": "ModelScope mirror"
+        "mirror": "Mirror source"
       },
       "reasoning": {
         "strength": "Thinking strength",
@@ -760,7 +886,6 @@
         "automatic": "Model automatic",
         "unavailable": "The saved thinking control is unavailable. Choose another value or application default.",
         "reset": "Thinking strength was reset to application default for this model.",
-        "remainingTokens": "Tokens left for the answer within the output limit: {{count}}.",
         "invalidBudget": "Enter a whole number within the supported budget range.",
         "efforts": {
           "minimal": "Minimal",
@@ -821,9 +946,13 @@
         "asr_finalize_timeout_ms": "ASR finalization timeout (ms)",
         "request_timeout_seconds": "Request timeout (s)",
         "max_output_tokens": "Total generation token limit (including thinking)",
-        "image_max_edge": "Maximum image edge (px)",
-        "image_max_bytes": "Maximum image size",
-        "display_seconds": "Answer display time (s)"
+        "unlimited": "Unlimited",
+        "display_seconds": "Answer display time (s)",
+        "displayMode": "VR answer display",
+        "displayModes": {
+          "world": "Floating card",
+          "wrist": "Wrist panel"
+        }
       },
       "features": {
         "title": "Features",
@@ -864,7 +993,6 @@
         "connecting": "Connecting to SteamVR",
         "saveFailed": "Could not save settings. Try again in the desktop app.",
         "actionFailed": "The SteamVR action failed. Check the connection.",
-        "contentHint": "Applies to headset and wrist",
         "headsetHint": "Adjust subtitle size, opacity and position",
         "tools": "Visual tools",
         "visionUnconfigured": "Set up a model on desktop",
@@ -886,7 +1014,17 @@
         "recognitionLocked": "Managed by live service",
         "translationOffHint": "Translation mode is off.",
         "deletePresetTitle": "Delete language preset",
-        "noPresets": "No saved presets"
+        "noPresets": "No saved presets",
+        "layoutEdit": "Layout Edit Mode",
+        "layoutEditEnter": "Edit Layout",
+        "layoutEditWaiting": "Close the VR Dashboard to move & scale overlays directly",
+        "layoutEditSave": "Save & Exit",
+        "layoutEditCancel": "Cancel",
+        "layoutEditReset": "Reset All",
+        "layoutEditResetSelected": "Reset Item",
+        "layoutEditAutoLevel": "Auto Level",
+        "layoutEditFaceHead": "Face HMD",
+        "layoutEditSharedWrist": "OCR / Vision shared"
       },
       "ocr": {
         "enable": "Enable OCR",
@@ -935,7 +1073,6 @@
           "retry": "Try scanning again"
         },
         "wristTitle": "OCR wrist panel",
-        "wristDescription": "Compare original text and translations. These settings apply only to the OCR panel.",
         "wristPosition": "Position and rotation",
         "results": "Region translations: {{completed}} completed, {{failed}} failed",
         "errors": {
@@ -954,10 +1091,16 @@
         "displayMode": "VR result display",
         "displayModes": {
           "wrist": "Wrist panel",
-          "stereo": "Original text position (both eyes)"
+          "stereo": "Overlay display"
         },
         "device": "Local OCR device",
-        "deviceDescription": "DirectML uses a compatible GPU on Windows. If GPU loading or recognition fails, OCR falls back to CPU.",
+        "useVisionModel": "Use vision model",
+        "useVisionModelDescription": "Use a multimodal vision LLM for OCR recognition and translation instead of local text-only OCR.",
+        "visionModel": "Vision model",
+        "targetLanguages": "Target languages",
+        "targetLanguagesHint": "Leave empty to extract source text only without translation.",
+        "addTargetLanguage": "Add target language",
+        "visionStereoFallbackHint": "Without local OCR models downloaded, VR vision-model results open on the wrist reader; download them to enable in-world 3D placement.",
         "activeDevice": "Last used device: {{device}}",
         "cpuFallback": "DirectML failed. OCR has switched to CPU.",
         "modelStates": {
@@ -1252,7 +1395,9 @@
         "localDownloadProgress": "PLaMo model download progress",
         "localRuntimeTitle": "PLaMo runtime components",
         "localRuntimeMissing": "The shared llama.cpp runtime is not installed. Download it before using local translation.",
+        "localRuntimeUpdate": "A newer shared llama.cpp runtime is required for this version. Update to continue using local translation.",
         "localDownloadRuntime": "Download runtime",
+        "localUpdateRuntime": "Update runtime",
         "localLicenseConsent": "I accept the model license for this pinned revision.",
         "deleteLocalModel": "Delete the local PLaMo model",
         "confirmDeleteLocalModel": "Delete the PLaMo model and its local license copy? Existing translations are kept.",
@@ -1270,6 +1415,12 @@
         },
         "profile": "API profile",
         "noProfiles": "Add a profile in API and models → API profiles first.",
+        "goToModelAssignments": "Open model assignments",
+        "defaultModelMissing": "No default translation model is configured. Set a default translation model or assign one to Subtitle translation in API and models → Model assignments.",
+        "profileMissing": "No API profile is selected for Subtitle translation. Configure it in API and models → Model assignments.",
+        "modelRequired": "The selected translation API profile needs a model name. Configure it in API and models → Model assignments.",
+        "profileUnavailable": "The selected translation API profile is unavailable or does not support translation. Update it in API and models → Model assignments.",
+        "liveTranslateModelOptionalHint": "The active recognition service supports automatic live translation for one target language. Configure a translation model in API and models → Model assignments for manual translation or extra targets.",
         "model": "LLM model",
         "manualModel": "Select or enter a model name",
         "thinkingMode": "Thinking mode",
@@ -1279,7 +1430,6 @@
         "restorePrompt": "Restore default",
         "previewPrompt": "Local preview",
         "promptPreviewTitle": "System instructions for the next LLM request",
-        "promptInvalidTitle": "Invalid prompt",
         "contextPreview": "{{count}} recent source messages, {{chars}} characters",
         "contextEnabled": "Include recent source text",
         "contextSourcesTitle": "Source types",
@@ -1485,11 +1635,6 @@
         "storedCredentialAvailable": "A saved key is also available in the system credential store",
         "removeCredential": "Remove key",
         "confirmDelete": "Delete “{{name}}” and its saved API key? {{impact}}This cannot be undone.",
-        "deleteImpacts": {
-          "transcription": "Its provider-default selection will also be cleared. ",
-          "translation": "Translation will be cleared and turned off. ",
-          "transcriptionAndTranslation": "Its provider-default selection will be cleared, and translation will be turned off. "
-        },
         "supportLevels": {
           "native": "Native support",
           "protocol_compatible": "Protocol compatible",
@@ -1515,40 +1660,6 @@
         "testTranslation": "Test translation",
         "connectionSucceeded": "Connection succeeded.",
         "connectionFailed": "The connection diagnostic found compatibility problems.",
-        "diagnostics": {
-          "checks": {
-            "configuration": "Configuration",
-            "endpoint": "Network endpoint",
-            "authentication": "Authentication",
-            "models": "Model list",
-            "completion": "Standard generation",
-            "streaming": "Streaming generation",
-            "recognition": "Speech recognition"
-          },
-          "status": {
-            "passed": "Passed",
-            "warning": "Warning",
-            "failed": "Failed",
-            "skipped": "Skipped"
-          },
-          "codes": {
-            "llm_timeout": "The request timed out. Check the service or increase the timeout.",
-            "llm_dns_failed": "The host name could not be resolved. Check the Base URL.",
-            "llm_connection_refused": "The connection was refused. Start the local service and check its port.",
-            "llm_tls_failed": "TLS validation failed. Check the HTTPS address and certificate.",
-            "llm_network_failed": "The service could not be reached. Check the network and Base URL.",
-            "llm_authentication_failed": "Authentication failed. Check the API Key or authentication mode.",
-            "llm_payment_required": "The AI service requires available credit. Check your balance and spending limit.",
-            "llm_permission_denied": "The AI service denied this request. Check model access, permissions, and content policy.",
-            "llm_path_not_found": "The endpoint path does not exist. Check that the Base URL includes the correct /v1 path.",
-            "llm_models_unsupported": "The model list is unavailable. Enter a model name manually and test again.",
-            "llm_model_required": "Enter a model name first.",
-            "llm_invalid_response": "The response is not compatible Chat Completions JSON.",
-            "llm_sse_incompatible": "The service SSE stream is not Chat Completions compatible.",
-            "llm_rate_limited": "The service rate limit was reached. Try again later.",
-            "llm_request_failed": "The service rejected the request. Check the model and endpoint configuration."
-          }
-        },
         "refreshModels": "Refresh models",
         "loadingModels": "Loading available models…",
         "modelsUnavailable": "No models were returned; you can still enter a model name manually.",
@@ -1600,10 +1711,14 @@
       "recognition": {
         "title": "Speech recognition",
         "source": "Recognition source",
+        "changeSource": "Switch recognition source",
+        "quotaGuide": "View quota guide",
         "managedQwenSource": "Local Qwen ASR",
         "qwenModels": "Qwen ASR model packages",
         "qwenRuntimeComponents": "Qwen runtime components",
         "qwenRuntimeMissing": "Download the runtime components to use local Qwen recognition.",
+        "qwenRuntimeUpdateAvailable": "A new llama.cpp runtime is available ({{current}} → {{next}}). Update to replace the older version.",
+        "qwenRuntimeUpToDate": "llama.cpp runtime {{version}} is installed and up to date.",
         "qwenCpuFallback": "GPU loading failed. Switched to CPU automatically.",
         "qwenStatus": {
           "not_downloaded": "Not downloaded",
@@ -1632,6 +1747,18 @@
         "content": "Recognition content",
         "model": "Model",
         "language": "Spoken language",
+        "recognitionLanguage": "Recognition language",
+        "speakerLanguage": "Other party's speech language",
+        "microphoneLanguage": "Your speech language",
+        "addPreferredLanguage": "Add preferred language",
+        "preferredLanguagesLimit": "Up to {{max}} preferred languages",
+        "prioritizeLanguage": "Make {{language}} primary",
+        "removeLanguage": "Remove {{language}}",
+        "singleLanguageHint": "This service only accepts a single language and will use {{language}} first; other preferred languages are preserved.",
+        "funAsrLegacyHint": "fun-asr-realtime only applies the primary language ({{language}}); switch to qwen-audio-3.0-asr-flash-streaming for multi-language hints.",
+        "autoOnlyHint": "This service only supports auto-detection.",
+        "autoOnlyPreservedHint": "This service only supports auto-detection; your preferred languages are preserved: {{languages}}.",
+        "unsupportedPrimaryLanguageHint": "This service does not support {{language}} as the primary language (supported: {{supported}}).",
         "execution": "Execution",
         "device": "Runtime device",
         "segmentation": "Speech segmentation",
@@ -1639,6 +1766,8 @@
         "smartTurnDescription": "Check whether speech is complete after a pause. Services with server-side endpointing are unaffected.",
         "silence": "End after silence",
         "maxSegment": "Target segment length",
+        "cloudSegmentationHint": "This service handles segmentation in the cloud; local VAD segmentation is bypassed.",
+        "serverVadHint": "This service uses cloud silence detection for segmentation; local VAD is bypassed.",
         "localModels": "Local models",
         "modelDirectory": "Model directory",
         "modelDirectoryDescription": "Downloaded Qwen model packages are stored here.",
@@ -1857,6 +1986,23 @@
           "error": "OSC send failed"
         }
       },
+      "oscInbound": {
+        "title": "OSC Inbound Relay",
+        "enable": "Enable OSC inbound relay",
+        "listenPort": "Listen port",
+        "interceptChatbox": "Intercept Chatbox input",
+        "forwardUnmatched": "Forward other OSC messages",
+        "statusHint": "Point other OSC apps to this listen port. Unhandled messages are forwarded to 127.0.0.1:{{port}}.",
+        "outputRequiredHint": "Enable OSC output or UniText output so intercepted Chatbox messages can be delivered.",
+        "stats": "Intercepted {{intercepted}} Chatbox messages, forwarded {{forwarded}} packets.",
+        "portConflictOsc": "Listen port cannot match the VRChat OSC output port.",
+        "portConflictUniText": "Listen port conflicts with the UniText OSC port.",
+        "status": {
+          "disabled": "OSC inbound relay is off",
+          "listening": "Listening for OSC input",
+          "error": "OSC inbound listener error"
+        }
+      },
       "unitext": {
         "title": "UniText",
         "openRepository": "Open UniText repository",
@@ -1875,6 +2021,8 @@
         "includeSpeakerDescription": "Forward recognized speech and VRChat chatbox translations from other players to the prop.",
         "preserveOriginal": "Keep original text in output",
         "preserveOriginalDescription": "Show original text above translations when available.",
+        "showPlayerId": "Show player ID",
+        "showPlayerIdDescription": "Display the speaker's player ID above each subtitle; turn off to save display rows.",
         "muteSync": "Sync VRChat microphone mute",
         "address": "IP address",
         "port": "Port",
@@ -1979,7 +2127,8 @@
         "ocrTranslation": "OCR translation",
         "conversationTitles": "Conversation titles",
         "learningAi": "Learning AI",
-        "visionQuestions": "Visual questions"
+        "visionQuestions": "Visual questions",
+        "ocrVision": "OCR vision recognition"
       }
     },
     "onboarding": {
@@ -2104,6 +2253,15 @@
       }
     },
     "errors": {
+      "conversations": {
+        "title_interrupted": "The previous title request was interrupted. Try again.",
+        "title_service_failed": "Title generation failed. Check the model service and try again.",
+        "title_not_configured": "Check the API profile, credentials, and model in Settings → API and models → Model assignments.",
+        "title_timeout": "Title generation timed out. Try again.",
+        "title_empty": "This conversation has no original transcript to summarize.",
+        "title_invalid_output": "The model did not return a valid single-line title. Try again.",
+        "title_unavailable": "End the conversation and restore its default title before generating a title."
+      },
       "unknown": "An unknown error occurred.",
       "operation": "The operation failed.",
       "chatbox": {
@@ -2115,7 +2273,8 @@
         "invalid_format": "Custom formats must contain {original} and {translation} once each.",
         "over_limit": "This message has {{count}} characters. The limit is {{limit}}.",
         "history_store_failed": "The message was handled, but its history could not be saved.",
-        "conversation_store_failed": "The message was sent, but it could not be added to the current conversation."
+        "conversation_store_failed": "The message was sent, but it could not be added to the current conversation.",
+        "output_disabled": "Enable OSC or UniText in Settings before sending."
       },
       "osc": {
         "disabled": "OSC is disabled.",
@@ -2298,6 +2457,7 @@
       },
       "asr": {
         "cloud_connect_failed": "Could not connect to the cloud recognition service.",
+        "alibaba_free_tier_exhausted": "Alibaba Cloud stopped recognition because this model has no free quota left. Switch recognition sources or check the quota and its expiry in Model Studio.",
         "cloud_disconnected": "The cloud recognition connection was closed.",
         "cloud_error": "The cloud recognition service returned an error.",
         "cloud_reconnect_failed": "Could not reconnect to the cloud recognition service.",
@@ -2309,7 +2469,6 @@
         "alibaba_workspace_missing": "Configure an Alibaba Cloud Workspace ID first.",
         "models": "Could not load local models.",
         "download": "Could not download the model.",
-        "delete": "Could not delete the model.",
         "model": {
           "inspect_failed": "Could not inspect the selected model.",
           "not_downloaded": "Model {{model}} is not downloaded.",
@@ -2323,6 +2482,15 @@
       "settings": {
         "apply": "Could not apply settings.",
         "invalid": "The settings are invalid.",
+        "translation_default_model_missing": "Could not enable translation: no default translation model is configured. Configure a default translation model or assign one to Subtitle translation in API and models → Model assignments.",
+        "translation_profile_missing": "Could not enable translation: no API profile is selected for Subtitle translation. Configure it in API and models → Model assignments.",
+        "translation_model_required": "Could not enable translation: the selected translation API profile is missing a model name. Configure it in API and models → Model assignments.",
+        "translation_profile_unavailable": "Could not enable translation: the selected translation API profile is missing or does not support translation. Update it in API and models → Model assignments.",
+        "translation_language_unsupported": "Could not enable translation: the selected translation service does not support target language {{language}}.",
+        "conversation_titles_default_model_missing": "Automatic conversation titles require a default text model. Configure a default text model or assign one to Conversation titles in API and models → Model assignments.",
+        "conversation_titles_profile_missing": "Automatic conversation titles require an API profile. Configure Conversation titles in API and models → Model assignments.",
+        "conversation_titles_model_required": "Automatic conversation titles require a model name. Select or enter a model in API and models → Model assignments.",
+        "conversation_titles_profile_unavailable": "The selected conversation title API profile is missing or does not support text generation. Update it in API and models → Model assignments.",
         "stale": "Settings changed concurrently. Refresh and try again.",
         "capture_must_be_stopped": "Stop transcription before changing these settings.",
         "model_directory_migration_failed": "Could not move models to the new directory.",
@@ -2330,11 +2498,9 @@
         "asr_update_task_failed": "Could not start the recognition update.",
         "asr_update_failed": "Could not update the recognition engine.",
         "asr_preload_failed": "Could not preload the speech recognition model.",
-        "recovery": "{{apply}} Previous settings were restored with an additional error: {{recovery}}"
+        "osc_inbound_reload_failed": "Could not start the OSC inbound listener."
       },
       "window": {
-        "warningExpand": "Could not resize the warning window.",
-        "compactCollapse": "Could not enter subtitle mode.",
         "compactToggle": "Could not change subtitle mode.",
         "compactResize": "Could not resize the subtitle window.",
         "interfaceScale": "Could not adjust the interface size.",
@@ -2375,11 +2541,12 @@
         "invalid_sample_rate": "The audio sample rate is invalid.",
         "already_running": "Transcription is already running.",
         "no_audio_sources": "Enable at least one audio source.",
+        "network_disabled": "Enable VRChat network capture in Settings before starting.",
+        "networkDisabled": "Enable VRChat network capture in Settings before starting.",
         "network_start_failed": "Could not start VRChat network capture."
       },
       "subtitles": {
         "invalid_limit": "The history limit is invalid.",
-        "invalid_range": "The conversation time range is invalid.",
         "history_failed": "Could not load subtitle history.",
         "delete_failed": "Could not delete this conversation."
       },

@@ -65,7 +65,7 @@ pub(super) fn build_request(
     let mut url = format!(
         "{base}/speech-to-text/realtime?model_id={model}&audio_format=pcm_16000&commit_strategy=manual"
     );
-    if let Some(lang) = elevenlabs_language_code(&config.language) {
+    if let Some(lang) = elevenlabs_language_code(config.primary_language().unwrap_or("auto")) {
         url.push_str("&language_code=");
         url.push_str(lang);
     }
@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn builds_low_latency_elevenlabs_request_with_xi_api_key() {
         let mut config = AsrConfig::default();
-        config.language = "en".into();
+        config.preferred_languages = vec!["en".into()];
         let profile = ApiProfile {
             provider: ELEVENLABS_PROVIDER.into(),
             base_url: Some("https://api.elevenlabs.io/v1".into()),

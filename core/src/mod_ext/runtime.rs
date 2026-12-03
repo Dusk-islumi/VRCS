@@ -10,7 +10,7 @@ use crate::mod_ext::local_engine::LocalEngineRuntime;
 use crate::mod_ext::pipeline::PlayerVoiceActivityGate;
 use crate::pipeline::TranscriptionPipeline;
 use crate::smart_turn::SmartTurnRuntime;
-use crate::vad::VadRuntimeState;
+use crate::vad::{VadPreparer, VadRuntimeState};
 
 pub(crate) struct ModCaptureRuntime {
     pub(crate) local_engine: Arc<LocalEngineRuntime>,
@@ -24,6 +24,7 @@ impl ModCaptureRuntime {
         local_engine: Arc<LocalEngineRuntime>,
         vad_model_path: PathBuf,
         vad_runtime: VadRuntimeState,
+        vad_preparer: VadPreparer,
         smart_turn_runtime: SmartTurnRuntime,
         shutdown: watch::Receiver<bool>,
     ) -> Arc<Self> {
@@ -35,6 +36,7 @@ impl ModCaptureRuntime {
                 "speaker",
                 vad_model_path,
                 vad_runtime,
+                vad_preparer,
                 smart_turn_runtime,
                 shutdown,
             )),

@@ -1,10 +1,10 @@
-//! Silero ONNX 流式 VAD、能量检测回退与语音分段。
+//! Streaming Silero ONNX VAD, energy-based fallback, and speech segmentation.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use futures_util::StreamExt;
 use ndarray::{ArrayD, ArrayView1, ArrayView2};
@@ -32,6 +32,42 @@ const MODEL_REVISION: &str = "7e30209a3e901f9842f81b225f3e93d8199902b1";
 const MODEL_URL: &str = "https://raw.githubusercontent.com/snakers4/silero-vad/7e30209a3e901f9842f81b225f3e93d8199902b1/src/silero_vad/data/silero_vad.onnx";
 const MODEL_BYTES: u64 = 2_327_524;
 const MODEL_SHA256: &str = "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3";
+
+#[derive(Clone)]
+pub(crate) struct VadPreparer {
+    model_path: PathBuf,
+    managed: bool,
+    sources: Arc<crate::downloads::DownloadSources>,
+    lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl VadPreparer {
+    pub(crate) fn new(
+        model_path: PathBuf,
+        managed: bool,
+        sources: Arc<crate::downloads::DownloadSources>,
+    ) -> Self {
+        Self {
+            model_path,
+            managed,
+            sources,
+            lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        !self.managed || (self.model_path.is_file() && crate::ort_runtime::is_available())
+    }
+
+    pub(crate) async fn ensure_prepared(&self) -> Result<(), String> {
+        if !self.managed {
+            return Ok(());
+        }
+        let _guard = self.lock.lock().await;
+        crate::ort_runtime::ensure_installed(&self.sources).await?;
+        ensure_model_with_sources(&self.model_path, &self.sources).await
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct VadRuntimeState {
@@ -76,7 +112,7 @@ enum DetectorBackend {
 
 #[derive(Debug)]
 struct SileroVad {
-    session: Arc<Mutex<Session>>,
+    session: Session,
     state: ArrayD<f32>,
     context: [f32; CONTEXT_SAMPLES],
     input: Vec<f32>,
@@ -84,14 +120,13 @@ struct SileroVad {
 }
 
 #[derive(Clone)]
-struct SharedSileroSession {
+struct ValidatedSilero {
     path: PathBuf,
     bytes: u64,
     modified_nanos: i128,
-    session: Arc<Mutex<Session>>,
 }
 
-static SHARED_SILERO: Mutex<Option<SharedSileroSession>> = Mutex::new(None);
+static SHARED_SILERO: Mutex<Option<ValidatedSilero>> = Mutex::new(None);
 
 fn modified_nanos(metadata: &std::fs::Metadata) -> i128 {
     metadata
@@ -170,6 +205,10 @@ impl VoiceDetector {
         }
     }
 
+    pub fn is_silero(&self) -> bool {
+        matches!(self.backend, DetectorBackend::Silero(_))
+    }
+
     #[cfg(test)]
     pub fn backend(&self) -> &'static str {
         match self.backend {
@@ -200,7 +239,16 @@ impl VoiceDetector {
     }
 }
 
+#[allow(dead_code)]
 pub async fn ensure_model(model_path: &Path) -> Result<(), String> {
+    let sources = crate::downloads::DownloadSources::default();
+    ensure_model_with_sources(model_path, &sources).await
+}
+
+pub async fn ensure_model_with_sources(
+    model_path: &Path,
+    sources: &crate::downloads::DownloadSources,
+) -> Result<(), String> {
     if model_file_is_valid(model_path).await? {
         return Ok(());
     }
@@ -221,13 +269,35 @@ pub async fn ensure_model(model_path: &Path) -> Result<(), String> {
         revision = MODEL_REVISION,
         "downloading Silero VAD model"
     );
-    let client = crate::http_client_builder()
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(60))
+    let client = crate::downloads::client_builder()
         .build()
         .map_err(|error| error.to_string())?;
+    let urls = sources.urls(MODEL_URL).await;
+    let mut last_error = "No Silero model download source is available".to_string();
+    for url in urls {
+        match download_model(&client, &url, &partial, model_path).await {
+            Ok(()) => {
+                tracing::info!(version = MODEL_VERSION, "Silero VAD model ready");
+                return Ok(());
+            }
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&partial).await;
+                tracing::warn!(%error, "Silero VAD download source failed");
+                last_error = error;
+            }
+        }
+    }
+    Err(last_error)
+}
+
+async fn download_model(
+    client: &reqwest::Client,
+    url: &str,
+    partial: &Path,
+    model_path: &Path,
+) -> Result<(), String> {
     let response = client
-        .get(MODEL_URL)
+        .get(url)
         .send()
         .await
         .map_err(|error| format!("Silero model download failed: {error}"))?
@@ -240,7 +310,7 @@ pub async fn ensure_model(model_path: &Path) -> Result<(), String> {
         return Err("Silero model download size does not match the pinned version".into());
     }
 
-    let mut file = tokio::fs::File::create(&partial)
+    let mut file = tokio::fs::File::create(partial)
         .await
         .map_err(|error| format!("Failed to create Silero temporary file: {error}"))?;
     let mut stream = response.bytes_stream();
@@ -252,7 +322,6 @@ pub async fn ensure_model(model_path: &Path) -> Result<(), String> {
             .checked_add(chunk.len() as u64)
             .ok_or_else(|| "Silero model size overflow".to_string())?;
         if downloaded > MODEL_BYTES {
-            let _ = tokio::fs::remove_file(&partial).await;
             return Err("Silero model download exceeds the pinned version size".into());
         }
         hasher.update(&chunk);
@@ -269,19 +338,15 @@ pub async fn ensure_model(model_path: &Path) -> Result<(), String> {
     drop(file);
 
     let digest = format!("{:x}", hasher.finalize());
-    if let Err(error) = validate_model_metadata(downloaded, &digest) {
-        let _ = tokio::fs::remove_file(&partial).await;
-        return Err(error);
-    }
+    validate_model_metadata(downloaded, &digest)?;
     if cfg!(windows) && model_path.exists() {
         tokio::fs::remove_file(model_path)
             .await
             .map_err(|error| format!("Failed to replace invalid Silero model: {error}"))?;
     }
-    tokio::fs::rename(&partial, model_path)
+    tokio::fs::rename(partial, model_path)
         .await
         .map_err(|error| format!("Failed to install Silero model: {error}"))?;
-    tracing::info!(version = MODEL_VERSION, "Silero VAD model ready");
     Ok(())
 }
 
@@ -333,7 +398,7 @@ enum LoadError {
 }
 
 impl SileroVad {
-    fn shared_session(model_path: &Path) -> Result<Arc<Mutex<Session>>, LoadError> {
+    fn ensure_validated(model_path: &Path) -> Result<(), LoadError> {
         let metadata = std::fs::metadata(model_path).map_err(|error| {
             LoadError::ValidationError(format!("Failed to inspect Silero model: {error}"))
         })?;
@@ -341,19 +406,29 @@ impl SileroVad {
         let modified = modified_nanos(&metadata);
         let mut guard = SHARED_SILERO
             .lock()
-            .map_err(|_| LoadError::Init("Silero VAD session cache lock poisoned".into()))?;
+            .map_err(|_| LoadError::Init("Silero VAD validation cache lock poisoned".into()))?;
         if let Some(entry) = guard.as_ref()
             && entry.path == model_path
             && entry.bytes == bytes
             && entry.modified_nanos == modified
         {
-            return Ok(Arc::clone(&entry.session));
+            return Ok(());
         }
         match model_file_is_valid_sync(model_path) {
             Ok(true) => {}
             Ok(false) => return Err(LoadError::ValidationFailed),
             Err(error) => return Err(LoadError::ValidationError(error)),
         }
+        *guard = Some(ValidatedSilero {
+            path: model_path.to_path_buf(),
+            bytes,
+            modified_nanos: modified,
+        });
+        Ok(())
+    }
+
+    fn load(model_path: &Path) -> Result<Self, LoadError> {
+        Self::ensure_validated(model_path)?;
         let session = (|| -> ort::Result<Session> {
             let env = crate::ort_environment()?;
             Session::builder(&env)?
@@ -365,18 +440,6 @@ impl SileroVad {
                 .commit_from_file(model_path)
         })()
         .map_err(|error| LoadError::Init(error.to_string()))?;
-        let session = Arc::new(Mutex::new(session));
-        *guard = Some(SharedSileroSession {
-            path: model_path.to_path_buf(),
-            bytes,
-            modified_nanos: modified,
-            session: Arc::clone(&session),
-        });
-        Ok(session)
-    }
-
-    fn load(model_path: &Path) -> Result<Self, LoadError> {
-        let session = Self::shared_session(model_path)?;
         Ok(Self {
             session,
             state: ArrayD::zeros(vec![2, 1, 128]),
@@ -400,11 +463,8 @@ impl SileroVad {
         let sample_rate = TensorRef::from_array_view(ArrayView1::from(&self.sample_rate))
             .map_err(|error| error.to_string())?;
 
-        let mut session = self
+        let outputs = self
             .session
-            .lock()
-            .map_err(|_| "Silero VAD session lock poisoned".to_string())?;
-        let outputs = session
             .run([(&*input).into(), (&*state).into(), (&*sample_rate).into()])
             .map_err(|error| error.to_string())?;
         let (state_shape, state_data) = outputs
@@ -553,7 +613,7 @@ impl SpeechSegmenter {
         }
     }
 
-    /// 接收一个 PCM 块，并在达到尾部静音、首选边界或硬上限时返回本次分段样本数。
+    /// Accepts a PCM chunk and returns the segment sample count once trailing silence, a preferred boundary, or the hard limit is reached.
     pub fn push(&mut self, chunk: &[f32], speech: bool) -> Option<usize> {
         if speech {
             if self.candidate_pending {

@@ -21,6 +21,7 @@ use crate::{asr, smart_turn, vad};
 pub(crate) struct ConfigRuntime {
     pub(crate) features_tx: watch::Sender<crate::config::FeatureConfig>,
     pub(crate) vision_config_tx: watch::Sender<crate::config::VisionConfig>,
+    pub(crate) config_changed: watch::Sender<u64>,
     pub(crate) question_microphone: Arc<AtomicBool>,
     pub(crate) local_ocr: Arc<crate::ocr::LocalOcrRuntime>,
     pub(crate) download_sources: Arc<crate::downloads::DownloadSources>,
@@ -52,6 +53,7 @@ impl ConfigRuntime {
                 crate::config::apply_feature_gates(&input.config).vision,
             )
             .0,
+            config_changed: watch::channel(0).0,
             question_microphone: Arc::new(AtomicBool::new(false)),
             local_ocr: Arc::new(
                 crate::ocr::LocalOcrRuntime::new(ocr_directory)
@@ -74,12 +76,14 @@ impl ConfigRuntime {
 pub(crate) struct CaptureRuntime {
     pub(crate) live_tx: broadcast::Sender<LiveTranscription>,
     pub(crate) vad_runtime: vad::VadRuntimeState,
+    pub(crate) vad_preparer: vad::VadPreparer,
     pub(crate) model_manager: Arc<asr::ModelManager>,
     pub(crate) qwen_runtime: Arc<asr::QwenRuntime>,
     pub(crate) mod_ext: Arc<crate::mod_ext::runtime::ModCaptureRuntime>,
     pub(crate) capture_control: AsyncMutex<()>,
     pub(crate) capture_requested: AtomicBool,
     pub(crate) capture_requested_tx: watch::Sender<bool>,
+    pub(crate) network_capture_requested: AtomicBool,
     /// Standalone VRChat log watcher; consumers read `snapshot()` here.
     pub(crate) vrchat_log: crate::vrchat_log::VrchatLog,
     pub(crate) room_context: crate::room_context::RoomContextStore,
@@ -95,6 +99,7 @@ pub(crate) struct CaptureRuntimeInput {
     pub(crate) local_engine: Arc<crate::mod_ext::local_engine::LocalEngineRuntime>,
     pub(crate) live_tx: broadcast::Sender<LiveTranscription>,
     pub(crate) vad_runtime: vad::VadRuntimeState,
+    pub(crate) vad_preparer: vad::VadPreparer,
     pub(crate) model_manager: Arc<asr::ModelManager>,
     pub(crate) vad_model_path: PathBuf,
     pub(crate) shutdown: watch::Receiver<bool>,
@@ -116,18 +121,21 @@ impl CaptureRuntime {
         Self {
             live_tx: input.live_tx,
             vad_runtime: input.vad_runtime.clone(),
+            vad_preparer: input.vad_preparer.clone(),
             model_manager: input.model_manager,
             qwen_runtime: Arc::new(asr::QwenRuntime::new(input.qwen_runtime_dir)),
             mod_ext: crate::mod_ext::runtime::ModCaptureRuntime::new(
                 input.local_engine,
                 input.vad_model_path.clone(),
                 input.vad_runtime.clone(),
+                input.vad_preparer.clone(),
                 smart_turn_runtime.clone(),
                 input.shutdown.clone(),
             ),
             capture_control: AsyncMutex::new(()),
             capture_requested: AtomicBool::new(false),
             capture_requested_tx,
+            network_capture_requested: AtomicBool::new(false),
             vrchat_log: input.vrchat_log,
             room_context: input.room_context,
             network_session: AsyncMutex::new(Default::default()),
@@ -137,6 +145,7 @@ impl CaptureRuntime {
                 "speaker",
                 input.vad_model_path.clone(),
                 input.vad_runtime.clone(),
+                input.vad_preparer.clone(),
                 smart_turn_runtime.clone(),
                 input.shutdown.clone(),
             )),
@@ -145,6 +154,7 @@ impl CaptureRuntime {
                 "microphone",
                 input.vad_model_path,
                 input.vad_runtime,
+                input.vad_preparer,
                 smart_turn_runtime,
                 input.shutdown,
             )),
@@ -157,6 +167,11 @@ impl CaptureRuntime {
         let _ = self.capture_requested_tx.send(requested);
     }
 
+    pub(crate) fn set_network_capture_requested(&self, requested: bool) {
+        self.network_capture_requested
+            .store(requested, Ordering::SeqCst);
+    }
+
     pub(crate) fn subscribe_capture_requested(&self) -> watch::Receiver<bool> {
         self.capture_requested_tx.subscribe()
     }
@@ -165,6 +180,7 @@ impl CaptureRuntime {
 pub(crate) struct ContentServices {
     pub(crate) conversation_title_slots: tokio::sync::Semaphore,
     pub(crate) db: Arc<Mutex<Database>>,
+    pub(crate) db_read: Arc<Mutex<Database>>,
     pub(crate) conversation_catalog_tx: broadcast::Sender<ConversationCatalog>,
     pub(crate) subtitle_output: SubtitleLifecyclePublisher,
     pub(crate) translation_service: Arc<TranslationService>,
@@ -174,10 +190,12 @@ pub(crate) struct ContentServices {
     pub(crate) local_translation_models: Arc<crate::translation::LocalTranslationModels>,
     pub(crate) plamo_runtime: Arc<crate::translation::PlamoRuntime>,
     pub(crate) room_context: crate::room_context::RoomContextReader,
+    pub(crate) chatbox_preferences: RwLock<crate::chatbox::ChatboxPreferences>,
 }
 
 pub(crate) struct ContentServicesInput {
     pub(crate) db: Arc<Mutex<Database>>,
+    pub(crate) db_read: Arc<Mutex<Database>>,
     pub(crate) conversation_catalog_tx: broadcast::Sender<ConversationCatalog>,
     pub(crate) subtitle_output: SubtitleLifecyclePublisher,
     pub(crate) translation_service: Arc<TranslationService>,
@@ -194,6 +212,7 @@ impl ContentServices {
         Self {
             conversation_title_slots: tokio::sync::Semaphore::new(1),
             db: input.db,
+            db_read: input.db_read,
             conversation_catalog_tx: input.conversation_catalog_tx,
             subtitle_output: input.subtitle_output,
             translation_service: input.translation_service,
@@ -203,13 +222,24 @@ impl ContentServices {
             local_translation_models: input.local_translation_models,
             plamo_runtime: input.plamo_runtime,
             room_context: input.room_context,
+            chatbox_preferences: RwLock::new(crate::chatbox::ChatboxPreferences::default()),
         }
+    }
+
+    pub(crate) async fn db_read_call<T, F>(&self, operation: F) -> crate::error::AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Database) -> crate::error::AppResult<T> + Send + 'static,
+    {
+        super::db_call(Arc::clone(&self.db_read), operation).await
     }
 }
 
 pub(crate) struct IntegrationRuntime {
     pub(crate) vr_overlay_config_tx: watch::Sender<(VrOverlayConfig, VrOcrConfig)>,
     pub(crate) osc: OscChatboxDispatcher,
+    pub(crate) osc_inbound_server: AsyncMutex<Option<crate::osc::OscInboundServer>>,
+    pub(crate) osc_inbound_status: Arc<RwLock<crate::osc::OscInboundRuntimeStatus>>,
     pub(crate) unitext: UniTextDispatcher,
     pub(crate) http: reqwest::Client,
     pub(super) model_catalogs: super::model_cache::ModelCatalogCache,
@@ -240,6 +270,10 @@ impl IntegrationRuntime {
         Self {
             vr_overlay_config_tx: input.vr_overlay_config_tx,
             osc: input.osc,
+            osc_inbound_server: AsyncMutex::new(None),
+            osc_inbound_status: Arc::new(RwLock::new(
+                crate::osc::OscInboundRuntimeStatus::disabled(),
+            )),
             unitext: input.unitext,
             http: crate::anki::client(),
             model_catalogs: super::model_cache::ModelCatalogCache::default(),
@@ -274,6 +308,15 @@ impl AppState {
             content: Arc::new(content),
             integrations: Arc::new(integrations),
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn db_read_call<T, F>(&self, operation: F) -> crate::error::AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Database) -> crate::error::AppResult<T> + Send + 'static,
+    {
+        self.content.db_read_call(operation).await
     }
 }
 

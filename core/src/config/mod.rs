@@ -1,5 +1,4 @@
-//! 服务配置类型、默认值与结构校验。
-//! 与 Python 版 `app/config.py` 行为保持一致。
+//! Service configuration types, defaults, and structural validation.
 
 mod audio;
 mod conversation_titles;
@@ -56,11 +55,16 @@ pub use translation::{
     LocalTranslationConfig, ReasoningSetting, TranslationBackend, TranslationConfig,
     TranslationPromptConfig, TranslationTargetConfig,
 };
-pub use validation::{validate_glossary_source_url, validate_translation_prompt};
+pub use validation::{
+    SettingsValidationError, validate_glossary_source_url, validate_translation_prompt,
+};
 pub use vr_overlay::{
     VrOverlayConfig, VrOverlayHeadsetConfig, VrOverlayWristConfig, VrOverlayWristMenuConfig,
 };
 pub use vrchat_chatbox::VrchatChatboxConfig;
 pub use vrchat_context::VrchatContextConfig;
 
-pub use ocr::{OcrDevice, VisionConfig, VrOcrConfig, VrOcrDisplayMode, VrOcrWristConfig};
+pub use ocr::{
+    OcrDevice, OcrVisionModelConfig, VisionConfig, VisionDisplayMode, VrOcrConfig,
+    VrOcrDisplayMode, VrOcrWristConfig,
+};

@@ -19,6 +19,19 @@ test("parallel previews respect the display limit without counting the microphon
   assert.equal(players.length, 40);
   assert.deepEqual(selectPlayerPreviews([...players.slice(1), { ...players[0], text: "new delta" }], [], 4).map(item => item.speaker!.index), [0, 1, 2, 3]);
   assert.deepEqual(selectPlayerPreviews(players, [microphone]), [microphone]);
+
+  const timedPlayers = [
+    { ...preview(0), received_at: 300 },
+    { ...preview(1), received_at: 100 },
+    { ...preview(2), received_at: 200 },
+    { ...preview(3), received_at: 200 },
+    { ...preview(4), received_at: 50 },
+  ];
+  const timedMic = { ...microphone, received_at: 150 };
+  assert.deepEqual(
+    selectPlayerPreviews(timedPlayers, [timedMic], 4, true).map(item => item.speaker!.index),
+    [1, 99, 2, 3, 0],
+  );
 });
 
 test("live previews replace only their own track while other players retain their latest completed caption", () => {
@@ -54,6 +67,13 @@ test("a player's remote text and late translation cannot replace their voice cap
     started_at: null, ended_at: null, created_at: "" });
   const samePlayer = [row("speaker", 0), row("vrchat_chatbox", 0)];
   assert.deepEqual(selectPlayerHistory([...samePlayer, row("speaker", 1)], [voice], 1), samePlayer);
+});
+
+test("microphone captions collapse into one lane even when synthetic speaker IDs differ", () => {
+  const first = { ...preview(0), source: "microphone" as const, text: "First mic line", speaker: { id: "qwen-s-0", index: 0 } };
+  const second = { ...preview(1), source: "microphone" as const, text: "Second mic line", speaker: { id: "qwen-s-1", index: 1 } };
+  const player = preview(2);
+  assert.deepEqual(latestCaptionsByTrack([first, player, second]), [player, second]);
 });
 
 test("VR captions keep waiting and failure notices without duplicating key acquisition progress", () => {

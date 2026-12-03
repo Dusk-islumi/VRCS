@@ -3,14 +3,55 @@ import type { ReasoningSetting } from "../translation/translation-thinking";
 
 export type LearningItemKind = "word" | "sentence" | "excerpt";
 export type LearningItemStatus = "collected" | "analyzed" | "card_draft" | "exported" | "archived";
-export type LearningCardType = "vocabulary" | "sentence" | "fill_blank";
-export type LearningTaskType = "contextual_word_explanation" | "sentence_analysis" | "session_review";
+export type LearningCardType = "vocabulary" | "sentence" | "fill_blank" | "word_for_word_breakdown";
+export type CardTemplateBaseType = "vocabulary" | "sentence" | "fill_blank";
+export type BuiltinCardTemplateBlock =
+  | "reading"
+  | "meaning"
+  | "source_sentence"
+  | "sentence_translation"
+  | "contextual_meaning"
+  | "summary"
+  | "word_facts"
+  | "segments"
+  | "grammar_points"
+  | "memory_tip"
+  | "examples";
+
+export type CardTemplateBlock = BuiltinCardTemplateBlock | `custom:${string}`;
+
+export interface CustomCardBlock {
+  id: string;
+  name: string;
+  prompt: string;
+}
+
+export interface LearningCustomBlockOutput {
+  id: string;
+  title: string;
+  content: string;
+}
+
+export interface CardTemplateLayout {
+  front: CardTemplateBlock[];
+  back: CardTemplateBlock[];
+}
+
+export type CardTemplateMap = Record<LearningCardType, CardTemplateLayout>;
+
+export interface CustomCardTemplate extends CardTemplateLayout {
+  id: string;
+  name: string;
+  baseType: CardTemplateBaseType;
+}
+export type LearningTaskType = "contextual_word_explanation" | "sentence_analysis" | "word_for_word_breakdown" | "session_review";
 export type LearningLevel = "beginner" | "intermediate" | "advanced";
 export type LearningAnalysisFocus = "default" | "simpler" | "examples" | "compare";
 export type LearningAnalysisConfidence = "low" | "medium" | "high";
 
 export interface LearningAnalysisSegment {
   text: string;
+  reading?: string | null;
   role: string;
   explanation: string;
 }
@@ -29,6 +70,7 @@ export interface LearningExample {
 export interface LearningAnalysis {
   task_type: LearningTaskType;
   summary: string;
+  sentence_translation?: string | null;
   current_meaning?: string | null;
   reading?: string | null;
   base_form?: string | null;
@@ -39,6 +81,7 @@ export interface LearningAnalysis {
   uncertainties: string[];
   memory_tip?: string | null;
   examples: LearningExample[];
+  custom_blocks?: LearningCustomBlockOutput[];
   confidence: LearningAnalysisConfidence;
   provider: string;
   model: string;
@@ -47,6 +90,7 @@ export interface LearningAnalysis {
 
 export interface LearningCardDraft {
   card_type: LearningCardType;
+  template_id?: string | null;
   term: string;
   reading?: string | null;
   definition: string;
@@ -97,10 +141,17 @@ export interface LearningAnalysisInput {
   focus?: LearningAnalysisFocus;
   profile_id: string;
   model: string;
+  speaking_language?: string | null;
   explanation_language: string;
   level: LearningLevel;
   thinking_enabled?: boolean;
   reasoning_control?: ReasoningSetting | null;
+  custom_blocks?: CustomCardBlock[];
+}
+
+export interface SelectionQueryTurn {
+  question: string;
+  answer: string;
 }
 
 export interface SelectionQueryInput {
@@ -109,12 +160,14 @@ export interface SelectionQueryInput {
   source_translation: string | null;
   source_language: string | null;
   question: string;
+  history?: SelectionQueryTurn[];
   profile_id: string;
   model: string;
   explanation_language: string;
   level: LearningLevel;
   thinking_enabled?: boolean;
   reasoning_control?: ReasoningSetting | null;
+  custom_blocks?: CustomCardBlock[];
 }
 
 export interface SelectionQueryResponse {
@@ -124,8 +177,18 @@ export interface SelectionQueryResponse {
   prompt_version: string;
 }
 
+export interface DraftSectionLabels {
+  sentence_and_translation: string;
+  word_breakdown: string;
+  grammar_suffix_notes: string;
+}
+
 export interface LearningDraftInput {
   card_type: LearningCardType;
+  template_id?: string | null;
+  layout?: CardTemplateLayout;
+  section_labels?: DraftSectionLabels;
+  block_labels?: Record<string, string>;
 }
 
 export interface LearningExportInput {

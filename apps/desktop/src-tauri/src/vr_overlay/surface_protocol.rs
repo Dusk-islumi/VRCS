@@ -31,26 +31,18 @@ pub enum SurfaceId {
     OcrSelection,
     OcrResult,
     PlayerAudio,
+    EditToolbar,
 }
 
 impl SurfaceId {
     #[cfg(any(windows, linux_vr))]
-    pub(crate) const ALL: [Self; 10] = [
-        Self::Menu,
-        Self::Dialogue,
-        Self::Reader,
-        Self::Headset,
-        Self::OcrProgress,
-        Self::Dashboard,
-        Self::DashboardThumbnail,
-        Self::OcrSelection,
-        Self::OcrResult,
-        Self::PlayerAudio,
-    ];
-    #[cfg(any(windows, linux_vr))]
     pub(crate) fn index(self) -> usize {
         self as usize
     }
+    #[cfg_attr(
+        not(any(test, all(windows, debug_assertions, feature = "vr-preview"))),
+        allow(dead_code)
+    )]
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Menu => "menu",
@@ -63,6 +55,7 @@ impl SurfaceId {
             Self::OcrSelection => "ocr_selection",
             Self::OcrResult => "ocr_result",
             Self::PlayerAudio => "player_audio",
+            Self::EditToolbar => "edit_toolbar",
         }
     }
     pub fn size(self) -> (u32, u32) {
@@ -77,20 +70,21 @@ impl SurfaceId {
             Self::Dashboard => (1440, 900),
             Self::DashboardThumbnail | Self::OcrSelection => (256, 256),
             Self::OcrResult => (2048, 2048),
+            Self::EditToolbar => (960, 272),
         }
     }
     pub(crate) fn region_count(self) -> usize {
         match self {
             Self::Menu => 64,
             Self::Dialogue => 4,
-            Self::Reader => 8,
+            Self::Reader => 12,
             Self::PlayerAudio => 4,
             Self::Dashboard => 192,
-            Self::Headset
-            | Self::OcrProgress
-            | Self::DashboardThumbnail
-            | Self::OcrSelection
-            | Self::OcrResult => 0,
+            Self::Headset => 2,
+            Self::EditToolbar => 16,
+            Self::OcrProgress | Self::DashboardThumbnail | Self::OcrSelection | Self::OcrResult => {
+                0
+            }
         }
     }
 }
@@ -100,6 +94,42 @@ impl SurfaceId {
 pub struct SurfaceKey {
     pub generation: u32,
     pub revision: u32,
+}
+
+#[cfg(any(windows, linux_vr))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EditSurfaceOverlay {
+    pub title: String,
+    pub scale_label: String,
+    pub selected: bool,
+    pub active_grab: bool,
+    pub active_resize: bool,
+    pub shared_hint: Option<String>,
+}
+
+#[cfg(any(windows, linux_vr))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EditToolbarView {
+    pub title: String,
+    pub target_label: String,
+    pub status_label: String,
+    pub auto_level: bool,
+    pub face_head: bool,
+    pub show_headset: bool,
+    pub show_wrist: bool,
+    pub show_wrist_menu: bool,
+    pub dirty: bool,
+    pub saving: bool,
+    pub error: Option<String>,
+    pub label_auto_level: String,
+    pub label_face_head: String,
+    pub label_headset: String,
+    pub label_wrist: String,
+    pub label_wrist_menu: String,
+    pub label_reset_selected: String,
+    pub label_reset_all: String,
+    pub label_cancel: String,
+    pub label_save: String,
 }
 
 #[cfg(any(windows, linux_vr))]
@@ -115,6 +145,7 @@ pub enum SurfaceView {
         players: super::player_display::View,
         ui: super::wrist_menu::Ui,
         hold_progress: Option<f32>,
+        edit_mode: Option<EditSurfaceOverlay>,
     },
     Dialogue {
         visibility: super::dashboard::CaptionVisibility,
@@ -131,6 +162,7 @@ pub enum SurfaceView {
         error: Option<String>,
         font_size: u32,
         opacity: f32,
+        edit_mode: Option<EditSurfaceOverlay>,
     },
     #[cfg(windows)]
     Reader {
@@ -151,6 +183,15 @@ pub enum SurfaceView {
         lines_per_language: u32,
         font_size: u32,
         opacity: f32,
+        edit_mode: Option<EditSurfaceOverlay>,
+    },
+    #[cfg(windows)]
+    VisionDraft {
+        dark: bool,
+        text: String,
+        placeholder: String,
+        font_size: u32,
+        opacity: f32,
     },
     #[cfg(windows)]
     OcrProgress {
@@ -162,11 +203,19 @@ pub enum SurfaceView {
         dashboard: Arc<DashboardViewModel>,
         ui: DashboardUi,
     },
+    EditToolbar {
+        dark: bool,
+        toolbar: EditToolbarView,
+    },
     #[cfg(all(windows, debug_assertions, feature = "vr-preview"))]
     DashboardThumbnail { dark: bool },
     #[cfg(windows)]
     OcrSelection { dark: bool },
     #[cfg(windows)]
+    #[cfg_attr(
+        not(any(test, all(windows, debug_assertions, feature = "vr-preview"))),
+        allow(dead_code)
+    )]
     OcrResult { dark: bool, scene: Arc<OcrScene> },
 }
 
@@ -240,17 +289,20 @@ impl SurfaceView {
                     controls: a,
                     players: ap,
                     ui: au,
+                    edit_mode: ae,
                     ..
                 },
                 Self::Menu {
                     controls: b,
                     players: bp,
                     ui: bu,
+                    edit_mode: be,
                     ..
                 },
             ) => {
                 a == b
                     && au == bu
+                    && ae == be
                     && if au.page == super::wrist_menu::Page::Home {
                         ap.labels.get("title") == bp.labels.get("title")
                     } else {
@@ -271,20 +323,11 @@ pub struct SurfaceState {
     pub hovered: Option<u8>,
     pub pressed: Option<u8>,
     pub pointer: Option<[f32; 2]>,
-    pub activity: SurfaceActivity,
-    pub restore_scroll: Option<f64>,
-}
-
-#[cfg(any(windows, linux_vr))]
-#[derive(Clone, Copy, PartialEq, Serialize)]
-pub struct SurfaceActivity {
-    pub active: bool,
-    pub request: u32,
 }
 
 // Matches the fields that reset the reader viewport in VrSurface.tsx.
 #[cfg(windows)]
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ReaderIdentity(
     super::ocr_wrist::ViewMode,
     usize,
@@ -295,7 +338,7 @@ pub(crate) struct ReaderIdentity(
 );
 
 #[cfg(linux_vr)]
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ReaderIdentity;
 
 #[cfg(windows)]
@@ -317,20 +360,6 @@ pub(crate) fn reader_identity(view: &SurfaceView) -> Option<ReaderIdentity> {
 #[cfg(linux_vr)]
 pub(crate) fn reader_identity(_view: &SurfaceView) -> Option<ReaderIdentity> {
     None
-}
-
-#[cfg(any(windows, linux_vr))]
-#[derive(Clone, Serialize)]
-pub(crate) struct SurfacePointer {
-    pub key: SurfaceKey,
-    pub point: Option<[f32; 2]>,
-}
-
-#[cfg(any(windows, linux_vr))]
-#[derive(Clone, Serialize)]
-pub(crate) struct SurfaceScroll {
-    pub key: SurfaceKey,
-    pub delta: f32,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -416,7 +445,11 @@ impl SurfaceLayout {
         }
         let panel_limit = match surface {
             SurfaceId::Dialogue => 2,
-            SurfaceId::Menu | SurfaceId::Reader | SurfaceId::PlayerAudio => 1,
+            SurfaceId::Menu
+            | SurfaceId::Reader
+            | SurfaceId::PlayerAudio
+            | SurfaceId::Headset
+            | SurfaceId::EditToolbar => 1,
             _ => 0,
         };
         if self.panels.len() > panel_limit {
@@ -506,7 +539,9 @@ impl SurfaceLayout {
     }
 
     pub fn pointer_contains(&self, point: [f32; 2]) -> bool {
-        self.menu_contains(point) || self.panels.iter().any(|panel| panel.contains(point))
+        self.menu_contains(point)
+            || self.panels.iter().any(|panel| panel.contains(point))
+            || self.hit(point).is_some()
     }
 
     pub fn hit(&self, [x, y]: [f32; 2]) -> Option<u8> {
@@ -564,6 +599,9 @@ impl SurfaceLayout {
 }
 
 #[cfg(windows)]
+pub const READER_DRAG_REGION: u8 = 8;
+
+#[cfg(windows)]
 pub fn reader_action(id: u8) -> Option<Action> {
     Some(match id {
         0 => Action::PreviousBlock,
@@ -571,308 +609,23 @@ pub fn reader_action(id: u8) -> Option<Action> {
         2 => Action::PreviousPage,
         3 => Action::NextPage,
         4 => Action::NextLanguage,
-        5 => Action::ToggleQuestion,
         6 => Action::TogglePin,
         7 => Action::Close,
+        8 => Action::DragHandle,
+        9 => Action::AnchorWrist,
+        10 => Action::ToggleFollowView,
         _ => return None,
     })
 }
 
 #[cfg(windows)]
 pub fn reader_hover(action: Option<Action>) -> Option<u8> {
-    (0..8).find(|&id| reader_action(id) == action)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub(crate) struct HostId {
-    pub surface: SurfaceId,
-    pub host_epoch: u32,
-}
-
-#[cfg(any(windows, linux_vr))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DocumentSession {
-    pub host: HostId,
-    pub navigation_id: u64,
-    pub nonce: String,
-    pub source: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BridgeError {
-    InvalidRequest,
-    TooLarge,
-    #[cfg(any(windows, linux_vr))]
-    InvalidSource,
-    #[cfg(any(windows, linux_vr))]
-    StaleSession,
-    #[cfg(any(windows, linux_vr))]
-    InvalidLayout,
-}
-
-#[cfg(any(windows, linux_vr))]
-impl BridgeError {
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::InvalidRequest => "invalid_request",
-            Self::TooLarge => "request_too_large",
-            Self::InvalidSource => "invalid_source",
-            Self::StaleSession => "stale_session",
-            Self::InvalidLayout => "invalid_layout",
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(
-    tag = "op",
-    content = "payload",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
-pub(crate) enum Operation {
-    Ready {},
-    Layout {
-        layout: SurfaceLayout,
-        paint_serial: u32,
-    },
-    Paint {
-        key: SurfaceKey,
-        paint_serial: u32,
-    },
-    Snapshot {
-        key: Option<SurfaceKey>,
-        activity_request: u32,
-        scroll_top: Option<f64>,
-    },
-    Fault {
-        stage: FaultStage,
-    },
-}
-
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum FaultStage {
-    Startup,
-    Render,
-    Unhandled,
-}
-
-#[cfg(any(windows, linux_vr))]
-impl FaultStage {
-    pub(crate) fn code(&self) -> &'static str {
-        match self {
-            Self::Startup => "page_startup_failed",
-            Self::Render => "page_render_failed",
-            Self::Unhandled => "page_unhandled_error",
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum PageRequest {
-    Connect,
-    Call {
-        nonce: String,
-        request_id: u64,
-        operation: Operation,
-    },
-}
-
-#[cfg(any(windows, linux_vr))]
-#[derive(Serialize)]
-#[serde(untagged)]
-pub(crate) enum PageReply {
-    State(Box<Option<SurfaceState>>),
-    Accepted(bool),
-}
-
-#[cfg(any(windows, linux_vr))]
-#[derive(Clone, Serialize)]
-#[serde(tag = "event", content = "payload", rename_all = "snake_case")]
-pub(crate) enum SurfaceEvent {
-    View(Box<SurfaceState>),
-    Activity(SurfaceActivity),
-    Pointer(SurfacePointer),
-    Scroll(SurfaceScroll),
-    Repaint,
-}
-
-pub(crate) fn decode_request(json: &str) -> Result<PageRequest, BridgeError> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Envelope {
-        version: u8,
-        op: String,
-        nonce: Option<String>,
-        request_id: Option<u64>,
-        payload: Option<serde_json::Value>,
-    }
-    if json.len() > 262144 {
-        return Err(BridgeError::TooLarge);
-    }
-    let message: Envelope = serde_json::from_str(json).map_err(|_| BridgeError::InvalidRequest)?;
-    if message.version != 1 {
-        return Err(BridgeError::InvalidRequest);
-    }
-    if message.op == "connect" {
-        return if message.nonce.is_none()
-            && message.request_id.is_none()
-            && message.payload.is_none()
-        {
-            Ok(PageRequest::Connect)
-        } else {
-            Err(BridgeError::InvalidRequest)
-        };
-    }
-    let nonce = message
-        .nonce
-        .filter(|nonce| !nonce.is_empty() && nonce.len() <= 128)
-        .ok_or(BridgeError::InvalidRequest)?;
-    let request_id = message
-        .request_id
-        .filter(|id| (1..=9007199254740991).contains(id))
-        .ok_or(BridgeError::InvalidRequest)?;
-    let operation =
-        serde_json::from_value(serde_json::json!({ "op": message.op, "payload": message.payload }))
-            .map_err(|_| BridgeError::InvalidRequest)?;
-    Ok(PageRequest::Call {
-        nonce,
-        request_id,
-        operation,
-    })
-}
-
-#[cfg(any(windows, linux_vr))]
-impl DocumentSession {
-    pub fn authorize(&self, source: &str, request: &PageRequest) -> Result<(), BridgeError> {
-        if source != self.source {
-            return Err(BridgeError::InvalidSource);
-        }
-        if let PageRequest::Call { nonce, .. } = request
-            && nonce != &self.nonce
-        {
-            return Err(BridgeError::StaleSession);
-        }
-        Ok(())
-    }
-}
-
-pub(crate) struct ResourcePolicy {
-    origin: tauri::Url,
-    embedded: bool,
-    assets: std::collections::HashSet<String>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ResourceRoute {
-    Network,
-    Asset(String),
-    Reject(u16),
-}
-
-impl ResourcePolicy {
-    pub fn new(
-        dev_url: Option<&tauri::Url>,
-        assets: impl Iterator<Item = String>,
-    ) -> Result<Self, String> {
-        let mut origin = dev_url
-            .cloned()
-            .unwrap_or_else(|| tauri::Url::parse("https://vrcs-surface.invalid/").unwrap());
-        if dev_url.is_some()
-            && (!matches!(origin.scheme(), "http" | "https")
-                || !matches!(origin.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-                || !origin.username().is_empty()
-                || origin.password().is_some())
-        {
-            return Err("Surface dev URL must use a loopback HTTP origin".into());
-        }
-        origin.set_path("/");
-        origin.set_query(None);
-        origin.set_fragment(None);
-        Ok(Self {
-            origin,
-            embedded: dev_url.is_none(),
-            assets: assets
-                .map(|path| path.trim_start_matches('/').to_owned())
-                .collect(),
-        })
-    }
-
-    #[cfg(linux_vr)]
-    pub fn with_embedded_origin(mut self, origin: &str) -> Result<Self, String> {
-        let mut origin = tauri::Url::parse(origin)
-            .map_err(|error| format!("Invalid surface origin: {error}"))?;
-        origin.set_path("/");
-        origin.set_query(None);
-        origin.set_fragment(None);
-        self.origin = origin;
-        self.embedded = true;
-        Ok(self)
-    }
-
-    pub fn entry_url(&self, host: HostId) -> String {
-        format!(
-            "{}vr-surface.html?surface={}&host_epoch={}",
-            self.origin,
-            host.surface.name(),
-            host.host_epoch
-        )
-    }
-
-    pub fn route(&self, method: &str, uri: &str) -> ResourceRoute {
-        if !matches!(method, "GET" | "HEAD") {
-            return ResourceRoute::Reject(405);
-        }
-        let Ok(url) = tauri::Url::parse(uri) else {
-            return ResourceRoute::Reject(403);
-        };
-        if !self.same_origin(&url) || !url.username().is_empty() || url.password().is_some() {
-            return ResourceRoute::Reject(403);
-        }
-        if !self.embedded {
-            return ResourceRoute::Network;
-        }
-        // Reject ambiguous raw paths before URL normalization can remove dot segments.
-        let raw_path = uri
-            .split_once("://")
-            .and_then(|(_, tail)| tail.find('/').map(|at| &tail[at..]))
-            .unwrap_or("/")
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("/");
-        if raw_path.contains(['%', '\\'])
-            || raw_path.split('/').any(|part| part == "." || part == "..")
-        {
-            return ResourceRoute::Reject(403);
-        }
-        let path = url.path().trim_start_matches('/');
-        if path.starts_with("tests/") || path.ends_with(".html") && path != "vr-surface.html" {
-            return ResourceRoute::Reject(403);
-        }
-        if self.assets.contains(path) {
-            ResourceRoute::Asset(path.into())
-        } else {
-            ResourceRoute::Reject(404)
-        }
-    }
-
-    fn same_origin(&self, url: &tauri::Url) -> bool {
-        if matches!(self.origin.scheme(), "http" | "https") {
-            url.origin() == self.origin.origin()
-        } else {
-            // Custom schemes have opaque origins, so compare their components.
-            url.scheme() == self.origin.scheme()
-                && url.host_str() == self.origin.host_str()
-                && url.port_or_known_default() == self.origin.port_or_known_default()
-        }
-    }
+    (0..=10).find(|&id| reader_action(id) == action)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn layout(key: SurfaceKey) -> SurfaceLayout {
         SurfaceLayout {
@@ -981,6 +734,40 @@ mod tests {
     }
 
     #[test]
+    fn network_capture_capsule_region_does_not_collide_with_rules_slider() {
+        use crate::vr_overlay::{
+            control_protocol::ControlAction,
+            wrist_menu::{Command, Slider, SliderAction},
+        };
+        let mut layout = layout(SurfaceKey {
+            generation: 1,
+            revision: 1,
+        });
+        let network = ControlAction::SetNetworkCaptureRunning(true);
+        layout.regions[0] = Region {
+            id: network.region_id(),
+            bounds: [0.6, 0.84, 0.725, 0.965],
+            circle: true,
+            dashboard: None,
+            menu: Some(Command::Control(network)),
+        };
+        layout.regions.push(Region {
+            id: 32,
+            bounds: [0.1, 0.4, 0.9, 0.5],
+            circle: false,
+            dashboard: None,
+            menu: Some(Command::Slider(Slider {
+                action: SliderAction::ProximityRadius,
+                min: 0.0,
+                max: 10.0,
+                step: 0.1,
+            })),
+        });
+        layout.validate(SurfaceId::Menu).unwrap();
+        assert_ne!(network.region_id(), 32);
+    }
+
+    #[test]
     fn malformed_and_overlapping_regions_are_rejected() {
         let key = SurfaceKey {
             generation: 1,
@@ -1049,7 +836,6 @@ mod tests {
             revision: 1,
         };
         for name in [
-            "headset",
             "ocr_progress",
             "dashboard_thumbnail",
             "ocr_selection",
@@ -1093,233 +879,6 @@ mod tests {
         assert!(value.validate(SurfaceId::Menu).is_err());
     }
 
-    #[test]
-    fn oversized_or_unknown_requests_are_rejected() {
-        assert!(matches!(
-            decode_request(r#"{"version":1,"op":"connect"}"#),
-            Ok(PageRequest::Connect)
-        ));
-        let good =
-            json!({ "version": 1, "nonce": "test", "request_id": 1, "op": "ready", "payload": {} });
-        let decode_call = |request: &serde_json::Value| {
-            let PageRequest::Call {
-                nonce,
-                request_id,
-                operation,
-            } = decode_request(&request.to_string()).unwrap()
-            else {
-                panic!("Expected an authenticated call");
-            };
-            assert_eq!(nonce, "test");
-            assert_eq!(request_id, 1);
-            operation
-        };
-        assert!(matches!(decode_call(&good), Operation::Ready {}));
-
-        let key = SurfaceKey {
-            generation: 7,
-            revision: 11,
-        };
-        let mut request = good.clone();
-        request["op"] = json!("layout");
-        request["payload"] = json!({ "layout": layout(key), "paint_serial": 13 });
-        let Operation::Layout {
-            layout: decoded,
-            paint_serial,
-        } = decode_call(&request)
-        else {
-            panic!("Expected a layout call");
-        };
-        assert_eq!(
-            serde_json::to_value(decoded).unwrap(),
-            request["payload"]["layout"]
-        );
-        assert_eq!(paint_serial, 13);
-
-        request["op"] = json!("paint");
-        request["payload"] = json!({ "key": key, "paint_serial": 17 });
-        let Operation::Paint {
-            key: decoded,
-            paint_serial,
-        } = decode_call(&request)
-        else {
-            panic!("Expected a paint call");
-        };
-        assert_eq!(decoded, key);
-        assert_eq!(paint_serial, 17);
-
-        request["op"] = json!("snapshot");
-        request["payload"] = json!({ "key": key, "activity_request": 19, "scroll_top": 12.5 });
-        let Operation::Snapshot {
-            key: decoded,
-            activity_request,
-            scroll_top,
-        } = decode_call(&request)
-        else {
-            panic!("Expected a snapshot call");
-        };
-        assert_eq!(decoded, Some(key));
-        assert_eq!(activity_request, 19);
-        assert_eq!(scroll_top, Some(12.5));
-
-        request["op"] = json!("fault");
-        for (name, expected) in [
-            ("startup", FaultStage::Startup),
-            ("render", FaultStage::Render),
-            ("unhandled", FaultStage::Unhandled),
-        ] {
-            request["payload"] = json!({ "stage": name });
-            let Operation::Fault { stage } = decode_call(&request) else {
-                panic!("Expected a fault call");
-            };
-            assert_eq!(stage, expected);
-        }
-        for (op, payload) in [
-            (
-                "layout",
-                json!({ "layout": layout(key), "paint_serial": "13" }),
-            ),
-            ("layout", json!({ "layout": layout(key) })),
-            ("paint", json!({ "key": key, "paint_serial": -1 })),
-            (
-                "paint",
-                json!({ "key": { "generation": 7 }, "paint_serial": 17 }),
-            ),
-            (
-                "snapshot",
-                json!({ "key": key, "activity_request": "19", "scroll_top": 12.5 }),
-            ),
-            (
-                "snapshot",
-                json!({ "key": key, "activity_request": 19, "scroll_top": "12.5" }),
-            ),
-            ("fault", json!({ "stage": "unknown" })),
-            (
-                "fault",
-                json!({ "stage": "render", "command": "read_file" }),
-            ),
-        ] {
-            request["op"] = json!(op);
-            request["payload"] = payload;
-            assert!(
-                decode_request(&request.to_string()).is_err(),
-                "accepted {request}"
-            );
-        }
-        let invalid = [
-            ("version", json!(2)),
-            ("request_id", json!(0)),
-            ("request_id", json!(-1)),
-            ("request_id", json!(9007199254740992_u64)),
-            ("op", json!("invoke")),
-            ("nonce", json!("")),
-            ("surface", json!("menu")),
-            ("payload", json!({ "command": "read_file" })),
-        ];
-        for (key, value) in invalid {
-            let mut request = good.clone();
-            request[key] = value;
-            assert!(
-                decode_request(&request.to_string()).is_err(),
-                "accepted {key}"
-            );
-        }
-        assert!(decode_request(r#"{"version":1,"op":"connect","nonce":"injected"}"#).is_err());
-        assert!(matches!(
-            decode_request(&" ".repeat(262145)),
-            Err(BridgeError::TooLarge)
-        ));
-    }
-
-    #[test]
-    fn dev_resources_use_the_exact_configured_loopback_origin() {
-        let url = tauri::Url::parse("http://127.0.0.1:15341/").unwrap();
-        let policy = ResourcePolicy::new(Some(&url), std::iter::empty()).unwrap();
-        assert_eq!(
-            policy.entry_url(HostId {
-                surface: SurfaceId::Reader,
-                host_epoch: 7
-            }),
-            "http://127.0.0.1:15341/vr-surface.html?surface=reader&host_epoch=7"
-        );
-        assert_eq!(
-            policy.route("GET", "http://127.0.0.1:15341/@vite/client"),
-            ResourceRoute::Network
-        );
-        for uri in [
-            "http://127.0.0.1:1420/src/main.tsx",
-            "http://localhost:15341/src/main.tsx",
-            "https://127.0.0.1:15341/src/main.tsx",
-            "http://127.0.0.1:15341@evil.invalid/a",
-        ] {
-            assert_eq!(policy.route("GET", uri), ResourceRoute::Reject(403));
-        }
-        assert!(
-            ResourcePolicy::new(
-                Some(&tauri::Url::parse("https://example.com/").unwrap()),
-                std::iter::empty()
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn embedded_resources_require_an_exact_asset_and_never_use_spa_fallback() {
-        let policy = ResourcePolicy::new(
-            None,
-            [
-                "vr-surface.html",
-                "index.html",
-                "assets/surface.js",
-                "assets/surface.css",
-                "tests/fixture.js",
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        )
-        .unwrap();
-        let route =
-            |method, path| policy.route(method, &format!("https://vrcs-surface.invalid{path}"));
-        assert_eq!(
-            route("GET", "/vr-surface.html?surface=reader&host_epoch=1"),
-            ResourceRoute::Asset("vr-surface.html".into())
-        );
-        assert_eq!(
-            route("HEAD", "/assets/surface.css"),
-            ResourceRoute::Asset("assets/surface.css".into())
-        );
-        assert_eq!(
-            route("GET", "/assets/missing.js"),
-            ResourceRoute::Reject(404)
-        );
-        assert_eq!(
-            route("POST", "/assets/surface.js"),
-            ResourceRoute::Reject(405)
-        );
-        for path in [
-            "/index.html",
-            "/tests/fixture.js",
-            "/assets/../vr-surface.html",
-            "/assets/%2e%2e/vr-surface.html",
-            "/%2561ssets/surface.js",
-            "/assets\\surface.js",
-        ] {
-            assert_eq!(
-                route("GET", path),
-                ResourceRoute::Reject(403),
-                "accepted {path}"
-            );
-        }
-        assert_eq!(
-            policy.route("GET", "file:///assets/surface.js"),
-            ResourceRoute::Reject(403)
-        );
-        assert_eq!(
-            policy.route("GET", "https://example.com/assets/surface.js"),
-            ResourceRoute::Reject(403)
-        );
-    }
-
     #[cfg(any(windows, linux_vr))]
     #[test]
     fn menu_same_layout_detects_photo_gesture_visibility_changes() {
@@ -1332,6 +891,7 @@ mod tests {
             ui: Default::default(),
             controls,
             hold_progress: None,
+            edit_mode: None,
         };
         assert!(view(shown.clone()).same_layout(&view(shown.clone())));
         assert!(!view(shown).same_layout(&view(hidden)));

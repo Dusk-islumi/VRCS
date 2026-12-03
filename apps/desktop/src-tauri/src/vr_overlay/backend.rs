@@ -29,7 +29,7 @@ mod platform {
     use vrcs_core::VrOcrWristConfig;
     use vrcs_core::{VrOverlayHeadsetConfig, VrOverlayWristConfig};
 
-    use super::{ControllerBinding, CursorTarget, OverlayKind, RayHit, menu_config};
+    use super::{ControllerBinding, CursorTarget, OverlayKind, RayHit};
     #[cfg(windows)]
     use crate::vr_overlay::d3d11_texture::{Device, Readback};
     use crate::vr_overlay::dashboard::{
@@ -37,8 +37,9 @@ mod platform {
     };
     #[cfg(windows)]
     use crate::vr_overlay::ocr_capture::{
-        EyeCapture, OCR_MOVEMENT_LIMIT_M, StereoCapture, center_bounds, crop_projection,
-        pose_within_translation_limit_m, projection_from_openvr,
+        CaptureMotion, EyeCapture, OCR_MOVEMENT_LIMIT_M, OCR_ROTATION_LIMIT_DEG, StereoCapture,
+        center_bounds, crop_projection, epipolar_crop_bounds, pose_within_capture_limit,
+        projection_from_openvr,
     };
     #[cfg(windows)]
     use crate::vr_overlay::pose::SpaceId;
@@ -49,9 +50,7 @@ mod platform {
     use crate::vr_overlay::{cursor, ocr_input, transform};
     use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
-    #[cfg(windows)]
-    type SurfaceCapture = crate::vr_overlay::surface::windows_wgc::Capture;
-    #[cfg(linux_vr)]
+    #[cfg(any(windows, linux_vr))]
     type SurfaceCapture = crate::vr_overlay::surface::frame::Capture;
 
     type TipPoseMap = HashMap<(u32, u64), Option<[[f32; 4]; 3]>>;
@@ -119,6 +118,7 @@ mod platform {
         headset: Option<OverlayHandle>,
         wrist: Option<OverlayHandle>,
         wrist_menu: Option<OverlayHandle>,
+        edit_toolbar: Option<OverlayHandle>,
         tracking_reset: bool,
         ocr_wrist: Option<OverlayHandle>,
         #[cfg(windows)]
@@ -128,14 +128,14 @@ mod platform {
         #[cfg(windows)]
         ocr_frame: Option<OverlayHandle>,
         #[cfg(windows)]
-        ocr_result: Option<OverlayHandle>,
+        ocr_results: [Option<OcrResultSlot>; crate::vr_overlay::ocr_plane::MAX_OCR_PLANES],
         dashboard: DashboardOverlay,
-        states: [SubmittedState; 9],
+        states: [SubmittedState; 10],
         ocr_input: Option<ocr_input::OcrInput>,
         cursor: cursor::CursorOverlay,
         cursor_interval: Duration,
         // The backend also owns submitted textures, even if a caller resets its renderer.
-        surface_captures: [Option<Rc<RefCell<SurfaceCapture>>>; 9],
+        surface_captures: [Option<Rc<RefCell<SurfaceCapture>>>; 10],
     }
 
     #[cfg(windows)]
@@ -186,6 +186,13 @@ mod platform {
         interactive: Option<bool>,
         #[cfg(windows)]
         plane: Option<(crate::vr_overlay::ocr_plane::PlaneOverlay, i32)>,
+    }
+
+    #[cfg(windows)]
+    struct OcrResultSlot {
+        handle: OverlayHandle,
+        state: SubmittedState,
+        capture: Option<Rc<RefCell<SurfaceCapture>>>,
     }
 
     #[derive(Default)]
@@ -279,7 +286,7 @@ mod platform {
             table: &openvr_sys::VR_IVROverlay_FnTable,
             error: Option<&str>,
         ) -> Result<(), String> {
-            // Keep an error visible while the WebView retries in the background.
+            // Keep an error visible while the dashboard retries in the background.
             if error.is_none() && self.placeholder.is_some() {
                 return Ok(());
             }
@@ -359,9 +366,8 @@ mod platform {
     impl VrBackend {
         #[cfg(windows)]
         pub fn hide_ocr(&mut self) {
-            // Static WGC surfaces may not produce another frame when shown again.
             self.hide(OverlayKind::OcrFrame);
-            self.hide(OverlayKind::OcrResult);
+            self.hide_ocr_results_from(0);
         }
 
         pub fn ocr_tracking(&self) -> Result<([[f32; 4]; 3], u32, i32), String> {
@@ -509,7 +515,12 @@ mod platform {
             let (head, pid, origin) = self.ocr_tracking()?;
             if pid != pending.capture.scene_pid
                 || SpaceId(origin as u32) != pending.capture.origin
-                || !pose_within_translation_limit_m(pending.head, head, OCR_MOVEMENT_LIMIT_M)
+                || !pose_within_capture_limit(
+                    pending.head,
+                    head,
+                    OCR_MOVEMENT_LIMIT_M,
+                    OCR_ROTATION_LIMIT_DEG,
+                )
             {
                 return Err("Headset position or scene changed during capture; scan again".into());
             }
@@ -574,8 +585,27 @@ mod platform {
                 let release = compositor
                     .ReleaseMirrorTextureD3D11
                     .ok_or("D3D11 mirror release unavailable")?;
+                let motion = CaptureMotion {
+                    velocity_m_s: pose.vVelocity.v,
+                    angular_vel_rad_s: pose.vAngularVelocity.v,
+                };
+                let angular_speed = motion
+                    .angular_vel_rad_s
+                    .iter()
+                    .map(|v| v * v)
+                    .sum::<f32>()
+                    .sqrt();
+                if angular_speed > 0.35 {
+                    tracing::warn!(
+                        angular_speed_rad_s = angular_speed,
+                        "High head angular velocity during OCR capture"
+                    );
+                } else {
+                    tracing::debug!(angular_speed_rad_s = angular_speed, "OCR capture motion");
+                }
                 let mut eyes = Vec::new();
                 let mut readbacks = Vec::new();
+                let mut primary_full: Option<(EyeCapture, [u32; 4])> = None;
                 let eye_count = if config.display_mode == vrcs_core::VrOcrDisplayMode::Stereo {
                     2
                 } else {
@@ -600,26 +630,6 @@ mod platform {
                             }
                             Ok(mirror)
                         })?;
-                    let mut eye_pose: openvr_sys::TrackedDevicePose_t = std::mem::zeroed();
-                    if pose_fn(
-                        tracked_device_index::HMD.0,
-                        &mut eye_pose,
-                        std::ptr::null_mut(),
-                    ) != 0
-                        || !eye_pose.bPoseIsValid
-                        || !eye_pose.bDeviceIsConnected
-                    {
-                        return Err(
-                            "Headset tracking unavailable during capture; scan again".into()
-                        );
-                    }
-                    if !pose_within_translation_limit_m(
-                        pose.mDeviceToAbsoluteTracking.m,
-                        eye_pose.mDeviceToAbsoluteTracking.m,
-                        OCR_MOVEMENT_LIMIT_M,
-                    ) {
-                        return Err("Headset position changed during capture; scan again".into());
-                    }
                     let mut projection = [0.; 4];
                     system
                         .GetProjectionRaw
@@ -643,7 +653,7 @@ mod platform {
                         },
                         projection: projection_from_openvr(projection),
                         eye_to_head,
-                        head_pose: eye_pose.mDeviceToAbsoluteTracking.m,
+                        head_pose: pose.mDeviceToAbsoluteTracking.m,
                     };
                     if eye_capture
                         .projection
@@ -659,9 +669,21 @@ mod platform {
                     {
                         return Err("Invalid eye projection".into());
                     }
+                    let primary_ref = primary_full.as_ref();
                     let readback = device.begin_readback(index, view, |width, height| {
                         eye_capture.image.width = width;
                         eye_capture.image.height = height;
+                        if index == 1
+                            && let Some((primary, p_bounds)) = primary_ref
+                            && let Some(bounds) = epipolar_crop_bounds(
+                                primary,
+                                *p_bounds,
+                                &eye_capture,
+                                [width, height],
+                            )
+                        {
+                            return Ok(bounds);
+                        }
                         if let Some(selection) = selection {
                             selection
                                 .crop_bounds(&eye_capture)
@@ -671,6 +693,12 @@ mod platform {
                         }
                     })?;
                     let [left, top, right, bottom] = readback.bounds;
+                    if index == 0 {
+                        let mut full_cal = eye_capture.calibration();
+                        full_cal.image.width = readback.size[0];
+                        full_cal.image.height = readback.size[1];
+                        primary_full = Some((full_cal, readback.bounds));
+                    }
                     eye_capture.projection =
                         crop_projection(eye_capture.projection, readback.size, readback.bounds);
                     eye_capture.image.width = right - left;
@@ -678,6 +706,7 @@ mod platform {
                     eyes.push(eye_capture);
                     readbacks.push(readback);
                 }
+                device.flush();
                 let mut after: openvr_sys::TrackedDevicePose_t = std::mem::zeroed();
                 if pose_fn(
                     tracked_device_index::HMD.0,
@@ -686,10 +715,11 @@ mod platform {
                 ) != 0
                     || !after.bPoseIsValid
                     || !after.bDeviceIsConnected
-                    || !pose_within_translation_limit_m(
+                    || !pose_within_capture_limit(
                         pose.mDeviceToAbsoluteTracking.m,
                         after.mDeviceToAbsoluteTracking.m,
                         OCR_MOVEMENT_LIMIT_M,
+                        OCR_ROTATION_LIMIT_DEG,
                     )
                     || compositor
                         .GetLastFrameRenderer
@@ -714,6 +744,7 @@ mod platform {
                         scene_pid,
                         captured_at,
                         origin: SpaceId(origin as u32),
+                        motion,
                     },
                 });
                 Ok(())
@@ -817,6 +848,7 @@ mod platform {
                 headset: None,
                 wrist: None,
                 wrist_menu: None,
+                edit_toolbar: None,
                 tracking_reset: false,
                 ocr_wrist: None,
                 #[cfg(windows)]
@@ -826,7 +858,7 @@ mod platform {
                 #[cfg(windows)]
                 ocr_frame: None,
                 #[cfg(windows)]
-                ocr_result: None,
+                ocr_results: std::array::from_fn(|_| None),
                 dashboard: DashboardOverlay::default(),
                 states: std::array::from_fn(|_| SubmittedState::default()),
                 surface_captures: std::array::from_fn(|_| None),
@@ -921,12 +953,17 @@ mod platform {
             Ok(events)
         }
 
-        pub fn ensure_headset(&mut self, config: &VrOverlayHeadsetConfig) -> Result<(), String> {
+        pub fn ensure_headset(
+            &mut self,
+            config: &VrOverlayHeadsetConfig,
+            absolute_override: Option<([[f32; 4]; 3], i32)>,
+        ) -> Result<(), String> {
             if self.headset.is_none() {
                 let handle = self
                     .overlay
                     .create_overlay(HEADSET_KEY, HEADSET_NAME)
                     .map_err(|error| format!("Create headset overlay failed: {error:?}"))?;
+                configure_ocr_wrist_input(unsafe { &*self.raw_overlay }, handle)?;
                 self.headset = Some(handle);
             }
             let handle = self.headset.expect("headset overlay exists");
@@ -936,19 +973,71 @@ mod platform {
                     .map_err(|error| format!("Configure headset overlay failed: {error:?}"))?;
                 self.state_mut(OverlayKind::Headset).width_m = Some(config.width_m);
             }
-            let raw_matrix = transform::headset(config);
-            let target_transform =
-                OverlayTransform::DeviceRelative(tracked_device_index::HMD.0, raw_matrix);
-            if self.state(OverlayKind::Headset).transform != Some(target_transform) {
-                let matrix = Matrix3x4(raw_matrix);
+            if let Some((pose, origin)) = absolute_override {
+                let target_transform = OverlayTransform::Absolute(origin, pose);
+                if self.state(OverlayKind::Headset).transform != Some(target_transform) {
+                    let mut matrix = openvr_sys::HmdMatrix34_t { m: pose };
+                    check_wrist_input(unsafe {
+                        (*self.raw_overlay)
+                            .SetOverlayTransformAbsolute
+                            .ok_or("Absolute overlays unavailable")?(
+                            handle.0,
+                            origin as _,
+                            &mut matrix,
+                        )
+                    })?;
+                    self.state_mut(OverlayKind::Headset).transform = Some(target_transform);
+                }
+            } else {
+                let raw_matrix = transform::headset(config);
+                let target_transform =
+                    OverlayTransform::DeviceRelative(tracked_device_index::HMD.0, raw_matrix);
+                if self.state(OverlayKind::Headset).transform != Some(target_transform) {
+                    let matrix = Matrix3x4(raw_matrix);
+                    self.overlay
+                        .set_transform_tracked_device_relative(
+                            handle,
+                            tracked_device_index::HMD,
+                            &matrix,
+                        )
+                        .map_err(|error| format!("Position headset overlay failed: {error:?}"))?;
+                    self.state_mut(OverlayKind::Headset).transform = Some(target_transform);
+                }
+            }
+            Ok(())
+        }
+
+        pub fn ensure_edit_toolbar(
+            &mut self,
+            pose: [[f32; 4]; 3],
+            origin: i32,
+        ) -> Result<(), String> {
+            if self.edit_toolbar.is_none() {
+                let handle = self
+                    .overlay
+                    .create_overlay("org.vrcs.overlay.edit.toolbar\0", "VRCS Layout Edit\0")
+                    .map_err(|e| format!("Create layout edit toolbar failed: {e:?}"))?;
+                configure_ocr_wrist_input(unsafe { &*self.raw_overlay }, handle)?;
+                self.edit_toolbar = Some(handle);
+            }
+            let handle = self.edit_toolbar.expect("edit toolbar overlay");
+            if self.state(OverlayKind::EditToolbar).width_m != Some(0.64) {
                 self.overlay
-                    .set_transform_tracked_device_relative(
-                        handle,
-                        tracked_device_index::HMD,
-                        &matrix,
+                    .set_width(handle, 0.64)
+                    .map_err(|e| format!("Set edit toolbar width failed: {e:?}"))?;
+                self.state_mut(OverlayKind::EditToolbar).width_m = Some(0.64);
+            }
+            let target_transform = OverlayTransform::Absolute(origin, pose);
+            if self.state(OverlayKind::EditToolbar).transform != Some(target_transform) {
+                let mut matrix = openvr_sys::HmdMatrix34_t { m: pose };
+                check_wrist_input(unsafe {
+                    (*self.raw_overlay)
+                        .SetOverlayTransformAbsolute
+                        .ok_or("Absolute overlays unavailable")?(
+                        handle.0, origin as _, &mut matrix
                     )
-                    .map_err(|error| format!("Position headset overlay failed: {error:?}"))?;
-                self.state_mut(OverlayKind::Headset).transform = Some(target_transform);
+                })?;
+                self.state_mut(OverlayKind::EditToolbar).transform = Some(target_transform);
             }
             Ok(())
         }
@@ -1025,27 +1114,17 @@ mod platform {
             plane: &crate::vr_overlay::ocr_plane::PlaneOverlay,
             origin: i32,
         ) -> Result<(), String> {
-            let (slot, key, name) = match kind {
-                OverlayKind::OcrFrame => (
-                    &mut self.ocr_frame,
-                    "org.vrcs.overlay.ocr.frame\0",
-                    "VRCS OCR Frame\0",
-                ),
-                OverlayKind::OcrResult => (
-                    &mut self.ocr_result,
-                    "org.vrcs.overlay.ocr.result\0",
-                    "VRCS OCR Translation\0",
-                ),
-                _ => return Err("Invalid OCR overlay kind".into()),
-            };
-            if slot.is_none() {
-                *slot = Some(
+            if kind != OverlayKind::OcrFrame {
+                return Err("Invalid OCR overlay kind".into());
+            }
+            if self.ocr_frame.is_none() {
+                self.ocr_frame = Some(
                     self.overlay
-                        .create_overlay(key, name)
+                        .create_overlay("org.vrcs.overlay.ocr.frame\0", "VRCS OCR Frame\0")
                         .map_err(|error| format!("Create OCR overlay failed: {error:?}"))?,
                 );
             }
-            let handle = slot.expect("OCR overlay exists");
+            let handle = self.ocr_frame.expect("OCR overlay exists");
             if self
                 .state(kind)
                 .plane
@@ -1075,11 +1154,174 @@ mod platform {
             Ok(())
         }
 
+        #[cfg(windows)]
+        pub fn ensure_ocr_result_plane(
+            &mut self,
+            slot_idx: usize,
+            plane: &crate::vr_overlay::ocr_plane::PlaneOverlay,
+            origin: i32,
+        ) -> Result<(), String> {
+            let slot = self
+                .ocr_results
+                .get_mut(slot_idx)
+                .ok_or("Invalid OCR result slot")?;
+            if slot.is_none() {
+                let key = format!("org.vrcs.overlay.ocr.result.{slot_idx}\0");
+                let handle = self
+                    .overlay
+                    .create_overlay(&key, "VRCS OCR Translation\0")
+                    .map_err(|error| format!("Create OCR result overlay failed: {error:?}"))?;
+                *slot = Some(OcrResultSlot {
+                    handle,
+                    state: SubmittedState::default(),
+                    capture: None,
+                });
+            }
+            let entry = slot.as_mut().expect("OCR result slot exists");
+            if entry
+                .state
+                .plane
+                .as_ref()
+                .is_some_and(|(current, space)| current == plane && *space == origin)
+            {
+                return Ok(());
+            }
+            self.overlay
+                .set_width(entry.handle, plane.width_m)
+                .map_err(|error| format!("Configure OCR result width failed: {error:?}"))?;
+            self.overlay
+                .set_texel_aspect(entry.handle, plane.texel_aspect)
+                .map_err(|error| format!("Configure OCR result aspect failed: {error:?}"))?;
+            let mut matrix = openvr_sys::HmdMatrix34_t { m: plane.pose };
+            let error = unsafe {
+                (*self.raw_overlay)
+                    .SetOverlayTransformAbsolute
+                    .ok_or("OCR absolute overlays are unavailable")?(
+                    entry.handle.0,
+                    origin,
+                    &mut matrix,
+                )
+            };
+            if error != openvr_sys::EVROverlayError_VROverlayError_None {
+                return Err(format!("Position OCR result overlay failed: {error}"));
+            }
+            entry.state.plane = Some((plane.clone(), origin));
+            Ok(())
+        }
+
+        #[cfg(windows)]
+        pub fn upload_ocr_result_plane(
+            &mut self,
+            slot_idx: usize,
+            frame: &crate::vr_overlay::surface::frame::Captured,
+            capture: Rc<RefCell<SurfaceCapture>>,
+        ) -> Result<(), String> {
+            let entry = self
+                .ocr_results
+                .get_mut(slot_idx)
+                .and_then(|s| s.as_mut())
+                .ok_or("OCR result overlay is not created")?;
+            if entry
+                .capture
+                .as_ref()
+                .is_some_and(|current| !Rc::ptr_eq(current, &capture))
+            {
+                clear_surface_reference(
+                    unsafe { &*self.raw_overlay },
+                    Some(entry.handle),
+                    &mut entry.capture,
+                )?;
+            }
+            submit_shared_texture_checked(
+                self.raw_overlay,
+                entry.handle,
+                frame.shared_handle as *mut std::ffi::c_void,
+                &mut entry.state.premultiplied,
+            )?;
+            entry.capture = Some(capture);
+            Ok(())
+        }
+
+        #[cfg(windows)]
+        pub fn set_ocr_result_opacity(
+            &mut self,
+            slot_idx: usize,
+            opacity: f32,
+        ) -> Result<(), String> {
+            let opacity = opacity.clamp(0.0, 1.0);
+            let entry = self
+                .ocr_results
+                .get_mut(slot_idx)
+                .and_then(|s| s.as_mut())
+                .ok_or("OCR result overlay is not created")?;
+            if entry.state.opacity == Some(opacity) {
+                return Ok(());
+            }
+            self.overlay
+                .set_opacity(entry.handle, opacity)
+                .map_err(|error| format!("Set OCR result opacity failed: {error:?}"))?;
+            entry.state.opacity = Some(opacity);
+            Ok(())
+        }
+
+        #[cfg(windows)]
+        pub fn show_ocr_result_plane(&mut self, slot_idx: usize) -> Result<(), String> {
+            let entry = self
+                .ocr_results
+                .get_mut(slot_idx)
+                .and_then(|s| s.as_mut())
+                .ok_or("OCR result overlay is not created")?;
+            if entry.state.visible {
+                return Ok(());
+            }
+            self.overlay
+                .set_visibility(entry.handle, true)
+                .map_err(|error| format!("Show OCR result overlay failed: {error:?}"))?;
+            entry.state.visible = true;
+            Ok(())
+        }
+
+        #[cfg(windows)]
+        pub fn hide_ocr_results_from(&mut self, start_slot: usize) {
+            for entry in self.ocr_results.iter_mut().skip(start_slot).flatten() {
+                if entry.state.visible && self.overlay.set_visibility(entry.handle, false).is_ok() {
+                    entry.state.visible = false;
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        pub fn clear_ocr_results(&mut self) {
+            let table = unsafe { &*self.raw_overlay };
+            for slot in &mut self.ocr_results {
+                let Some(mut entry) = slot.take() else {
+                    continue;
+                };
+                if entry.state.visible {
+                    let _ = self.overlay.set_visibility(entry.handle, false);
+                }
+                if clear_surface_reference(table, Some(entry.handle), &mut entry.capture).is_err() {
+                    *slot = Some(entry);
+                    continue;
+                }
+                unsafe {
+                    if let Some(destroy) = table.DestroyOverlay {
+                        let _ = destroy(entry.handle.0);
+                    }
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        pub fn any_ocr_result_visible(&self) -> bool {
+            self.ocr_results.iter().flatten().any(|s| s.state.visible)
+        }
+
         pub fn ensure_wrist(
             &mut self,
             config: &VrOverlayWristConfig,
         ) -> Result<ControllerBinding, String> {
-            self.ensure_controller_overlay(OverlayKind::Wrist, config)
+            self.ensure_controller_overlay(OverlayKind::Wrist, config, transform::wrist(config))
         }
 
         #[cfg(windows)]
@@ -1088,8 +1330,12 @@ mod platform {
             config: &VrOcrWristConfig,
             interactive: bool,
         ) -> Result<ControllerBinding, String> {
-            let binding =
-                self.ensure_controller_overlay(OverlayKind::OcrWrist, &config.overlay_config())?;
+            let wrist_cfg = config.overlay_config();
+            let binding = self.ensure_controller_overlay(
+                OverlayKind::OcrWrist,
+                &wrist_cfg,
+                transform::wrist(&wrist_cfg),
+            )?;
             if binding.available {
                 if self.state(OverlayKind::OcrWrist).interactive.is_none() {
                     configure_ocr_wrist_input(
@@ -1102,6 +1348,54 @@ mod platform {
             Ok(binding)
         }
 
+        #[cfg(windows)]
+        pub fn ensure_ocr_wrist_world(
+            &mut self,
+            origin: i32,
+            pose: [[f32; 4]; 3],
+            width_m: f32,
+            interactive: bool,
+        ) -> Result<(), String> {
+            self.ocr_wrist_device = None;
+            if self.ocr_wrist.is_none() {
+                let handle = self
+                    .overlay
+                    .create_overlay("org.vrcs.overlay.ocr.wrist\0", "VRCS OCR Reader\0")
+                    .map_err(|error| format!("Create wrist overlay failed: {error:?}"))?;
+                configure_ocr_wrist_input(unsafe { &*self.raw_overlay }, handle)?;
+                self.ocr_wrist = Some(handle);
+            }
+            let handle = self.ocr_wrist.expect("OCR wrist overlay exists");
+            if self.state(OverlayKind::OcrWrist).interactive.is_none() {
+                configure_ocr_wrist_input(unsafe { &*self.raw_overlay }, handle)?;
+            }
+            self.state_mut(OverlayKind::OcrWrist).interactive = Some(interactive);
+            if self.state(OverlayKind::OcrWrist).width_m != Some(width_m) {
+                self.overlay
+                    .set_width(handle, width_m)
+                    .map_err(|error| format!("Configure OCR world card width failed: {error:?}"))?;
+                self.state_mut(OverlayKind::OcrWrist).width_m = Some(width_m);
+            }
+            let target_transform = OverlayTransform::Absolute(origin, pose);
+            if self.state(OverlayKind::OcrWrist).transform != Some(target_transform) {
+                let mut matrix = openvr_sys::HmdMatrix34_t { m: pose };
+                let error = unsafe {
+                    (*self.raw_overlay)
+                        .SetOverlayTransformAbsolute
+                        .ok_or("OCR absolute overlays are unavailable")?(
+                        handle.0,
+                        origin,
+                        &mut matrix,
+                    )
+                };
+                if error != openvr_sys::EVROverlayError_VROverlayError_None {
+                    return Err(format!("Position OCR world card failed: {error}"));
+                }
+                self.state_mut(OverlayKind::OcrWrist).transform = Some(target_transform);
+            }
+            Ok(())
+        }
+
         pub fn ocr_wrist_on_same_hand(&self, config: &VrOverlayWristConfig) -> bool {
             self.system
                 .tracked_device_index_for_controller_role(controller_role(config).1)
@@ -1112,6 +1406,7 @@ mod platform {
             &mut self,
             kind: OverlayKind,
             config: &VrOverlayWristConfig,
+            raw_matrix: [[f32; 4]; 3],
         ) -> Result<ControllerBinding, String> {
             let (role_name, role) = controller_role(config);
             let Some(device) = self.system.tracked_device_index_for_controller_role(role) else {
@@ -1162,7 +1457,6 @@ mod platform {
                     .map_err(|error| format!("Configure wrist overlay failed: {error:?}"))?;
                 self.state_mut(kind).width_m = Some(config.width_m);
             }
-            let raw_matrix = transform::wrist(config);
             let target_transform = OverlayTransform::DeviceRelative(device.0, raw_matrix);
             if self.state(kind).transform != Some(target_transform) {
                 let matrix = Matrix3x4(raw_matrix);
@@ -1291,9 +1585,16 @@ mod platform {
             (Some(device.0), angle)
         }
 
-        pub fn ensure_wrist_menu(&mut self, hand: &str) -> Result<(), String> {
+        pub fn ensure_wrist_menu(
+            &mut self,
+            config: &vrcs_core::VrOverlayWristMenuConfig,
+        ) -> Result<(), String> {
             if self
-                .ensure_controller_overlay(OverlayKind::WristMenu, &menu_config(hand))?
+                .ensure_controller_overlay(
+                    OverlayKind::WristMenu,
+                    &super::menu_wrist_config(config),
+                    transform::wrist_menu(config),
+                )?
                 .available
             {
                 Ok(())
@@ -1380,10 +1681,12 @@ mod platform {
             let handle = self.handle(kind)?;
             let (pose, origin) = ray;
             let size = match kind {
+                OverlayKind::Headset => SurfaceId::Headset.size(),
                 OverlayKind::WristMenu => SurfaceId::Menu.size(),
                 OverlayKind::Wrist => SurfaceId::Dialogue.size(),
                 OverlayKind::OcrWrist => SurfaceId::Reader.size(),
                 OverlayKind::PlayerAudio => SurfaceId::PlayerAudio.size(),
+                OverlayKind::EditToolbar => SurfaceId::EditToolbar.size(),
                 _ => return None,
             };
             wrist_ray_hit(unsafe { &*self.raw_overlay }, handle, origin, pose, size)
@@ -1419,16 +1722,10 @@ mod platform {
             self.cursor.hide(api)
         }
 
+        #[cfg(windows)]
         pub fn surface_adapter_index(&self) -> Result<u32, String> {
-            #[cfg(windows)]
-            {
-                self.adapter_index
-                    .map_or_else(|| dxgi_adapter_index_from(self.raw_system), Ok)
-            }
-            #[cfg(linux_vr)]
-            {
-                Ok(0)
-            }
+            self.adapter_index
+                .map_or_else(|| dxgi_adapter_index_from(self.raw_system), Ok)
         }
 
         pub fn has_surface_texture(&self, kind: OverlayKind) -> bool {
@@ -1578,14 +1875,16 @@ mod platform {
                 OverlayKind::Headset,
                 OverlayKind::Wrist,
                 OverlayKind::WristMenu,
+                OverlayKind::EditToolbar,
                 OverlayKind::OcrWrist,
                 OverlayKind::OcrProgress,
                 OverlayKind::PlayerAudio,
                 OverlayKind::OcrFrame,
-                OverlayKind::OcrResult,
             ] {
                 self.hide(kind);
             }
+            #[cfg(windows)]
+            self.hide_ocr_results_from(0);
         }
 
         pub fn close_dashboard(&mut self) {
@@ -1611,6 +1910,7 @@ mod platform {
                 OverlayKind::Headset => self.headset,
                 OverlayKind::Wrist => self.wrist,
                 OverlayKind::WristMenu => self.wrist_menu,
+                OverlayKind::EditToolbar => self.edit_toolbar,
                 OverlayKind::OcrWrist => self.ocr_wrist,
                 OverlayKind::PlayerAudio => self.player_audio,
                 OverlayKind::Dashboard => self.dashboard.main(),
@@ -1619,7 +1919,7 @@ mod platform {
                 #[cfg(windows)]
                 OverlayKind::OcrFrame => self.ocr_frame,
                 #[cfg(windows)]
-                OverlayKind::OcrResult => self.ocr_result,
+                OverlayKind::OcrResult => None,
                 #[cfg(not(windows))]
                 OverlayKind::OcrProgress | OverlayKind::OcrFrame | OverlayKind::OcrResult => None,
             }
@@ -1642,6 +1942,7 @@ mod platform {
                 OverlayKind::Headset => self.headset.take(),
                 OverlayKind::Wrist => self.wrist.take(),
                 OverlayKind::WristMenu => self.wrist_menu.take(),
+                OverlayKind::EditToolbar => self.edit_toolbar.take(),
                 OverlayKind::OcrWrist => {
                     self.ocr_wrist_device = None;
                     self.ocr_wrist.take()
@@ -1656,7 +1957,7 @@ mod platform {
                 #[cfg(windows)]
                 OverlayKind::OcrProgress => self.ocr_progress.take(),
                 #[cfg(windows)]
-                OverlayKind::OcrResult => self.ocr_result.take(),
+                OverlayKind::OcrResult => None,
                 #[cfg(not(windows))]
                 OverlayKind::OcrFrame | OverlayKind::OcrProgress | OverlayKind::OcrResult => None,
             };
@@ -1683,11 +1984,13 @@ mod platform {
             self.destroy(OverlayKind::Headset);
             self.destroy(OverlayKind::Wrist);
             self.destroy(OverlayKind::WristMenu);
+            self.destroy(OverlayKind::EditToolbar);
             self.destroy(OverlayKind::OcrWrist);
             self.destroy(OverlayKind::OcrProgress);
             self.destroy(OverlayKind::PlayerAudio);
             self.destroy(OverlayKind::OcrFrame);
-            self.destroy(OverlayKind::OcrResult);
+            #[cfg(windows)]
+            self.clear_ocr_results();
             self.destroy(OverlayKind::Dashboard);
             self.cursor.destroy(unsafe { &*self.raw_overlay });
             // Detach while graphics resources are still alive; keep the desktop process running.
@@ -2548,7 +2851,11 @@ mod platform {
         pub fn connect() -> Result<Self, String> {
             Err("VR Overlay is not available on this platform".into())
         }
-        pub fn ensure_headset(&mut self, _: &VrOverlayHeadsetConfig) -> Result<(), String> {
+        pub fn ensure_headset(
+            &mut self,
+            _: &VrOverlayHeadsetConfig,
+            _: Option<([[f32; 4]; 3], i32)>,
+        ) -> Result<(), String> {
             Err("VR Overlay is not available on this platform".into())
         }
         pub fn hide(&mut self, _: OverlayKind) {}
@@ -2716,8 +3023,24 @@ impl Backend {
     pub fn ensure_headset(
         &mut self,
         config: &vrcs_core::VrOverlayHeadsetConfig,
+        absolute_override: Option<(Pose, SpaceId)>,
     ) -> Result<(), String> {
-        backend_mut!(self, ensure_headset(config))
+        #[cfg(any(windows, linux_vr))]
+        {
+            match &mut self.inner {
+                Inner::Vr(vr) => vr.ensure_headset(
+                    config,
+                    absolute_override.map(|(pose, space)| (pose, space.0 as i32)),
+                ),
+                #[cfg(all(linux_vr, target_arch = "x86_64"))]
+                Inner::Xr(xr) => xr.ensure_headset(config, absolute_override),
+            }
+        }
+        #[cfg(all(not(windows), not(linux_vr)))]
+        {
+            let _ = absolute_override;
+            backend_mut!(self, ensure_headset(config, None))
+        }
     }
 
     pub fn hide(&mut self, kind: OverlayKind) {
@@ -2767,6 +3090,7 @@ impl Backend {
 
 #[cfg(any(windows, linux_vr))]
 impl Backend {
+    #[cfg(windows)]
     pub fn surface_adapter_index(&self) -> Result<u32, String> {
         backend_ref!(self, surface_adapter_index())
     }
@@ -2778,8 +3102,19 @@ impl Backend {
         backend_mut!(self, ensure_wrist(config))
     }
 
-    pub fn ensure_wrist_menu(&mut self, hand: &str) -> Result<(), String> {
-        backend_mut!(self, ensure_wrist_menu(hand))
+    pub fn ensure_wrist_menu(
+        &mut self,
+        config: &vrcs_core::VrOverlayWristMenuConfig,
+    ) -> Result<(), String> {
+        backend_mut!(self, ensure_wrist_menu(config))
+    }
+
+    pub fn ensure_edit_toolbar(&mut self, pose: Pose, space: SpaceId) -> Result<(), String> {
+        match &mut self.inner {
+            Inner::Vr(vr) => vr.ensure_edit_toolbar(pose, space.0 as i32),
+            #[cfg(all(linux_vr, target_arch = "x86_64"))]
+            Inner::Xr(xr) => xr.ensure_edit_toolbar(pose, space),
+        }
     }
 
     pub fn ensure_world_wrist(
@@ -3064,6 +3399,45 @@ impl Backend {
         self.vr().ensure_ocr_plane(kind, plane, space.0 as i32)
     }
 
+    pub fn ensure_ocr_result_plane(
+        &mut self,
+        slot: usize,
+        plane: &crate::vr_overlay::ocr_plane::PlaneOverlay,
+        space: SpaceId,
+    ) -> Result<(), String> {
+        self.vr()
+            .ensure_ocr_result_plane(slot, plane, space.0 as i32)
+    }
+
+    pub fn upload_ocr_result_plane(
+        &mut self,
+        slot: usize,
+        frame: &crate::vr_overlay::surface::frame::Captured,
+        capture: std::rc::Rc<std::cell::RefCell<crate::vr_overlay::surface::frame::Capture>>,
+    ) -> Result<(), String> {
+        self.vr().upload_ocr_result_plane(slot, frame, capture)
+    }
+
+    pub fn set_ocr_result_opacity(&mut self, slot: usize, opacity: f32) -> Result<(), String> {
+        self.vr().set_ocr_result_opacity(slot, opacity)
+    }
+
+    pub fn show_ocr_result_plane(&mut self, slot: usize) -> Result<(), String> {
+        self.vr().show_ocr_result_plane(slot)
+    }
+
+    pub fn hide_ocr_results_from(&mut self, start_slot: usize) {
+        self.vr().hide_ocr_results_from(start_slot);
+    }
+
+    pub fn clear_ocr_results(&mut self) {
+        self.vr().clear_ocr_results();
+    }
+
+    pub fn any_ocr_result_visible(&self) -> bool {
+        self.vr_ref().any_ocr_result_visible()
+    }
+
     pub fn ensure_ocr_wrist(
         &mut self,
         config: &vrcs_core::VrOcrWristConfig,
@@ -3071,20 +3445,34 @@ impl Backend {
     ) -> Result<ControllerBinding, String> {
         self.vr().ensure_ocr_wrist(config, interactive)
     }
+
+    pub fn ensure_ocr_wrist_world(
+        &mut self,
+        origin: SpaceId,
+        pose: [[f32; 4]; 3],
+        width_m: f32,
+        interactive: bool,
+    ) -> Result<(), String> {
+        self.vr()
+            .ensure_ocr_wrist_world(origin.0 as i32, pose, width_m, interactive)
+    }
 }
 
 #[cfg(any(windows, linux_vr))]
-pub fn menu_config(hand: &str) -> vrcs_core::VrOverlayWristConfig {
+pub fn menu_wrist_config(
+    config: &vrcs_core::VrOverlayWristMenuConfig,
+) -> vrcs_core::VrOverlayWristConfig {
+    let (pitch_deg, yaw_deg, roll_deg, translation) =
+        super::transform::decompose(super::transform::wrist_menu(config));
     vrcs_core::VrOverlayWristConfig {
-        hand: hand.into(),
-        width_m: 0.225,
-        // Keep the bottom capsule at its original anchor as the texture extends upward.
-        offset_x_m: 0.0,
-        offset_y_m: 0.06,
-        offset_z_m: 0.09,
-        pitch_deg: -90.0,
-        yaw_deg: 0.0,
-        roll_deg: 0.0,
+        hand: config.hand.clone(),
+        width_m: config.width_m,
+        offset_x_m: translation[0],
+        offset_y_m: translation[1],
+        offset_z_m: translation[2],
+        pitch_deg,
+        yaw_deg,
+        roll_deg,
         ..Default::default()
     }
 }
@@ -3093,14 +3481,17 @@ pub fn menu_config(hand: &str) -> vrcs_core::VrOverlayWristConfig {
 #[test]
 fn expanded_menu_keeps_quick_buttons_at_the_original_wrist_anchor() {
     for hand in ["left", "right"] {
-        let config = menu_config(hand);
+        let config = menu_wrist_config(&vrcs_core::VrOverlayWristMenuConfig {
+            hand: hand.into(),
+            ..Default::default()
+        });
         assert_eq!(config.hand, hand);
         assert_eq!(config.pitch_deg, -90.0);
         assert!((config.width_m / 1280.0 - 0.18 / 1024.0).abs() < 0.000001);
         // Overlay -Y maps to controller +Z at pitch -90 degrees.
         let capsule_z = config.offset_z_m + (1152.0 - 640.0) * config.width_m / 1280.0;
         assert!((capsule_z - 0.18).abs() < 0.000001);
-        assert_eq!(config.offset_y_m, 0.06);
+        assert!((config.offset_y_m - 0.06).abs() < 0.000001);
     }
 }
 
@@ -3111,6 +3502,7 @@ pub enum OverlayKind {
     Headset,
     Wrist,
     WristMenu,
+    EditToolbar,
     OcrWrist,
     OcrProgress,
     OcrFrame,

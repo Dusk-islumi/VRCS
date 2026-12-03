@@ -1,5 +1,5 @@
-//! HTTP/WebSocket 服务层，端点与 JSON 形状对齐 Python 版 `app/main.py`。
-//! 数据面、音频识别管线与管理端点。
+//! HTTP/WebSocket server layer.
+//! Exposes data-plane, audio recognition pipeline, and management endpoints.
 
 mod anki;
 pub(crate) mod capabilities;
@@ -43,6 +43,8 @@ use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::yomitan;
 
+pub(crate) use chatbox::osc_inbound_callback;
+pub(crate) use conversations::archive_active_conversation;
 pub(crate) use runtime::{
     AppState, CaptureContext, CaptureRuntime, CaptureRuntimeInput, ConfigRuntime,
     ConfigRuntimeInput, ContentServices, ContentServicesInput, ContentState, HealthContext,
@@ -129,7 +131,7 @@ where
     .map_err(|error| AppError::internal(format!("Database task exited unexpectedly: {error}")))?
 }
 
-/// 简单的常时间比较，避免 token 比较的时序侧信道
+/// Constant-time comparison to avoid timing side channels when checking tokens.
 fn token_eq(a: &str, b: &str) -> bool {
     if a.len() != b.len() {
         return false;
@@ -145,7 +147,7 @@ async fn authenticate(
     request: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    // 浏览器 WebSocket 不能自定义 Authorization 头；/ws 在处理器中校验 query token。
+    // Browser WebSockets cannot send custom `Authorization` headers; `/ws` validates the query token in its handler.
     if request.method() != Method::OPTIONS && request.uri().path() != "/ws" {
         let supplied = request
             .headers()
@@ -184,6 +186,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/capture/start", post(capture::capture_start))
         .route("/api/capture/stop", post(capture::capture_stop))
         .route(
+            "/api/capture/network/start",
+            post(capture::network_capture_start),
+        )
+        .route(
+            "/api/capture/network/stop",
+            post(capture::network_capture_stop),
+        )
+        .route(
             "/api/audio/microphone-test/start",
             post(capture::microphone_test_start),
         )
@@ -196,6 +206,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/unitext/clear", post(osc::clear_unitext))
         .route("/api/chatbox/preview", post(chatbox::preview))
         .route("/api/chatbox/messages", post(chatbox::send))
+        .route(
+            "/api/chatbox/preferences",
+            get(chatbox::get_preferences).put(chatbox::update_preferences),
+        )
         .route(
             "/api/subtitles",
             get(dictionary::subtitle_history).delete(storage::clear_subtitle_history),
@@ -433,15 +447,36 @@ async fn health(State(state): State<HealthContext>) -> Json<Value> {
             pipeline.last_error(),
         )
     };
-    let (network_running, player_audio, vrchat_chatbox, mut network_players) = {
+    let capture_requested = state
+        .capture
+        .capture_requested
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let network_capture_requested = state
+        .capture
+        .network_capture_requested
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let (
+        network_running,
+        network_capture_running,
+        network_capture,
+        player_audio,
+        vrchat_chatbox,
+        mut network_players,
+    ) = {
         let network = state.capture.network_session.lock().await;
-        let voice = network.voice_status();
-        let text = network.chatbox_status();
-        let players = network.roster();
+        let running = network.running();
+        let (net_status, voice, text, players) = network.health_snapshot();
         let receiving_text = text
             .as_ref()
             .is_some_and(|status| status.phase != "failed" && status.phase != "stopped");
-        (network.running() && receiving_text, voice, text, players)
+        (
+            capture_requested && running && receiving_text,
+            running,
+            net_status,
+            voice,
+            text,
+            players,
+        )
     };
     crate::mod_ext::server::enrich_health_players(&state, &mut network_players);
     let (microphone_running, microphone_device, microphone_error) = {
@@ -458,11 +493,13 @@ async fn health(State(state): State<HealthContext>) -> Json<Value> {
     };
     let last_error = speaker_error.or(microphone_error).or(asr_error);
     let osc = state.integrations.osc.status();
+    let osc_inbound = state
+        .integrations
+        .osc_inbound_status
+        .read()
+        .expect("OSC inbound status lock")
+        .clone();
     let unitext = state.integrations.unitext.status();
-    let capture_requested = state
-        .capture
-        .capture_requested
-        .load(std::sync::atomic::Ordering::SeqCst);
     let vrchat_mute_sync = state.integrations.vrchat_mute_sync.status();
     let language_session = state
         .config
@@ -477,6 +514,9 @@ async fn health(State(state): State<HealthContext>) -> Json<Value> {
         "config_schema": config_schema,
         "capture_running": speaker_running || microphone_running || network_running,
         "capture_requested": capture_requested,
+        "network_capture_requested": network_capture_requested,
+        "network_capture_running": network_capture_running,
+        "network_capture": network_capture,
         "microphone_capture_state": if capture_requested && microphone_enabled
             && vrchat_mute_sync.muted == Some(true) {
             "paused_vrchat_muted"
@@ -498,6 +538,7 @@ async fn health(State(state): State<HealthContext>) -> Json<Value> {
         "vad_model_version": vad_model_version,
         "last_error": last_error,
         "osc": osc,
+        "osc_inbound": osc_inbound,
         "unitext": unitext,
         "language_session": language_session,
         "vrchat_mute_sync": vrchat_mute_sync,

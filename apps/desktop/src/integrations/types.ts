@@ -82,8 +82,20 @@ export interface VrOverlayWristSettings {
   background_opacity: number;
 }
 
+export interface VrOverlayWristMenuSettings {
+  enabled: boolean;
+  hand: VrOverlayControllerHand;
+  offset_x_m: number;
+  offset_y_m: number;
+  offset_z_m: number;
+  pitch_deg: number;
+  yaw_deg: number;
+  roll_deg: number;
+  width_m: number;
+}
+
 export interface VrOverlaySettings {
-  wrist_menu: { enabled: boolean; hand: VrOverlayControllerHand };
+  wrist_menu: VrOverlayWristMenuSettings;
   enabled: boolean;
   backend: VrOverlayBackend;
   translation_display: VrOverlayTranslationDisplay;
@@ -91,8 +103,18 @@ export interface VrOverlaySettings {
   wrist: VrOverlayWristSettings;
 }
 
+export interface OcrVisionModelSettings {
+  use_default_model?: boolean;
+  profile_id: string | null;
+  model: string;
+  thinking_enabled: boolean;
+  reasoning_control?: import("../translation/translation-thinking").ReasoningSetting | null;
+}
+
 export interface VrOcrSettings {
   model_selection?: import("../settings/types").ModelSelection;
+  use_vision_model?: boolean;
+  vision_model?: OcrVisionModelSettings;
   master_enabled: boolean;
   enabled: boolean;
   desktop_enabled: boolean;
@@ -213,6 +235,26 @@ export interface VrchatMuteStatus {
   last_error: string | null;
 }
 
+export interface OscInboundSettings {
+  enabled: boolean;
+  port: number;
+  intercept_chatbox_input: boolean;
+  forward_unmatched: boolean;
+}
+
+export interface OscInboundRuntimeStatus {
+  enabled: boolean;
+  state: "disabled" | "listening" | "error";
+  listen_address: string | null;
+  received_packets: number;
+  intercepted_chatbox_messages: number;
+  forwarded_packets: number;
+  dropped_messages: number;
+  decode_errors: number;
+  last_received_at: string | null;
+  last_error: string | null;
+}
+
 export interface OscRuntimeStatus {
   enabled: boolean;
   target: string;
@@ -233,6 +275,7 @@ export interface UniTextSettings {
   include_microphone: boolean;
   include_speaker: boolean;
   preserve_original_text: boolean;
+  show_player_id: boolean;
   mute_sync_enabled: boolean;
   clear_after_seconds: number;
 }

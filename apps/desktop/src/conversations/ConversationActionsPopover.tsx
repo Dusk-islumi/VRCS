@@ -13,10 +13,6 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import {
-  interfaceLayoutPixels,
-  readAppliedInterfaceScaleFactor,
-} from "../app/interface-scale";
 import { useDismissibleLayer } from "../shared/hooks/use-dismissible-layer";
 import { CONVERSATION_ICON_KEYS } from "./conversations";
 import type { ConversationIcon, ConversationSummary } from "./conversations";
@@ -32,18 +28,13 @@ export function conversationActionsPosition(
   clientX: number,
   clientY: number,
 ): ConversationActionsPosition {
-  const scale = readAppliedInterfaceScaleFactor();
-  const x = interfaceLayoutPixels(clientX, scale);
-  const y = interfaceLayoutPixels(clientY, scale);
-  const viewportWidth = interfaceLayoutPixels(window.innerWidth, scale);
-  const viewportHeight = interfaceLayoutPixels(window.innerHeight, scale);
   const width = 186;
   const expectedHeight = 360;
   const gap = 4;
-  const side = viewportHeight - y >= expectedHeight ? "below" : "above";
+  const side = window.innerHeight - clientY >= expectedHeight ? "below" : "above";
   return {
-    top: side === "below" ? y + gap : y - gap,
-    left: Math.max(8, Math.min(x + gap, viewportWidth - width - 8)),
+    top: side === "below" ? clientY + gap : clientY - gap,
+    left: Math.max(8, Math.min(clientX + gap, window.innerWidth - width - 8)),
     side,
   };
 }
@@ -64,6 +55,7 @@ function movePopoverFocus(event: ReactKeyboardEvent<HTMLDivElement>) {
 export function ConversationActionsPopover({
   conversation,
   position,
+  closing = false,
   choosingIcon,
   onChooseIcon,
   onStartRename,
@@ -77,6 +69,7 @@ export function ConversationActionsPopover({
 }: {
   conversation: ConversationSummary;
   position: ConversationActionsPosition;
+  closing?: boolean;
   choosingIcon: boolean;
   onChooseIcon: (icon: ConversationIcon | null) => void;
   onStartRename: () => void;
@@ -91,20 +84,23 @@ export function ConversationActionsPopover({
   const { t } = useTranslation();
   const layerRef = useRef<HTMLDivElement>(null);
   const generating = conversation.titleStatus === "pending" || conversation.titleStatus === "running";
-  useDismissibleLayer(true, layerRef, () => onClose(true));
+  useDismissibleLayer(!closing, layerRef, () => onClose(true));
 
   useEffect(() => {
+    if (closing) return;
     window.requestAnimationFrame(() => {
       layerRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
     });
-  }, [choosingIcon]);
+  }, [choosingIcon, closing]);
 
   return createPortal(
     <div
       ref={layerRef}
-      className={`conversation-actions-popover ${position.side === "above" ? "above" : ""} ${choosingIcon ? "choosing-icon" : ""}`}
+      className={`conversation-actions-popover ${position.side === "above" ? "above" : ""} ${choosingIcon ? "choosing-icon" : ""}${closing ? " closing" : ""}`}
       role={choosingIcon ? "group" : "menu"}
       aria-label={choosingIcon ? t("conversations.chooseIcon") : t("conversations.manage", { title: conversation.title })}
+      aria-hidden={closing || undefined}
+      inert={closing || undefined}
       style={{
         top: position.top,
         left: position.left,

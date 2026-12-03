@@ -25,8 +25,13 @@ function App() {
   const [settingsInitialCategory, setSettingsInitialCategory] = useState<SettingsCategory>("system");
   useAppTheme();
   const workspace = useAppWorkspace({ page, setPage, setSettingsInitialCategory });
+  const platformOs = workspace.runtime.capabilities.desktop?.os ?? workspace.runtime.capabilities.core?.os;
   const vrSceneCapture = workspace.runtime.capabilities.desktop?.vr.scene_capture.supported === true;
+  const networkAvailable = workspace.runtime.ready && workspace.onboarding.status === "complete"
+    && workspace.runtime.capabilities.desktop?.vr.controller_input.supported === true
+    && workspace.capture.networkCaptureVisible;
   const controlEpoch = useVrControlBridge({
+    os: platformOs,
     settings: workspace.settings.value,
     getSettings: workspace.settings.getCurrent,
     update: workspace.settings.update,
@@ -38,17 +43,26 @@ function App() {
     running: workspace.runtime.health?.capture_running ?? false,
     busy: workspace.capture.pending,
     setCaptureRunning: workspace.capture.setCaptureRunning,
+    networkVisible: workspace.capture.networkCaptureVisible,
+    networkRequested: workspace.runtime.health?.network_capture_requested,
+    getNetworkRequested: workspace.capture.getNetworkRunning,
+    networkRunning: workspace.runtime.health?.network_capture_running ?? false,
+    networkBusy: workspace.capture.networkPending,
+    setNetworkCaptureRunning: workspace.capture.setNetworkCaptureRunning,
     playerAudioStart: workspace.capture.playerAudioStart,
-    playerAudioStatus: workspace.runtime.health?.player_audio,
+    playerAudioStatus: workspace.runtime.health?.network_capture ?? workspace.runtime.health?.player_audio,
     chatboxStatus: workspace.runtime.health?.vrchat_chatbox,
   });
   useVrDashboardBridge(workspace.settings.value, workspace.settings.update, workspace.providers.catalog.profiles, {
-    playerAudio: workspace.runtime.health?.player_audio,
+    playerAudio: workspace.runtime.health?.network_capture ?? workspace.runtime.health?.player_audio,
     running: workspace.runtime.health?.capture_requested ?? false,
     available: workspace.runtime.ready && !workspace.capture.pending && workspace.onboarding.status === "complete"
       && workspace.runtime.capabilities.desktop?.vr.controller_input.supported === true,
     toggle: workspace.capture.toggleCapture,
-  }, workspace.playerDisplay, vrSceneCapture);
+    networkVisible: workspace.capture.networkCaptureVisible,
+    networkRunning: workspace.runtime.health?.network_capture_requested ?? false,
+    networkAvailable: networkAvailable && !workspace.capture.networkPending && (Boolean(workspace.runtime.health?.network_capture_requested) || workspace.capture.networkAvailable),
+  }, workspace.playerDisplay, vrSceneCapture, workspace.providers.catalog.providerDefinitions);
 
   useEffect(() => {
     const preventBrowserContextMenu = (event: MouseEvent) => event.preventDefault();
@@ -56,49 +70,49 @@ function App() {
     return () => document.removeEventListener("contextmenu", preventBrowserContextMenu);
   }, []);
 
-  let view;
-  if (workspace.onboarding.status !== "complete") {
-    view = (
-      <OnboardingEntry
-        onboarding={workspace.onboarding}
-        runtime={workspace.runtime}
-        capture={workspace.capture}
-        settings={workspace.settings}
-      />
-    );
-  } else if (workspace.compact.compact) {
-    view = (
-      <CompactEntry
-        playerDisplay={workspace.playerDisplay}
-        compact={workspace.compact}
-        runtime={workspace.runtime}
-        capture={workspace.capture}
-        settings={workspace.settings}
-        selection={workspace.selection}
-        learning={workspace.learning}
-        chatbox={workspace.chatbox}
-        providers={workspace.providers}
-      />
-    );
-  } else {
-    view = (
-      <DesktopShell
-        page={page}
-        settingsInitialCategory={settingsInitialCategory}
-        setPage={setPage}
-        setSettingsInitialCategory={setSettingsInitialCategory}
-        workspace={workspace}
-      />
-    );
-  }
+  const onboardingComplete = workspace.onboarding.status === "complete";
+  const compactActive = onboardingComplete && workspace.compact.compact;
 
   return (
     <PlatformCapabilitiesContext.Provider value={workspace.runtime.capabilities}>
       {controlEpoch > 0 && <VrPlayerDisplayBridge epoch={controlEpoch} workspace={workspace} />}
-      {view}
-      {workspace.capture.playerAudioStart.notice && <PlayerAudioStartDialog
-        openedAt={workspace.capture.playerAudioStart.notice.openedAt} onDecision={workspace.capture.playerAudioStart.decide} />}
-      {workspace.capture.playerAudioStart.memory.dialog && <MemoryCompressionDialog memory={workspace.capture.playerAudioStart.memory} />}
+      {!onboardingComplete && (
+        <OnboardingEntry
+          onboarding={workspace.onboarding}
+          runtime={workspace.runtime}
+          capture={workspace.capture}
+          settings={workspace.settings}
+        />
+      )}
+      {onboardingComplete && !compactActive && (
+        <DesktopShell
+          page={page}
+          settingsInitialCategory={settingsInitialCategory}
+          setPage={setPage}
+          setSettingsInitialCategory={setSettingsInitialCategory}
+          workspace={workspace}
+        />
+      )}
+      {compactActive && (
+        <CompactEntry
+          playerDisplay={workspace.playerDisplay}
+          compact={workspace.compact}
+          runtime={workspace.runtime}
+          capture={workspace.capture}
+          settings={workspace.settings}
+          selection={workspace.selection}
+          learning={workspace.learning}
+          chatbox={workspace.chatbox}
+          providers={workspace.providers}
+        />
+      )}
+      <PlayerAudioStartDialog
+        open={Boolean(workspace.capture.playerAudioStart.notice)}
+        openedAt={workspace.capture.playerAudioStart.notice?.openedAt ?? 0}
+        os={platformOs}
+        onDecision={workspace.capture.playerAudioStart.decide}
+      />
+      <MemoryCompressionDialog memory={workspace.capture.playerAudioStart.memory} />
       <RuntimeWarningDialogs
         vrchatWarningOpen={workspace.capture.vrchatWarningOpen}
         onCloseVrchatWarning={workspace.capture.closeVrchatWarning}

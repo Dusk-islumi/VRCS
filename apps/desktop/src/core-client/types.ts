@@ -1,5 +1,10 @@
 import type { AudioDevice } from "../capture/types";
-import type { OscRuntimeStatus, UniTextRuntimeStatus, VrchatMuteStatus } from "../integrations/types";
+import type {
+  OscInboundRuntimeStatus,
+  OscRuntimeStatus,
+  UniTextRuntimeStatus,
+  VrchatMuteStatus,
+} from "../integrations/types";
 import type {
   LanguagePreset,
   OscTranslationStrategy,
@@ -14,6 +19,9 @@ export interface Health {
   config_schema?: number;
   capture_running: boolean;
   capture_requested: boolean;
+  network_capture_requested?: boolean;
+  network_capture_running?: boolean;
+  network_capture?: PlayerAudioStatus | null;
   microphone_capture_state: "running" | "stopped" | "paused_vrchat_muted";
   audio_device: AudioDevice | null;
   microphone_device?: AudioDevice | null;
@@ -29,6 +37,7 @@ export interface Health {
   vrchat_chatbox?: ChatboxStatus | null;
   room_context?: RoomContextStatus | null;
   osc?: OscRuntimeStatus;
+  osc_inbound?: OscInboundRuntimeStatus;
   unitext?: UniTextRuntimeStatus;
   vrchat_mute_sync: VrchatMuteStatus;
   language_session?: ActiveLanguageSession;
@@ -90,7 +99,8 @@ export type ActiveLanguageSession =
   | ({ kind: "override" } & LanguageSessionSnapshot);
 
 export interface LanguageSessionSnapshot {
-  recognition_language: LanguagePreset["recognition_language"] | string;
+  speaker_recognition_languages: LanguagePreset["speaker_recognition_languages"];
+  microphone_recognition_languages: LanguagePreset["microphone_recognition_languages"];
   translation: TranslationSettings;
   osc_translation_strategy: OscTranslationStrategy;
 }

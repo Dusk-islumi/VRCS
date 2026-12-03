@@ -18,10 +18,10 @@ use super::{ApiResult, CaptureContext, api_domain_error, api_error};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CaptureReloadPlan {
-    speaker: bool,
-    microphone: bool,
-    chatbox: bool,
-    network_restart: bool,
+    pub(crate) speaker: bool,
+    pub(crate) microphone: bool,
+    pub(crate) chatbox: bool,
+    pub(crate) network_restart: bool,
 }
 
 impl CaptureReloadPlan {
@@ -52,7 +52,7 @@ impl CaptureReloadPlan {
             != candidate_output.player_audio.pagefile_drive;
         current_output.player_audio.pagefile_drive.clear();
         candidate_output.player_audio.pagefile_drive.clear();
-        let shared = current.vad != candidate.vad
+        let shared = vad_runtime_changed(current, candidate)
             || (current.vrcx.enabled && current.vrcx.include_in_asr_context)
                 != (candidate.vrcx.enabled && candidate.vrcx.include_in_asr_context)
             || asr_runtime_changed(current, candidate)
@@ -68,6 +68,7 @@ impl CaptureReloadPlan {
         Self {
             speaker: shared
                 || live_mode_changed
+                || current.asr.speaker_languages != candidate.asr.speaker_languages
                 || (live
                     && target(&current.translation.speaker_targets)
                         != target(&candidate.translation.speaker_targets))
@@ -78,6 +79,7 @@ impl CaptureReloadPlan {
                 || current_output != candidate_output,
             microphone: shared
                 || live_mode_changed
+                || current.asr.microphone_languages != candidate.asr.microphone_languages
                 || (live
                     && target(&current.translation.microphone_targets)
                         != target(&candidate.translation.microphone_targets))
@@ -129,6 +131,17 @@ pub(crate) fn asr_runtime_changed(current: &AppConfig, candidate: &AppConfig) ->
     asr_config_runtime_changed(&current.asr, &candidate.asr)
 }
 
+fn vad_runtime_changed(current: &AppConfig, candidate: &AppConfig) -> bool {
+    use crate::providers::{RecognitionSegmentation, recognition_segmentation};
+    match recognition_segmentation(&candidate.asr.backend) {
+        RecognitionSegmentation::Continuous => false,
+        RecognitionSegmentation::ServerVad => {
+            current.vad.silence_seconds != candidate.vad.silence_seconds
+        }
+        RecognitionSegmentation::LocalVad => current.vad != candidate.vad,
+    }
+}
+
 fn glossary_asr_runtime_changed(current: &AppConfig, candidate: &AppConfig) -> bool {
     if supports_live_translation_glossary(&current.asr)
         || supports_live_translation_glossary(&candidate.asr)
@@ -163,7 +176,7 @@ fn glossary_used_by_capture(config: &AppConfig) -> bool {
 }
 
 fn asr_config_runtime_changed(current: &AsrConfig, candidate: &AsrConfig) -> bool {
-    if current.backend != candidate.backend || current.language != candidate.language {
+    if current.backend != candidate.backend {
         return true;
     }
 
@@ -422,7 +435,10 @@ fn asr_context_source(state: &CaptureContext) -> crate::asr::AsrContextSource {
 }
 
 pub(crate) fn effective_asr_config(config: &AppConfig, source: &str) -> AsrConfig {
-    let mut asr = config.asr.clone();
+    let mut asr = config.asr.for_source(source);
+    if source == "microphone" {
+        asr.single_speaker = true;
+    }
     if crate::providers::is_live_translation(&asr.backend) {
         let targets = if source == "microphone" {
             &config.translation.microphone_targets
@@ -650,6 +666,9 @@ async fn start_planned_pipelines(
                 {
                     return Err(preparation_failure());
                 }
+                if config.audio.output.mode == "vrchat_players" && voice.is_none() {
+                    return Ok(None);
+                }
                 start_speaker_pipeline(state, config, voice).await
             } else {
                 Ok(None)
@@ -673,16 +692,34 @@ async fn start_planned_pipelines(
                 .chatbox_status()
                 .is_some_and(|status| !matches!(status.phase, "failed" | "stopped"))
     };
+    let record_start_failure = |pipeline: &crate::pipeline::TranscriptionPipeline,
+                                source: &str,
+                                code: &str,
+                                detail: String| {
+        // Chatbox can keep capture running, so this failure won't reach the HTTP caller.
+        if text_active && code == crate::asr::alibaba_quota::ERROR_CODE {
+            let _ = state
+                .capture
+                .live_tx
+                .send(crate::models::LiveTranscription::Failed {
+                    utterance_id: None,
+                    source: source.into(),
+                    code: code.into(),
+                    detail: detail.clone(),
+                });
+        }
+        pipeline.set_start_error(detail);
+    };
     let speaker = {
         let pipeline = state.capture.speaker_pipeline.lock().await;
-        isolate_audio_failure(speaker, text_active, |error| {
-            pipeline.set_start_error(error)
+        isolate_audio_failure(speaker, text_active, |code, detail| {
+            record_start_failure(&pipeline, "speaker", code, detail)
         })
     };
     let microphone = {
         let pipeline = state.capture.microphone_pipeline.lock().await;
-        isolate_audio_failure(microphone, text_active, |error| {
-            pipeline.set_start_error(error)
+        isolate_audio_failure(microphone, text_active, |code, detail| {
+            record_start_failure(&pipeline, "microphone", code, detail)
         })
     };
     match (speaker, microphone) {
@@ -697,12 +734,13 @@ async fn start_planned_pipelines(
 fn isolate_audio_failure<T>(
     result: ApiResult<Option<T>>,
     text_active: bool,
-    record_error: impl FnOnce(String),
+    record_error: impl FnOnce(&str, String),
 ) -> ApiResult<Option<T>> {
     match result {
         Ok(device) => Ok(device),
         Err(error) => {
             record_error(
+                error.1["code"].as_str().unwrap_or_default(),
                 error.1["detail"]
                     .as_str()
                     .unwrap_or("Audio startup failed")
@@ -717,8 +755,25 @@ pub(crate) async fn reconcile_network(
     state: &CaptureContext,
     config: &AppConfig,
 ) -> ApiResult<Option<mpsc::Receiver<AudioEvent>>> {
-    let consumers = NetworkConsumers::from_config(config);
-    if consumers.voice || consumers.chatbox {
+    let keep_alive = state
+        .capture
+        .network_capture_requested
+        .load(Ordering::SeqCst);
+    let consumers = if keep_alive {
+        NetworkConsumers::from_config(config)
+    } else {
+        NetworkConsumers::default()
+    };
+    reconcile_network_with(state, config, keep_alive, consumers).await
+}
+
+pub(crate) async fn reconcile_network_with(
+    state: &CaptureContext,
+    config: &AppConfig,
+    keep_alive: bool,
+    consumers: NetworkConsumers,
+) -> ApiResult<Option<mpsc::Receiver<AudioEvent>>> {
+    if keep_alive || consumers.any() {
         crate::platform_capabilities::require_network_capture().map_err(platform_error)?;
     }
     let subscriptions = state
@@ -728,6 +783,7 @@ pub(crate) async fn reconcile_network(
         .await
         .reconcile(
             config,
+            keep_alive,
             consumers,
             Arc::clone(&state.config.config),
             state.capture.vrchat_log.clone(),
@@ -830,6 +886,125 @@ pub(crate) async fn reload_glossary_asr_context(state: &CaptureContext) -> ApiRe
     start_pipelines(state, &config, plan).await
 }
 
+pub(super) async fn network_capture_start(
+    State(state): State<CaptureContext>,
+) -> ApiResult<Json<Value>> {
+    let _control = state.capture.capture_control.lock().await;
+    let global = state.config.config.read().expect("config lock").clone();
+    let config = state
+        .config
+        .language_session
+        .read()
+        .expect("language session lock")
+        .apply_to(&global);
+    if !config.audio.output.player_audio.enabled {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "capture.network_disabled",
+            "Enable network capture in settings before starting",
+        ));
+    }
+    crate::platform_capabilities::require_network_capture().map_err(platform_error)?;
+    let transcribing = state.capture.capture_requested.load(Ordering::SeqCst);
+    let consumers = if transcribing {
+        NetworkConsumers::from_config(&config)
+    } else {
+        NetworkConsumers::default()
+    };
+    let was_requested = state
+        .capture
+        .network_capture_requested
+        .swap(true, Ordering::SeqCst);
+    let voice = match reconcile_network_with(&state, &config, true, consumers).await {
+        Ok(voice) => voice,
+        Err(error) => {
+            state.capture.set_network_capture_requested(was_requested);
+            return Err(error);
+        }
+    };
+    if transcribing
+        && voice.is_some()
+        && config.audio.output.mode == "vrchat_players"
+        && let Err(error) = start_speaker_pipeline(&state, &config, voice).await
+    {
+        state
+            .capture
+            .network_session
+            .lock()
+            .await
+            .detach_outputs(NetworkConsumers {
+                voice: false,
+                chatbox: consumers.chatbox,
+            });
+        state.capture.speaker_pipeline.lock().await.set_start_error(
+            error.1["detail"]
+                .as_str()
+                .unwrap_or("Audio startup failed")
+                .to_owned(),
+        );
+    }
+    Ok(Json(json!({
+        "running": true,
+        "network_capture_requested": true,
+    })))
+}
+
+pub(super) async fn network_capture_stop(State(state): State<CaptureContext>) -> Json<Value> {
+    let _control = state.capture.capture_control.lock().await;
+    state.capture.set_network_capture_requested(false);
+    if let Some(task) = state.capture.chatbox_task.lock().await.take() {
+        task.abort();
+        let _ = task.await;
+    }
+    let global = state.config.config.read().expect("config lock").clone();
+    let config = state
+        .config
+        .language_session
+        .read()
+        .expect("language session lock")
+        .apply_to(&global);
+    let transcribing = state.capture.capture_requested.load(Ordering::SeqCst);
+    if transcribing && config.audio.output.mode == "vrchat_players" {
+        state.capture.speaker_pipeline.lock().await.stop().await;
+    }
+    state.capture.network_session.lock().await.stop().await;
+    if transcribing {
+        let speaker_active = config.audio.output.mode != "disabled"
+            && config.audio.output.mode != "vrchat_players"
+            && state.capture.speaker_pipeline.lock().await.running();
+        let mic_active = config.audio.microphone.mode != "disabled"
+            && (state.capture.microphone_pipeline.lock().await.running()
+                || state.integrations.vrchat_mute_sync.status().muted == Some(true));
+        if !speaker_active && !mic_active {
+            state.capture.set_capture_requested(false);
+            if let Err(error) = state.capture.qwen_runtime.stop().await {
+                tracing::warn!(%error, "could not stop managed Qwen ASR runtime");
+            }
+            if let Err(error) = state
+                .content
+                .translation_service
+                .stop_capture_runtime()
+                .await
+            {
+                tracing::warn!(%error, "could not stop PLaMo translation runtime");
+            }
+            *state
+                .config
+                .language_session
+                .write()
+                .expect("language session lock") =
+                crate::language_session::ActiveLanguageSession::Global;
+            let osc = crate::config::apply_feature_gates(&global).osc;
+            state.integrations.osc.update_config(osc);
+        }
+    }
+    Json(json!({
+        "running": false,
+        "network_capture_requested": false,
+        "capture_requested": state.capture.capture_requested.load(Ordering::SeqCst),
+    }))
+}
+
 pub(super) async fn capture_start(
     State(state): State<CaptureContext>,
     input: Option<Json<crate::language_session::CaptureStartInput>>,
@@ -883,16 +1058,36 @@ pub(super) async fn capture_start(
     }
     state.capture.microphone_monitor.lock().await.stop().await;
 
+    let was_network_requested = state
+        .capture
+        .network_capture_requested
+        .load(Ordering::SeqCst);
+    if NetworkConsumers::from_config(&config).any() && !was_network_requested {
+        state.capture.set_network_capture_requested(true);
+    }
+
     *state
         .config
         .language_session
         .write()
         .expect("language session lock") = session;
     state.integrations.osc.update_config(config.osc.clone());
-    let started = start_planned_pipelines(&state, &config, CaptureReloadPlan::all()).await;
+    let started = start_planned_pipelines(
+        &state,
+        &config,
+        CaptureReloadPlan {
+            network_restart: false,
+            ..CaptureReloadPlan::all()
+        },
+    )
+    .await;
     let (device, microphone) = match started {
         Ok(devices) => devices,
         Err(error) => {
+            if !was_network_requested {
+                state.capture.set_network_capture_requested(false);
+                state.capture.network_session.lock().await.stop().await;
+            }
             if let Err(stop_error) = state.capture.qwen_runtime.stop().await {
                 tracing::warn!(%stop_error, "could not stop Qwen ASR after capture start failed");
             }
@@ -930,8 +1125,19 @@ pub(super) async fn capture_stop(State(state): State<CaptureContext>) -> Json<Va
         tracing::warn!(%error, "could not cancel Qwen ASR startup");
     }
     let _control = state.capture.capture_control.lock().await;
+    let keep_network = state
+        .capture
+        .network_capture_requested
+        .load(Ordering::SeqCst);
     state.capture.set_capture_requested(false);
-    stop_pipelines(&state, CaptureReloadPlan::all()).await;
+    stop_pipelines(
+        &state,
+        CaptureReloadPlan {
+            network_restart: !keep_network,
+            ..CaptureReloadPlan::all()
+        },
+    )
+    .await;
     if let Err(error) = state.capture.qwen_runtime.stop().await {
         tracing::warn!(%error, "could not stop managed Qwen ASR runtime after capture");
     }
@@ -1011,22 +1217,22 @@ mod tests {
         };
         let mut errors = Vec::new();
         let speaker =
-            super::isolate_audio_failure::<u8>(Err(failure()), true, |error| errors.push(error));
+            super::isolate_audio_failure::<u8>(Err(failure()), true, |_, error| errors.push(error));
         let microphone =
-            super::isolate_audio_failure::<u8>(Err(failure()), true, |error| errors.push(error));
+            super::isolate_audio_failure::<u8>(Err(failure()), true, |_, error| errors.push(error));
         assert_eq!((speaker.unwrap(), microphone.unwrap()), (None, None));
         assert_eq!(
             errors,
             ["Audio device unavailable", "Audio device unavailable"]
         );
         assert_eq!(
-            super::isolate_audio_failure(Ok(Some(7)), true, |_| panic!(
+            super::isolate_audio_failure(Ok(Some(7)), true, |_, _| panic!(
                 "successful audio must not record an error"
             ))
             .unwrap(),
             Some(7)
         );
-        assert!(super::isolate_audio_failure::<u8>(Err(failure()), false, |_| {}).is_err());
+        assert!(super::isolate_audio_failure::<u8>(Err(failure()), false, |_, _| {}).is_err());
     }
 
     #[test]
@@ -1413,6 +1619,29 @@ mod tests {
     }
 
     #[test]
+    fn server_segmented_backends_ignore_unused_vad_field_changes() {
+        let mut fun_asr = AppConfig::default();
+        fun_asr.asr.backend = crate::providers::SERVICE_FUN_ASR_REALTIME.into();
+        let mut fun_asr_next = fun_asr.clone();
+        fun_asr_next.vad.max_speech_seconds = 12.0;
+        fun_asr_next.vad.endpointing = "smart_turn".into();
+        assert!(CaptureReloadPlan::between(&fun_asr, &fun_asr_next).is_empty());
+
+        fun_asr_next.vad.silence_seconds += 0.1;
+        assert_eq!(
+            CaptureReloadPlan::between(&fun_asr, &fun_asr_next),
+            CaptureReloadPlan::audio()
+        );
+
+        let mut live = AppConfig::default();
+        live.asr.backend = crate::providers::SERVICE_QWEN_LIVE_TRANSLATE.into();
+        let mut live_next = live.clone();
+        live_next.vad.silence_seconds += 0.2;
+        live_next.vad.max_speech_seconds = 12.0;
+        assert!(CaptureReloadPlan::between(&live, &live_next).is_empty());
+    }
+
+    #[test]
     fn vrchat_context_changes_do_not_require_capture_reload() {
         let current = AppConfig::default();
         let mut candidate = current.clone();
@@ -1421,6 +1650,46 @@ mod tests {
         candidate.vrchat_context.include_world_name = false;
 
         assert!(CaptureReloadPlan::between(&current, &candidate).is_empty());
+    }
+
+    #[test]
+    fn speaker_and_microphone_recognition_languages_reload_and_resolve_independently() {
+        let mut current = AppConfig::default();
+        current.asr.speaker_languages = vec!["ja".into()];
+        current.asr.microphone_languages = vec!["zh".into()];
+
+        assert_eq!(
+            super::effective_asr_config(&current, "speaker").preferred_languages,
+            vec!["ja"]
+        );
+        assert!(!super::effective_asr_config(&current, "speaker").single_speaker);
+        assert_eq!(
+            super::effective_asr_config(&current, "microphone").preferred_languages,
+            vec!["zh"]
+        );
+        assert!(super::effective_asr_config(&current, "microphone").single_speaker);
+
+        let mut speaker_changed = current.clone();
+        speaker_changed.asr.speaker_languages = vec!["en".into()];
+        assert_eq!(
+            CaptureReloadPlan::between(&current, &speaker_changed),
+            CaptureReloadPlan {
+                speaker: true,
+                microphone: false,
+                ..CaptureReloadPlan::default()
+            }
+        );
+
+        let mut mic_changed = current.clone();
+        mic_changed.asr.microphone_languages = vec!["ko".into()];
+        assert_eq!(
+            CaptureReloadPlan::between(&current, &mic_changed),
+            CaptureReloadPlan {
+                speaker: false,
+                microphone: true,
+                ..CaptureReloadPlan::default()
+            }
+        );
     }
 
     #[test]

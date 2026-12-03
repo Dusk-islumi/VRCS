@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { learningApi } from "../api";
 import { localizedError } from "../../app/app-utils";
+import { cardBlockLabels } from "../analysis-format";
 import {
   LEARNING_PAGE_SIZE,
   learningItemMatchesStatus,
@@ -10,20 +11,27 @@ import {
   normalizeLearningCardDraft,
 } from "../learning";
 import type {
+  CardTemplateLayout,
+  CustomCardBlock,
   LearningAnalysisInput,
   LearningCardDraft,
   LearningCardType,
   LearningItem,
+  LearningItemKind,
   LearningItemStatus,
 } from "../types";
 
 export type LearningStatusFilter = LearningItemStatus | "all";
+export type LearningKindFilter = LearningItemKind | "all";
 export type LearningBusyAction = "save" | "analysis" | "draft" | "export" | "status" | "delete";
 
-export function useLearningInbox(ready: boolean) {
+export function useLearningInbox(ready: boolean, enabled = ready) {
   const { t } = useTranslation();
   const [items, setItems] = useState<LearningItem[]>([]);
   const [statusFilter, setStatusFilterState] = useState<LearningStatusFilter>("all");
+  const [kindFilter, setKindFilterState] = useState<LearningKindFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -32,9 +40,18 @@ export function useLearningInbox(ready: boolean) {
   const [itemErrors, setItemErrors] = useState<Record<number, string>>({});
   const [busyByItem, setBusyByItem] = useState<Record<number, LearningBusyAction | undefined>>({});
   const itemBusyRef = useRef(new Map<number, LearningBusyAction>());
+  const analysisControllersRef = useRef(new Map<number, AbortController>());
+  const itemErrorsRef = useRef(itemErrors);
+  itemErrorsRef.current = itemErrors;
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const listRequestRef = useRef(0);
   const pageCursorRef = useRef<number | undefined>(undefined);
   const statusFilterRef = useRef(statusFilter);
+  const kindFilterRef = useRef(kindFilter);
+  const prevDebouncedQueryRef = useRef(debouncedQuery);
+  const wasEnabledRef = useRef(enabled);
+  const loadedForFilterRef = useRef(false);
 
   const selectedItem = useMemo(
     () => items.find((item) => item.id === selectedId) ?? null,
@@ -44,6 +61,7 @@ export function useLearningInbox(ready: boolean) {
   const setStatusFilter = useCallback((status: LearningStatusFilter) => {
     if (status === statusFilterRef.current) return;
     statusFilterRef.current = status;
+    loadedForFilterRef.current = false;
     listRequestRef.current += 1;
     pageCursorRef.current = undefined;
     setStatusFilterState(status);
@@ -54,6 +72,31 @@ export function useLearningInbox(ready: boolean) {
     setSelectedId(null);
   }, []);
 
+  const setKindFilter = useCallback((kind: LearningKindFilter) => {
+    if (kind === kindFilterRef.current) return;
+    kindFilterRef.current = kind;
+    loadedForFilterRef.current = false;
+    listRequestRef.current += 1;
+    pageCursorRef.current = undefined;
+    setKindFilterState(kind);
+    setItems([]);
+    setHasMore(false);
+    setLoading(false);
+    setLoadingMore(false);
+    setSelectedId(null);
+  }, []);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed === debouncedQuery) return;
+    if (!trimmed) {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = globalThis.setTimeout(() => setDebouncedQuery(trimmed), 220);
+    return () => globalThis.clearTimeout(timer);
+  }, [debouncedQuery, searchQuery]);
+
   const loadItems = useCallback(async (append = false, reset = false) => {
     const requestId = ++listRequestRef.current;
     if (append) setLoadingMore(true);
@@ -62,10 +105,13 @@ export function useLearningInbox(ready: boolean) {
     try {
       const response = await learningApi.learningItems({
         status: statusFilter === "all" ? undefined : statusFilter,
+        kind: kindFilter === "all" ? undefined : kindFilter,
+        q: debouncedQuery || undefined,
         limit: LEARNING_PAGE_SIZE,
         beforeId: append ? pageCursorRef.current : undefined,
       });
       if (requestId !== listRequestRef.current) return;
+      loadedForFilterRef.current = true;
       pageCursorRef.current = response.length
         ? Math.min(...response.map((item) => item.id))
         : undefined;
@@ -83,30 +129,68 @@ export function useLearningInbox(ready: boolean) {
         setLoadingMore(false);
       }
     }
-  }, [statusFilter, t]);
+  }, [debouncedQuery, kindFilter, statusFilter, t]);
 
   useEffect(() => {
-    if (!ready) return;
-    void loadItems(false);
-  }, [ready, statusFilter]);
+    const queryChanged = debouncedQuery !== prevDebouncedQueryRef.current;
+    if (queryChanged) {
+      prevDebouncedQueryRef.current = debouncedQuery;
+      loadedForFilterRef.current = false;
+      listRequestRef.current += 1;
+      pageCursorRef.current = undefined;
+    }
+    if (!enabled) {
+      if (wasEnabledRef.current) {
+        wasEnabledRef.current = false;
+        loadedForFilterRef.current = false;
+        listRequestRef.current += 1;
+        pageCursorRef.current = undefined;
+        setItems([]);
+        setHasMore(false);
+        setLoading(false);
+        setLoadingMore(false);
+        itemErrorsRef.current = {};
+        setItemErrors({});
+        for (const controller of analysisControllersRef.current.values()) {
+          controller.abort();
+        }
+        analysisControllersRef.current.clear();
+      }
+      return;
+    }
+    wasEnabledRef.current = true;
+    if (ready && !loadedForFilterRef.current) {
+      void loadItems(false, queryChanged);
+    }
+  }, [debouncedQuery, enabled, kindFilter, ready, statusFilter]);
 
   useEffect(() => {
+    if (!ready && items.length === 0) return;
+    if (loading || (ready && !loadedForFilterRef.current)) return;
     if (selectedId !== null && items.some((item) => item.id === selectedId)) return;
     setSelectedId(items[0]?.id ?? null);
-  }, [items, selectedId]);
+  }, [items, loading, ready, selectedId]);
 
   useEffect(() => () => {
     listRequestRef.current += 1;
+    for (const controller of analysisControllersRef.current.values()) {
+      controller.abort();
+    }
+    analysisControllersRef.current.clear();
   }, []);
 
   const applyItem = useCallback((item: LearningItem, select = true) => {
     setItems((current) => {
-      if (!learningItemMatchesStatus(item, statusFilterRef.current)) {
+      if (
+        !learningItemMatchesStatus(item, statusFilterRef.current)
+        || (kindFilterRef.current !== "all" && item.kind !== kindFilterRef.current)
+      ) {
         return current.filter((candidate) => candidate.id !== item.id);
       }
       return mergeLearningItemPages(current, [item]);
     });
     if (select) setSelectedId(item.id);
+    itemErrorsRef.current = removeRecordKey(itemErrorsRef.current, item.id);
     setItemErrors((current) => removeRecordKey(current, item.id));
     return item;
   }, []);
@@ -120,13 +204,19 @@ export function useLearningInbox(ready: boolean) {
     if (itemBusyRef.current.has(itemId)) return null;
     itemBusyRef.current.set(itemId, action);
     setBusyByItem((current) => ({ ...current, [itemId]: action }));
+    itemErrorsRef.current = removeRecordKey(itemErrorsRef.current, itemId);
     setItemErrors((current) => removeRecordKey(current, itemId));
     try {
       return applyItem(await request(), false);
     } catch (reason) {
+      if ((reason as { name?: string } | null)?.name === "AbortError") {
+        return null;
+      }
+      const message = localizedError(reason, t, fallbackKey);
+      itemErrorsRef.current = { ...itemErrorsRef.current, [itemId]: message };
       setItemErrors((current) => ({
         ...current,
-        [itemId]: localizedError(reason, t, fallbackKey),
+        [itemId]: message,
       }));
       return null;
     } finally {
@@ -142,19 +232,56 @@ export function useLearningInbox(ready: boolean) {
     "errors.learning.save",
   ), [runItemAction]);
 
-  const analyze = useCallback((itemId: number, input: LearningAnalysisInput) => runItemAction(
-    itemId,
-    "analysis",
-    () => learningApi.analyzeLearningItem(itemId, input),
-    "errors.learning.analysis",
-  ), [runItemAction]);
+  const analyze = useCallback((itemId: number, input: LearningAnalysisInput) => {
+    const controller = new AbortController();
+    analysisControllersRef.current.set(itemId, controller);
+    return runItemAction(
+      itemId,
+      "analysis",
+      () => learningApi.analyzeLearningItem(itemId, input, controller.signal),
+      "errors.learning.analysis",
+    ).finally(() => {
+      if (analysisControllersRef.current.get(itemId) === controller) {
+        analysisControllersRef.current.delete(itemId);
+      }
+    });
+  }, [runItemAction]);
 
-  const generateDraft = useCallback((itemId: number, cardType: LearningCardType) => runItemAction(
+  const cancelAnalysis = useCallback((itemId: number) => {
+    const controller = analysisControllersRef.current.get(itemId);
+    if (!controller) return;
+    analysisControllersRef.current.delete(itemId);
+    controller.abort();
+  }, []);
+
+  const generateDraft = useCallback((
+    itemId: number,
+    cardType: LearningCardType,
+    options?: {
+      templateId?: string | null;
+      layout?: CardTemplateLayout;
+      customCardBlocks?: readonly CustomCardBlock[];
+    },
+  ) => runItemAction(
     itemId,
     "draft",
-    () => learningApi.generateLearningDraft(itemId, { card_type: cardType }),
+    () => learningApi.generateLearningDraft(itemId, {
+      card_type: cardType,
+      ...(options?.templateId ? { template_id: options.templateId } : {}),
+      ...(options?.layout ? {
+        layout: options.layout,
+        block_labels: cardBlockLabels(t, options.customCardBlocks),
+      } : {}),
+      ...(cardType === "word_for_word_breakdown" ? {
+        section_labels: {
+          sentence_and_translation: t("learning.card.sections.sentenceAndTranslation"),
+          word_breakdown: t("learning.card.sections.wordBreakdown"),
+          grammar_suffix_notes: t("learning.card.sections.grammarSuffixNotes"),
+        },
+      } : {}),
+    }),
     "errors.learning.draft",
-  ), [runItemAction]);
+  ), [runItemAction, t]);
 
   const saveDraft = useCallback((itemId: number, draft: LearningCardDraft) => runItemAction(
     itemId,
@@ -194,7 +321,7 @@ export function useLearningInbox(ready: boolean) {
     itemBusyRef.current.set(itemId, "delete");
     setBusyByItem((current) => ({ ...current, [itemId]: "delete" }));
     setItemErrors((current) => removeRecordKey(current, itemId));
-    const item = items.find((candidate) => candidate.id === itemId) ?? null;
+    const item = itemsRef.current.find((candidate) => candidate.id === itemId) ?? null;
     try {
       await learningApi.deleteLearningItem(itemId);
       setItems((current) => current.filter((candidate) => candidate.id !== itemId));
@@ -210,35 +337,77 @@ export function useLearningInbox(ready: boolean) {
       itemBusyRef.current.delete(itemId);
       setBusyByItem((current) => removeRecordKey(current, itemId));
     }
-  }, [items, t]);
+  }, [t]);
 
-  return {
+  const reload = useCallback(() => loadItems(false, true), [loadItems]);
+  const loadMore = useCallback(() => loadItems(true), [loadItems]);
+  const clearError = useCallback(() => setError(""), []);
+  const getItemError = useCallback((itemId: number) => itemErrorsRef.current[itemId] ?? "", []);
+  const isItemBusy = useCallback((itemId: number) => itemBusyRef.current.has(itemId), []);
+
+  return useMemo(() => ({
     items,
     selectedItem,
     selectedId,
     setSelectedId,
     statusFilter,
     setStatusFilter,
+    kindFilter,
+    setKindFilter,
+    searchQuery,
+    setSearchQuery,
     loading,
     loadingMore,
     hasMore,
-    reload: () => loadItems(false, true),
-    loadMore: () => loadItems(true),
+    reload,
+    loadMore,
     error,
-    clearError: () => setError(""),
+    clearError,
     itemErrors,
+    getItemError,
     busyByItem,
-    isItemBusy: (itemId: number) => itemBusyRef.current.has(itemId),
+    isItemBusy,
     applyItem,
     updateWorkingText,
     analyze,
+    cancelAnalysis,
     generateDraft,
     saveDraft,
     exportItem,
     archiveItem,
     restoreItem,
     deleteItem,
-  };
+  }), [
+    analyze,
+    applyItem,
+    archiveItem,
+    busyByItem,
+    cancelAnalysis,
+    clearError,
+    deleteItem,
+    error,
+    exportItem,
+    generateDraft,
+    getItemError,
+    hasMore,
+    isItemBusy,
+    itemErrors,
+    items,
+    kindFilter,
+    loadMore,
+    loading,
+    loadingMore,
+    reload,
+    restoreItem,
+    saveDraft,
+    searchQuery,
+    selectedId,
+    selectedItem,
+    setKindFilter,
+    setStatusFilter,
+    statusFilter,
+    updateWorkingText,
+  ]);
 }
 
 function removeRecordKey<T>(record: Record<number, T>, key: number): Record<number, T> {

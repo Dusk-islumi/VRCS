@@ -1,4 +1,4 @@
-//! VRCS Rust Core，可由独立二进制或 Tauri 主进程启动。
+//! VRCS Rust Core, runnable either as a standalone binary or embedded in the Tauri host process.
 
 mod anki;
 mod asr;
@@ -9,10 +9,11 @@ mod conversation_titles;
 mod credentials;
 mod db;
 mod domain_events;
-mod downloads;
+pub mod downloads;
 mod error;
 mod external_api;
 mod glossary;
+mod language_detect;
 mod language_session;
 mod learning;
 mod llm;
@@ -20,6 +21,7 @@ mod microphone_monitor;
 pub(crate) mod mod_ext;
 mod models;
 pub mod ocr;
+mod ort_runtime;
 mod osc;
 mod pipeline;
 pub mod platform_capabilities;
@@ -54,8 +56,12 @@ use crate::server::AppState;
 use crate::startup::{RuntimeAssembly, RuntimeTasks, StartupPlan};
 
 pub use crate::config::{
-    FeatureConfig, FeatureKey, VisionConfig, VrOcrConfig, VrOcrDisplayMode, VrOcrWristConfig,
-    VrOverlayConfig, VrOverlayHeadsetConfig, VrOverlayWristConfig, VrOverlayWristMenuConfig,
+    FeatureConfig, FeatureKey, OcrVisionModelConfig, VisionConfig, VisionDisplayMode, VrOcrConfig,
+    VrOcrDisplayMode, VrOcrWristConfig, VrOverlayConfig, VrOverlayHeadsetConfig,
+    VrOverlayWristConfig, VrOverlayWristMenuConfig,
+};
+pub use crate::language_detect::{
+    attach_detected_language_json, detect_language, has_explicit_language,
 };
 pub use crate::models::{
     LiveTranslation, LiveTranslationPreview, SpeakerIdentity, Subtitle, SubtitleTranslation,
@@ -160,6 +166,7 @@ impl CoreHandle {
             self.state.content.translation_service.clone(),
             self.state.config.local_ocr.clone(),
         )
+        .with_config_changed(self.state.config.config_changed.subscribe())
     }
 
     /// Common effective settings; query `configuration_for` for mode availability.
@@ -177,6 +184,10 @@ impl CoreHandle {
 
     pub fn vad_model_version(&self) -> Option<&'static str> {
         self.vad_runtime.model_version()
+    }
+
+    pub fn download_sources(&self) -> Arc<downloads::DownloadSources> {
+        Arc::clone(&self.state.config.download_sources)
     }
 
     pub fn stop(&mut self) {
@@ -199,6 +210,16 @@ impl CoreHandle {
             .state
             .integrations
             .external_api_server
+            .lock()
+            .await
+            .take()
+        {
+            server.stop().await;
+        }
+        if let Some(server) = self
+            .state
+            .integrations
+            .osc_inbound_server
             .lock()
             .await
             .take()
@@ -336,8 +357,15 @@ pub async fn start_with_deferred_vad(options: CoreOptions) -> Result<CoreHandle,
 }
 
 async fn start_inner(options: CoreOptions, defer_managed_vad: bool) -> Result<CoreHandle, String> {
-    start_inner_with_vad_preparation(options, defer_managed_vad, |path| async move {
-        vad::ensure_model(&path).await
+    ort_runtime::set_runtime_dir(
+        options
+            .config_path
+            .with_file_name("runtimes")
+            .join("onnxruntime"),
+    );
+    start_inner_with_vad_preparation(options, defer_managed_vad, |path, sources| async move {
+        ort_runtime::ensure_installed(&sources).await?;
+        vad::ensure_model_with_sources(&path, &sources).await
     })
     .await
 }
@@ -345,14 +373,13 @@ async fn start_inner(options: CoreOptions, defer_managed_vad: bool) -> Result<Co
 async fn start_inner_with_vad_preparation<F>(
     options: CoreOptions,
     defer_managed_vad: bool,
-    prepare_model: impl FnOnce(PathBuf) -> F,
+    prepare_model: impl FnOnce(PathBuf, Arc<downloads::DownloadSources>) -> F,
 ) -> Result<CoreHandle, String>
 where
     F: std::future::Future<Output = Result<(), String>> + Send + 'static,
 {
     let startup_started = Instant::now();
     let plan = StartupPlan::resolve(options, defer_managed_vad)?;
-    let preparation = prepare_model(plan.vad_model_path.clone());
     let RuntimeAssembly {
         requested_address,
         session_token,
@@ -362,7 +389,7 @@ where
         model_manager,
         vad_runtime,
         mut vad_prepare_task,
-    } = RuntimeAssembly::build(plan, preparation).await?;
+    } = RuntimeAssembly::build(plan, prepare_model).await?;
 
     let runtime_tasks =
         match RuntimeTasks::spawn(requested_address, Arc::clone(&state), shutdown_rx).await {
@@ -374,6 +401,9 @@ where
                     let _ = task.await;
                 }
                 if let Some(server) = state.integrations.external_api_server.lock().await.take() {
+                    server.stop().await;
+                }
+                if let Some(server) = state.integrations.osc_inbound_server.lock().await.take() {
                     server.stop().await;
                 }
                 model_manager.cancel_all_and_wait().await;
@@ -411,17 +441,7 @@ pub(crate) fn http_client() -> reqwest::Client {
 }
 
 pub(crate) fn ort_environment() -> ort::Result<ort::environment::Environment> {
-    static ENV: std::sync::Mutex<Option<ort::environment::Environment>> =
-        std::sync::Mutex::new(None);
-    let mut guard = ENV
-        .lock()
-        .map_err(|_| ort::Error::new("ONNX Runtime environment lock poisoned"))?;
-    if let Some(env) = guard.as_ref() {
-        return Ok(env.clone());
-    }
-    let env = ort::init().with_name("vrcs").build()?;
-    *guard = Some(env.clone());
-    Ok(env)
+    ort_runtime::environment()
 }
 
 #[cfg(test)]

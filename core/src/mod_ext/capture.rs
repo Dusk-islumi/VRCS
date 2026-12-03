@@ -97,6 +97,15 @@ pub(crate) async fn validate_microphone_override_model(
 }
 
 pub(crate) fn is_non_chinese_asr(asr: &AsrConfig) -> bool {
+    let langs = if !asr.preferred_languages.is_empty() {
+        &asr.preferred_languages
+    } else {
+        &asr.microphone_languages
+    };
+    let has_chinese = langs.iter().any(|lang| {
+        let lower = lang.trim().to_ascii_lowercase();
+        lower.starts_with("zh")
+    });
     if asr.backend == LOCAL_STREAMING_BACKEND {
         matches!(
             asr.local_streaming.engine.as_str(),
@@ -104,11 +113,15 @@ pub(crate) fn is_non_chinese_asr(asr: &AsrConfig) -> bool {
                 | "parakeet_tdt_v3_eu"
                 | "moonshine_v2_small_en"
                 | "moonshine_v2_small_ja"
-        ) || (asr.local_streaming.engine == "moonshine_v2_medium"
-            && !asr.language.eq_ignore_ascii_case("zh"))
+        ) || (asr.local_streaming.engine == "moonshine_v2_medium" && !has_chinese)
     } else {
-        let lang = asr.language.trim().to_ascii_lowercase();
-        !lang.is_empty() && lang != "auto" && !lang.starts_with("zh")
+        if langs.is_empty() {
+            return false;
+        }
+        !langs.iter().any(|lang| {
+            let lower = lang.trim().to_ascii_lowercase();
+            lower.is_empty() || lower == "auto" || lower.starts_with("zh")
+        })
     }
 }
 
@@ -173,11 +186,13 @@ pub(crate) async fn effective_asr_config_for_capture(
         );
         asr.backend = LOCAL_STREAMING_BACKEND.to_owned();
         asr.local_streaming.engine = engine.to_owned();
-        asr.language = if engine == "moonshine_v2_medium" {
-            "zh".to_owned()
+        let target_langs = if engine == "moonshine_v2_medium" {
+            vec!["zh".to_owned()]
         } else {
-            "auto".to_owned()
+            Vec::new()
         };
+        asr.preferred_languages = target_langs.clone();
+        asr.microphone_languages = target_langs;
     }
     asr
 }
@@ -354,15 +369,21 @@ mod tests {
         assert!(!is_non_chinese_asr(&asr));
 
         asr.local_streaming.engine = "moonshine_v2_medium".into();
-        asr.language = "en".into();
-        assert!(is_non_chinese_asr(&asr));
-        asr.language = "zh".into();
-        assert!(!is_non_chinese_asr(&asr));
+        asr.speaker_languages = vec!["en".into()];
+        asr.microphone_languages = vec!["en".into()];
+        assert!(is_non_chinese_asr(&asr.for_source("microphone")));
+        asr.microphone_languages = vec!["zh".into()];
+        assert!(!is_non_chinese_asr(&asr.for_source("microphone")));
 
         asr.backend = SERVICE_OPENAI_REALTIME.into();
-        asr.language = "auto".into();
-        assert!(!is_non_chinese_asr(&asr));
-        asr.language = "en".into();
-        assert!(is_non_chinese_asr(&asr));
+        asr.speaker_languages = vec!["en".into()];
+        asr.microphone_languages = Vec::new();
+        assert!(!is_non_chinese_asr(&asr.for_source("microphone")));
+        asr.microphone_languages = vec!["en".into()];
+        assert!(is_non_chinese_asr(&asr.for_source("microphone")));
+        asr.microphone_languages = vec!["ja".into(), "zh".into()];
+        assert!(!is_non_chinese_asr(&asr.for_source("microphone")));
+        asr.microphone_languages = vec!["ja".into(), "en".into()];
+        assert!(is_non_chinese_asr(&asr.for_source("microphone")));
     }
 }

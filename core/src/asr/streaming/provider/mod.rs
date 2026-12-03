@@ -159,6 +159,23 @@ pub(super) enum InitializationEvent {
 }
 
 impl Provider {
+    pub(super) fn free_tier_exhausted(self, value: &Value) -> bool {
+        matches!(
+            self,
+            Self::Qwen | Self::QwenLiveTranslate | Self::TokenPlan | Self::FunAsr
+        ) && [
+            "/code",
+            "/error/code",
+            "/header/error_code",
+            "/payload/code",
+        ]
+        .iter()
+        .any(|path| {
+            value.pointer(path).and_then(Value::as_str)
+                == Some(crate::asr::alibaba_quota::PROVIDER_CODE)
+        })
+    }
+
     pub(super) fn audio_packet_samples(self) -> usize {
         match self {
             Self::OpenAiLiveTranslate => 3200,
@@ -516,5 +533,5 @@ pub(super) fn event_language(config: &AsrConfig, value: &Value) -> Option<String
         .get("language")
         .and_then(Value::as_str)
         .map(str::to_owned)
-        .or_else(|| (config.language != "auto").then(|| config.language.clone()))
+        .or_else(|| config.single_fallback_language().map(str::to_owned))
 }

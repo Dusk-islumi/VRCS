@@ -43,6 +43,9 @@
       "pin": "固定",
       "unpin": "取消固定",
       "pinned": "已固定",
+      "dragHint": "指向把手，按住握持鍵拖動",
+      "anchorWrist": "固定在手上",
+      "followView": "跟隨視角",
       "close": "關閉",
       "cancel": "取消",
       "expand": "展開問題",
@@ -82,7 +85,8 @@
       "retry": "重試",
       "save": "儲存",
       "unavailable": "不可用",
-      "understood": "知道了"
+      "understood": "知道了",
+      "update": "更新"
     },
     "diagnostics": {
       "fatalTitle": "VRCS 遇到意外錯誤",
@@ -131,6 +135,12 @@
         "translation": "譯文",
         "bilingual": "雙語"
       },
+      "outputTarget": "輸出目標",
+      "outputTargets": {
+        "osc": "OSC",
+        "unitext": "UniText",
+        "both": "混合"
+      },
       "format": "訊息格式",
       "formats": {
         "originalFirst": "原文在前，譯文在後",
@@ -147,7 +157,7 @@
       "smartTruncate": "智慧截短後傳送",
       "send": "傳送到 VRChat",
       "sending": "正在傳送…",
-      "oscDisabled": "請先在設定中啟用 OSC。",
+      "outputDisabled": "請先在設定中啟用 OSC 或 UniText。",
       "errors": {
         "translate": "無法翻譯此則訊息。",
         "send": "無法傳送 Chatbox 訊息。"
@@ -156,7 +166,10 @@
     "capture": {
       "start": "開始轉錄",
       "stop": "停止轉錄",
-      "pause": "暫停轉錄"
+      "pause": "暫停轉錄",
+      "networkStart": "開啟網路擷取",
+      "networkStop": "停止網路擷取",
+      "networkDisabled": "請先在設定中啟用網路擷取"
     },
     "date": {
       "today": "今天",
@@ -199,6 +212,10 @@
       "backgroundOpacityCurrent": "背景濃度：{{percent}}%",
       "subtitleOnlyMode": "切換至純字幕模式",
       "backgroundMode": "切換至有底模式",
+      "compactModeScroll": "切換至捲動字幕模式",
+      "compactModeFixed": "切換至固定玩家字幕模式",
+      "alwaysOnTopEnable": "置頂視窗",
+      "alwaysOnTopDisable": "取消置頂視窗",
       "resize": "拖曳調整字幕視窗大小",
       "close": "關閉視窗"
     },
@@ -221,16 +238,19 @@
       "networkVerifyingKey": "驗證語音連線",
       "networkAcquiringKey": "取得語音金鑰",
       "networkRetryingKey": "重試語音金鑰",
+      "networkStandbyReady": "網路擷取就緒 · 待轉錄",
       "networkReceivingPlayers": "接收 {{players}} 位玩家",
       "networkWaitingPlayers": "等待玩家語音",
       "networkReceivingChatbox": "接收 Chatbox",
       "networkFailed": "網路擷取異常",
-      "pausedVrchatMuted": "因 VRChat 靜音而暫停傳送",
-      "sendReady": "傳送就緒",
-      "vrchatSendDisabled": "聊天框傳送已關閉",
-      "vrchatSendChecking": "正在檢查聊天框傳送狀態",
-      "vrchatSendError": "聊天框傳送錯誤",
-      "muteUnknown": "靜音狀態未知，傳送已暫停",
+      "pausedVrchatMuted": "靜音暫停",
+      "sendReady": "已就緒",
+      "vrchatSendDisabled": "已關閉",
+      "vrchatSendChecking": "檢查中",
+      "vrchatSendError": "異常",
+      "muteUnknown": "靜音未知",
+      "vrchatSendDiscovering": "搜尋中",
+      "vrchatSendNotDetected": "未偵測到",
       "connection": {
         "connecting": "正在連線",
         "connected": "已連線",
@@ -273,7 +293,26 @@
         "termsTitle": "服務條款與帳戶風險",
         "terms": "擷取、解密或處理 VRChat 語音及房間通訊可能違反 VRChat 的服務條款，可能導致帳戶限制、封禁等後果。請先了解相關規則，並自行決定是否承擔使用風險。",
         "anticheatTitle": "反作弊與相容性",
-        "anticheat": "本工具不直接讀取遊戲程序記憶體，也不修改遊戲檔案；但使用任何第三方工具，都存在被反作弊系統 Easy Anti-Cheat（EAC）判定為異常的風險，本專案不保證帳戶安全。"
+        "anticheat": "本工具不直接讀取遊戲程序記憶體，也不修改遊戲檔案；但使用任何第三方工具，都存在被反作弊系統 Easy Anti-Cheat（EAC）判定為異常的風險，本專案不保證帳戶安全。",
+        "linux": {
+          "title": "開始 VRChat 網路擷取",
+          "intro": "分玩家語音與 Chatbox 共用 Linux 下的實驗性網路擷取工作階段。繼續前請仔細閱讀執行條件及風險。",
+          "principleTitle": "實作原理",
+          "principle": "VRCS 主程式以一般使用者權限執行。偵測到 VRChat 程序後，會透過系統 polkit（pkexec）啟動隨工作階段生命週期執行的專用網路輔助程序，在核心層透過封包篩選器被動接收本機 VRChat 網路流量。登入後首次進入世界並完成載入時，輔助程序會以唯讀方式掃描 VRChat 程序記憶體（/proc/<pid>/mem）以復原並驗證網路工作階段金鑰。僅在啟用語音時透過系統 Opus 函式庫解碼為獨立 PCM 音軌；Chatbox 文字直接進入字幕和文字翻譯。",
+          "privileges": "此功能需要系統已安裝 VRCS 套件（/usr/bin/vrcs-desktop 及其 polkit 原則）、桌面工作階段中執行有 polkit 驗證代理，且核心參數 kernel.yama.ptrace_scope 未設為 3。輔助程序啟動後即降權至目前使用者，在建立並鎖定封包篩選器後永久放棄網路擷取權限，僅保留金鑰掃描所需的權限（CAP_SYS_PTRACE），並在停止擷取、VRCS 結束或遊戲結束時自動關閉。",
+          "termsTitle": "服務條款與帳戶風險",
+          "terms": "擷取、解密或處理 VRChat 語音及房間通訊可能違反 VRChat 的服務條款，可能導致帳戶限制、封禁等後果。請先了解相關規則，並自行決定是否承擔使用風險。",
+          "anticheatTitle": "反作弊與相容性",
+          "anticheat": "Linux 下的網路輔助程序會透過 /proc 介面以唯讀方式直接讀取 VRChat（Wine/Proton）程序記憶體，期間需使用 CAP_SYS_PTRACE 權限。雖然本工具不會修改遊戲記憶體或遊戲檔案，也不會向遊戲注入程式碼，但直接讀取遊戲程序記憶體以及使用第三方工具存在被反作弊系統 Easy Anti-Cheat（EAC）判定為異常的較高風險。此外，不同發行版、核心安全原則或 Proton 更新也可能導致功能失效。本專案不保證帳戶安全或長期相容。",
+          "privacyTitle": "音訊與資料處理",
+          "privacy": "啟用的語音音軌會傳送至設定的辨識和翻譯服務；接收的 Chatbox 文字會在要求翻譯時傳送至文字翻譯服務。雲端服務會接收這些資料，並行要求可能增加費用。輔助程序已停用核心傾印並會在掃描後清除記憶體緩衝區，主程式不會接收原始程序記憶體，VRCS 也不將原始音訊或工作階段金鑰儲存到磁碟；文字、譯文和玩家顯示名稱會儲存到歷史記錄。語音音軌不套用遊戲內距離衰減、音量或靜音篩選。",
+          "privacyConsent": "請告知所有參與者並取得其同意，遵守適用的隱私與個人資料保護要求；禁止用於未經同意的監聽、騷擾或侵權。",
+          "disclaimerTitle": "實驗功能免責聲明",
+          "disclaimer": "Linux 下的網路擷取為實驗性適配功能，依「現狀」提供，不保證準確性、穩定性、相容性或適用性，可能因系統環境、權限原則或遊戲更新出現授權失敗、漏包、延遲、姓名缺失或辨識錯誤。在適用法律允許的範圍內，開發者不對使用本功能造成的帳戶處罰、資料遺失、系統不穩定或其他損失負責。使用第三方服務或資源時還需遵守其條款與授權。如不同意這些說明，請取消並停止使用此功能。",
+          "countdown": "請閱讀說明，{{seconds}} 秒後可繼續",
+          "ready": "請確認已了解上述說明，再繼續啟動。",
+          "confirm": "我已了解，繼續啟動"
+        }
       },
       "vrchat": {
         "title": "VRChat 未執行",
@@ -529,11 +568,30 @@
         "edit": "校正文字",
         "viewSource": "檢視來源原文"
       },
+      "settings": {
+        "title": "學習設定",
+        "description": "設定 AI 分析的預設原句語言與解釋語言及常用預設。"
+      },
       "ai": {
         "title": "AI 分析",
         "configureHint": "設定 AI 後即可分析，目前仍可閱讀內容和製作卡片。",
         "openSettings": "前往模型設定",
         "explanationLanguage": "解釋語言",
+        "speaking": "原句語言",
+        "speakingHint": "用於術語、粗體句段與例句原文，點擊星號設為預設。",
+        "autoSpeaking": "自動",
+        "autoDetectedSpeaking": "{{language}}（自動識別）",
+        "explainIn": "解釋語言",
+        "explainInHint": "用於釋義、文法講解與譯文，點擊星號設為預設。",
+        "defaultBadge": "預設",
+        "defaultSelected": "{{language}}（預設）",
+        "setDefault": "將 {{language}} 設為預設",
+        "addLanguage": "新增語言",
+        "swap": "互換",
+        "swapLanguages": "互換原句語言與解釋語言",
+        "swapLanguagesTooltip": "互換 {{speaking}} 與 {{explainIn}}",
+        "swapUnavailable": "請先選擇不同的原句語言後再互換",
+        "temporaryLanguage": "臨時",
         "followUiLanguage": "跟隨軟體語言",
         "explanationLevel": "解釋詳細度",
         "quickFocus": "補充分析",
@@ -545,6 +603,7 @@
         "tasks": {
           "contextual_word_explanation": "根據語境解釋詞語",
           "sentence_analysis": "分析句子",
+          "word_for_word_breakdown": "逐詞拆解",
           "session_review": "對話回顧"
         },
         "levels": {
@@ -561,12 +620,15 @@
         "stale": "正文已修改，請重新分析以更新結果。",
         "title": "AI 分析結果",
         "summary": "摘要",
+        "sentenceTranslation": "整句翻譯",
         "currentMeaning": "在這句話中的意思",
         "baseForm": "原形",
         "partOfSpeech": "詞性",
         "register": "語域",
         "segments": "句子拆解",
+        "wordBreakdown": "逐詞對照釋義",
         "grammarPoints": "語法點",
+        "grammarSuffixNotes": "語法與詞綴說明",
         "uncertainties": "需要留意",
         "memoryTip": "記憶提示",
         "examples": "例句",
@@ -581,7 +643,76 @@
         "types": {
           "vocabulary": "詞彙卡",
           "sentence": "句型卡",
+          "wordForWordBreakdown": "逐詞拆解卡",
           "fillBlank": "填空卡"
+        },
+        "sections": {
+          "sentenceAndTranslation": "原句與譯文",
+          "wordBreakdown": "逐詞拆解",
+          "grammarSuffixNotes": "語法與詞綴說明"
+        },
+        "appendAnalysis": "追加 AI 分析",
+        "appendedBack": "已依目前卡片範本追加至背面，可直接在下方編輯刪減。",
+        "appendedFront": "已依目前卡片範本追加至正面，可直接在下方編輯刪減。",
+        "appendedBoth": "已依目前卡片範本分別追加至正面與背面，可直接在下方編輯刪減。",
+        "appendDuplicate": "目前卡片已包含對應分析區塊。",
+        "appendTruncated": "已追加分析，超出字元上限部分已截斷。",
+        "undoAppend": "復原追加",
+        "generateBreakdownWithAi": "AI 逐詞拆解並填入",
+        "blocks": {
+          "reading": "讀音",
+          "meaning": "釋義",
+          "source_sentence": "原句",
+          "sentence_translation": "整句翻譯",
+          "contextual_meaning": "語境釋義",
+          "summary": "摘要",
+          "word_facts": "詞條詳情",
+          "segments": "逐詞拆解",
+          "grammar_points": "語法與詞綴說明",
+          "memory_tip": "記憶提示",
+          "examples": "例句"
+        },
+        "templates": {
+          "title": "卡片範本與排版",
+          "customize": "自訂卡片範本",
+          "resetDefault": "恢復預設",
+          "newType": "新增卡片類型",
+          "defaultCustomName": "自訂卡片 {{index}}",
+          "customName": "卡片類型名稱",
+          "deleteCustomConfirm": "確定刪除自訂卡片「{{name}}」嗎？刪除後無法復原。",
+          "basePrompt": "正面主幹來源",
+          "availableBlocks": "可選區塊",
+          "allPlaced": "全部區塊皆已放入正/背面。",
+          "newBlock": "新增區塊",
+          "newBlockTitle": "新增自訂區塊",
+          "editBlockTitle": "編輯自訂區塊",
+          "editBlock": "編輯 {{block}}",
+          "blockName": "區塊名稱",
+          "blockNamePlaceholder": "例如：詞源聯想、敬語對照",
+          "blockPrompt": "自訂 Prompt",
+          "blockPromptPlaceholder": "描述希望 AI 為此區塊產生的內容與格式，例如：用簡潔條目說明詞源與聯想記憶法。",
+          "primaryPrompt": "正面主幹（固定）",
+          "dropFront": "拖入區塊以顯示在卡片正面",
+          "dropBack": "拖入區塊以顯示在卡片背面",
+          "removeBlock": "移除 {{block}}",
+          "promptSamples": {
+            "vocabulary": "食べる",
+            "sentence": "猫が魚を食べてます。",
+            "fillBlank": "猫が____を食べてます。"
+          },
+          "blockSamples": {
+            "reading": "たべる",
+            "meaning": "1. 吃，食用",
+            "source_sentence": "猫が魚を食べてます。",
+            "sentence_translation": "貓正在吃魚。",
+            "contextual_meaning": "此處表示「正在吃」。",
+            "summary": "日常口語表達，禮貌現在進行式。",
+            "word_facts": "- 原形：食べる · 動詞",
+            "segments": "- 猫が (ねこが) [主語]：貓\n- 食べてます [謂語]：正在吃",
+            "grammar_points": "- 〜てます：〜ています 的口語縮略 — 禮貌體",
+            "memory_tip": "〜ています 口語常省略 い。",
+            "examples": "- 朝ごはんを食べます。— 吃早餐。"
+          }
         },
         "create": "製作卡片",
         "saveAndCreate": "儲存並製作卡片",
@@ -615,6 +746,7 @@
       "dialogLabel": "{{term}} 的辭典釋義",
       "close": "關閉辭典",
       "noDefinitions": "已匯入的辭典中沒有釋義。",
+      "showMore": "展開其餘 {{count}} 筆",
       "context": "原文語境",
       "learning": {
         "add": "加入學習",
@@ -686,7 +818,9 @@
       "nightlyDescription": "Nightly 可能不穩定。",
       "checkNow": "立即檢查",
       "availableTitle": "{{version}} 已推出",
-      "availableDescription": "新版本已可下載並安裝。",
+      "runtimeAvailableTitle": "llama.cpp 執行階段有可用更新",
+      "runtimeUpdateNow": "立即更新",
+      "openLocalModels": "前往模型管理",
       "downloadAndInstall": "下載並安裝",
       "openReleasePage": "開啟發佈頁面",
       "viewDetails": "檢視更新內容",
@@ -697,6 +831,10 @@
       "restartNotice": "安裝完成後，VRCS 將自動關閉並重新啟動。",
       "noNotes": "此版本尚未提供更新說明，可前往 GitHub 發佈頁面查看詳情。",
       "loadingNotes": "正在載入更新說明…",
+      "notesLanguage": "更新說明語言",
+      "changelog": "更新日誌",
+      "selectVersion": "選擇版本",
+      "currentBadge": "目前版本",
       "lastChecked": "上次檢查：{{time}}",
       "versionTransition": "v{{current}} → v{{next}}",
       "nightlyWaitStableHint": "目前的 Nightly 版本將保留至更高版本的正式版發佈後再升級。",
@@ -715,18 +853,6 @@
         "installingRestart": "正在安裝更新並重新啟動…"
       },
       "errors": {
-        "conversations": {
-          "title_interrupted": "上次生成已中斷，請重試。",
-          "title_service_failed": "無法產生標題，請檢查模型服務後重試。",
-          "title_not_configured": "請在「API 與模型 → 模型分配」中檢查標題產生模型與 API 設定檔。",
-          "title_timeout": "標題生成逾時，請重試。",
-          "title_empty": "此對話沒有可用於摘要的字幕原文。",
-          "title_invalid_output": "模型未傳回有效的單行標題，請重試。",
-          "title_unavailable": "請先結束對話，並還原預設標題後再產生。"
-        },
-        "feature": {
-          "disabled": "此功能已關閉，可在系統設定的功能選項中重新開啟。"
-        },
         "unavailable": "此版本未設定更新功能。",
         "busy": "更新正在進行中。",
         "no_pending": "請重新檢查更新後再安裝。",
@@ -744,10 +870,10 @@
     "settings": {
       "downloads": {
         "source": "下載來源",
-        "sourceDescription": "選擇下載本機模型與執行階段的來源。",
+        "sourceDescription": "選擇下載本機模型、執行階段與應用程式更新的來源。",
         "auto": "自動選擇",
         "official": "官方來源",
-        "modelscope": "ModelScope 鏡像"
+        "mirror": "鏡像來源"
       },
       "reasoning": {
         "strength": "思考強度",
@@ -760,7 +886,6 @@
         "automatic": "模型自動",
         "unavailable": "儲存的思考設定暫不可用，請選擇其他值或應用程式預設。",
         "reset": "已為此模型還原應用程式預設思考強度。",
-        "remainingTokens": "輸出上限內剩餘答案額度：{{count}} token。",
         "invalidBudget": "請輸入支援範圍內的整數預算。",
         "efforts": {
           "minimal": "最低",
@@ -821,9 +946,13 @@
         "asr_finalize_timeout_ms": "ASR 收尾逾時（毫秒）",
         "request_timeout_seconds": "請求逾時（秒）",
         "max_output_tokens": "總生成 token 上限（含思考）",
-        "image_max_edge": "圖片最長邊（像素）",
-        "image_max_bytes": "圖片大小上限",
-        "display_seconds": "回答顯示時間（秒）"
+        "unlimited": "無限制",
+        "display_seconds": "回答顯示時間（秒）",
+        "displayMode": "VR 回答顯示方式",
+        "displayModes": {
+          "world": "懸浮卡片",
+          "wrist": "手腕面板"
+        }
       },
       "features": {
         "title": "功能選項",
@@ -864,7 +993,6 @@
         "connecting": "正在連線 SteamVR",
         "saveFailed": "設定儲存失敗，請在桌面端重試。",
         "actionFailed": "SteamVR 操作失敗，請檢查連線。",
-        "contentHint": "同時套用至頭顯與手腕",
         "headsetHint": "調整字幕大小、透明度與空間位置",
         "tools": "視覺工具",
         "visionUnconfigured": "請先在桌面端設定模型",
@@ -886,7 +1014,17 @@
         "recognitionLocked": "由即時翻譯服務自動辨識",
         "translationOffHint": "目前翻譯模式為關閉，目標語言暫不生效。",
         "deletePresetTitle": "刪除語言預設",
-        "noPresets": "尚無已儲存預設"
+        "noPresets": "尚無已儲存預設",
+        "layoutEdit": "介面版面編輯模式",
+        "layoutEditEnter": "編輯版面",
+        "layoutEditWaiting": "請先關閉 VR 儀表板，即可直接抓取並調整各介面位置與縮放",
+        "layoutEditSave": "儲存並離開",
+        "layoutEditCancel": "取消",
+        "layoutEditReset": "全部重設",
+        "layoutEditResetSelected": "重設目前項",
+        "layoutEditAutoLevel": "自動水平",
+        "layoutEditFaceHead": "面向視野",
+        "layoutEditSharedWrist": "OCR / 視覺問答共享位置"
       },
       "ocr": {
         "enable": "啟用 OCR",
@@ -935,7 +1073,6 @@
           "retry": "請重新掃描"
         },
         "wristTitle": "OCR 手腕面板",
-        "wristDescription": "對照閱讀原文與譯文，以下設定只影響 OCR 面板。",
         "wristPosition": "位置與角度",
         "results": "區域譯文：{{completed}} 項成功，{{failed}} 項失敗",
         "errors": {
@@ -954,10 +1091,16 @@
         "displayMode": "VR 結果顯示方式",
         "displayModes": {
           "wrist": "手腕面板",
-          "stereo": "原文字位置（左右眼）"
+          "stereo": "疊加顯示"
         },
         "device": "本機 OCR 推論裝置",
-        "deviceDescription": "DirectML 使用 Windows 上的相容 GPU。GPU 載入或辨識失敗時，OCR 會自動退回 CPU。",
+        "useVisionModel": "使用視覺模型",
+        "useVisionModelDescription": "使用多模態大型語言模型直接完成 OCR 文字辨識與翻譯。",
+        "visionModel": "視覺辨識模型",
+        "targetLanguages": "目標語言",
+        "targetLanguagesHint": "留空時僅擷取原文，不進行翻譯。",
+        "addTargetLanguage": "新增目標語言",
+        "visionStereoFallbackHint": "未下載本機 OCR 模型時，VR 視覺模型結果將顯示於手腕面板；下載後可自動啟用原位 3D 貼圖。",
         "activeDevice": "最近使用的裝置：{{device}}",
         "cpuFallback": "DirectML 失敗，OCR 已切換至 CPU。",
         "modelStates": {
@@ -1252,7 +1395,9 @@
         "localDownloadProgress": "PLaMo 模型下載進度",
         "localRuntimeTitle": "PLaMo 執行階段元件",
         "localRuntimeMissing": "共用 llama.cpp 執行階段尚未安裝，使用本機翻譯前請先下載。",
+        "localRuntimeUpdate": "共用 llama.cpp 執行階段已有新版本，更新後即可繼續使用本機翻譯。",
         "localDownloadRuntime": "下載執行階段",
+        "localUpdateRuntime": "更新執行階段",
         "localLicenseConsent": "我接受此固定版本對應的模型授權條款。",
         "deleteLocalModel": "刪除本機 PLaMo 模型",
         "confirmDeleteLocalModel": "要刪除 PLaMo 模型和本機授權副本嗎？現有譯文會保留。",
@@ -1270,6 +1415,12 @@
         },
         "profile": "API 設定檔",
         "noProfiles": "請先在「API 與模型 → API 設定檔」中新增設定檔。",
+        "goToModelAssignments": "前往模型分配",
+        "defaultModelMissing": "尚未設定預設翻譯模型。請先在「API 與模型 → 模型分配」中設定預設翻譯模型，或為「字幕翻譯」單獨指定模型。",
+        "profileMissing": "尚未為「字幕翻譯」選擇 API 設定檔。請在「API 與模型 → 模型分配」中完成設定。",
+        "modelRequired": "所選翻譯 API 設定檔尚未填寫模型名稱，請在「API 與模型 → 模型分配」中選擇或填寫模型。",
+        "profileUnavailable": "所選翻譯 API 設定檔已不存在或未啟用翻譯能力，請在「API 與模型 → 模型分配」中重新選擇。",
+        "liveTranslateModelOptionalHint": "目前辨識服務支援單一目標自動即時翻譯；如需啟用手動翻譯或更多目標語言，請先在「API 與模型 → 模型分配」中設定翻譯模型。",
         "model": "LLM 模型",
         "manualModel": "選擇或輸入模型名稱",
         "thinkingMode": "思考模式",
@@ -1279,7 +1430,6 @@
         "restorePrompt": "還原預設",
         "previewPrompt": "本機預覽",
         "promptPreviewTitle": "下一次 LLM 請求的系統指令",
-        "promptInvalidTitle": "提示詞無效",
         "contextPreview": "最近 {{count}} 則原文，共 {{chars}} 個字元",
         "contextEnabled": "附帶最近原文",
         "contextSourcesTitle": "原文來源",
@@ -1485,11 +1635,6 @@
         "storedCredentialAvailable": "系統認證儲存區中也有已儲存的金鑰",
         "removeCredential": "移除金鑰",
         "confirmDelete": "要刪除「{{name}}」及其已儲存的 API 金鑰嗎？{{impact}}此動作無法復原。",
-        "deleteImpacts": {
-          "transcription": "此供應商的預設選項也會清除。",
-          "translation": "翻譯設定會被清除並關閉。",
-          "transcriptionAndTranslation": "此供應商的預設選項會清除，翻譯功能也會關閉。"
-        },
         "supportLevels": {
           "native": "原生支援",
           "protocol_compatible": "通訊協定相容",
@@ -1515,40 +1660,6 @@
         "testTranslation": "測試翻譯",
         "connectionSucceeded": "連線成功。",
         "connectionFailed": "連線診斷發現相容性問題。",
-        "diagnostics": {
-          "checks": {
-            "configuration": "設定",
-            "endpoint": "網路端點",
-            "authentication": "驗證",
-            "models": "模型清單",
-            "completion": "標準產生",
-            "streaming": "串流產生",
-            "recognition": "語音辨識"
-          },
-          "status": {
-            "passed": "通過",
-            "warning": "警告",
-            "failed": "失敗",
-            "skipped": "未執行"
-          },
-          "codes": {
-            "llm_timeout": "請求逾時，請檢查服務狀態或延長逾時時間。",
-            "llm_dns_failed": "無法解析主機名稱，請檢查 Base URL。",
-            "llm_connection_refused": "連線被拒絕，請確認本機服務已啟動且連線埠正確。",
-            "llm_tls_failed": "TLS 驗證失敗，請檢查 HTTPS 位址和憑證。",
-            "llm_network_failed": "無法連線服務，請檢查網路和 Base URL。",
-            "llm_authentication_failed": "驗證失敗，請檢查 API 金鑰或驗證方式。",
-            "llm_payment_required": "AI 服務餘額不足或已達到消費上限，請檢查帳戶餘額和限額。",
-            "llm_permission_denied": "AI 服務拒絕了此請求，請檢查模型存取權限、帳戶權限和內容政策。",
-            "llm_path_not_found": "API 路徑不存在，請確認 Base URL 包含正確的 /v1 路徑。",
-            "llm_models_unsupported": "模型清單不可用；可手動輸入模型名稱後繼續測試。",
-            "llm_model_required": "請先手動輸入模型名稱。",
-            "llm_invalid_response": "回應不是相容於 Chat Completions 的 JSON。",
-            "llm_sse_incompatible": "服務的 SSE 串流格式與 Chat Completions 不相容。",
-            "llm_rate_limited": "服務觸發了速率限制，請稍後重試。",
-            "llm_request_failed": "服務拒絕了請求，請檢查模型與 API 端點設定。"
-          }
-        },
         "refreshModels": "重新整理模型",
         "loadingModels": "正在載入可用模型…",
         "modelsUnavailable": "未傳回任何模型；你仍可手動輸入模型名稱。",
@@ -1600,10 +1711,14 @@
       "recognition": {
         "title": "語音辨識",
         "source": "辨識來源",
+        "changeSource": "切換辨識來源",
+        "quotaGuide": "查看額度說明",
         "managedQwenSource": "本機 Qwen ASR",
         "qwenModels": "Qwen ASR 模型套件",
         "qwenRuntimeComponents": "Qwen 執行元件",
         "qwenRuntimeMissing": "下載執行元件後即可使用本機 Qwen 辨識。",
+        "qwenRuntimeUpdateAvailable": "偵測到 llama.cpp 執行階段版本更新（{{current}} → {{next}}），請更新以取代舊版本。",
+        "qwenRuntimeUpToDate": "llama.cpp 執行階段 {{version}} 已安裝且為最新版本。",
         "qwenCpuFallback": "GPU 載入失敗，已自動切換至 CPU。",
         "qwenStatus": {
           "not_downloaded": "尚未下載",
@@ -1632,6 +1747,18 @@
         "content": "辨識內容",
         "model": "模型",
         "language": "口說語言",
+        "recognitionLanguage": "辨識語言",
+        "speakerLanguage": "對方語音語言",
+        "microphoneLanguage": "己方語音語言",
+        "addPreferredLanguage": "新增優先語言",
+        "preferredLanguagesLimit": "最多可選 {{max}} 種優先語言",
+        "prioritizeLanguage": "將 {{language}} 設為第一優先",
+        "removeLanguage": "移除 {{language}}",
+        "singleLanguageHint": "目前服務僅支援單一語言，執行時將僅使用第一優先語言（{{language}}）；其餘優先語言仍保留在設定中。",
+        "funAsrLegacyHint": "目前模型 fun-asr-realtime 僅第一優先語言（{{language}}）生效；如需多語言優先提示，請切換至 qwen-audio-3.0-asr-flash-streaming。",
+        "autoOnlyHint": "目前服務僅支援自動偵測。",
+        "autoOnlyPreservedHint": "目前服務僅支援自動偵測，已保留優先語言設定：{{languages}}。",
+        "unsupportedPrimaryLanguageHint": "目前服務暫不支援第一優先語言（{{language}}），支援：{{supported}}。",
         "execution": "執行方式",
         "device": "運算裝置",
         "segmentation": "語音分段",
@@ -1639,6 +1766,8 @@
         "smartTurnDescription": "在停頓後判斷話語是否完整；伺服器端斷句的識別服務不受影響。",
         "silence": "停頓後結束",
         "maxSegment": "目標片段長度",
+        "cloudSegmentationHint": "目前服務由雲端自動斷句，無需執行本機 VAD 分段。",
+        "serverVadHint": "目前服務使用雲端靜音偵測斷句，無需執行本機 VAD。",
         "localModels": "本機模型",
         "modelDirectory": "模型資料夾",
         "modelDirectoryDescription": "下載的 Qwen 模型套件存放在此目錄。",
@@ -1857,6 +1986,23 @@
           "error": "OSC 傳送失敗"
         }
       },
+      "oscInbound": {
+        "title": "OSC 輸入接管",
+        "enable": "啟用 OSC 輸入接管",
+        "listenPort": "輸入監聽連線埠",
+        "interceptChatbox": "接管 Chatbox 輸入",
+        "forwardUnmatched": "透傳其他 OSC 訊息",
+        "statusHint": "將第三方 OSC 應用的輸出連線埠改為此監聽連線埠；未攔截訊息將轉發至 127.0.0.1:{{port}}。",
+        "outputRequiredHint": "請至少啟用 OSC 輸出或 UniText 輸出，否則接管的 Chatbox 訊息無法傳送。",
+        "stats": "已接管 {{intercepted}} 則 Chatbox 訊息，已透傳 {{forwarded}} 個封包。",
+        "portConflictOsc": "輸入監聽連線埠不能與 VRChat OSC 輸出連線埠相同。",
+        "portConflictUniText": "輸入監聽連線埠與 UniText 使用的連線埠衝突。",
+        "status": {
+          "disabled": "OSC 輸入接管已關閉",
+          "listening": "正在監聽 OSC 輸入",
+          "error": "OSC 輸入監聽異常"
+        }
+      },
       "unitext": {
         "title": "UniText",
         "openRepository": "開啟 UniText 儲存庫",
@@ -1875,6 +2021,8 @@
         "includeSpeakerDescription": "將對方語音辨識與 Chatbox 譯文一併輸出到道具上。",
         "preserveOriginal": "輸出中保留原文",
         "preserveOriginalDescription": "有譯文時同時顯示原文與譯文；關閉後僅顯示譯文。",
+        "showPlayerId": "顯示玩家ID",
+        "showPlayerIdDescription": "在每條字幕上方顯示說話者的玩家ID；關閉後可節省顯示行數。",
         "muteSync": "同步 VRChat 麥克風靜音",
         "address": "IP 位址",
         "port": "連線埠",
@@ -1979,7 +2127,8 @@
         "ocrTranslation": "截圖翻譯",
         "conversationTitles": "總結標題",
         "learningAi": "學習 AI",
-        "visionQuestions": "視覺提問"
+        "visionQuestions": "視覺提問",
+        "ocrVision": "截圖視覺辨識"
       }
     },
     "onboarding": {
@@ -2104,6 +2253,15 @@
       }
     },
     "errors": {
+      "conversations": {
+        "title_interrupted": "上次生成已中斷，請重試。",
+        "title_service_failed": "無法產生標題，請檢查模型服務後重試。",
+        "title_not_configured": "請在「API 與模型 → 模型分配」中檢查標題產生模型與 API 設定檔。",
+        "title_timeout": "標題生成逾時，請重試。",
+        "title_empty": "此對話沒有可用於摘要的字幕原文。",
+        "title_invalid_output": "模型未傳回有效的單行標題，請重試。",
+        "title_unavailable": "請先結束對話，並還原預設標題後再產生。"
+      },
       "unknown": "發生未知錯誤。",
       "operation": "操作失敗。",
       "chatbox": {
@@ -2115,7 +2273,8 @@
         "invalid_format": "自訂格式必須各包含一次 {original} 和 {translation}。",
         "over_limit": "此訊息有 {{count}} 個字元，上限為 {{limit}} 個字元。",
         "history_store_failed": "訊息已處理，但無法儲存其歷史記錄。",
-        "conversation_store_failed": "訊息已傳送，但無法加入目前對話。"
+        "conversation_store_failed": "訊息已傳送，但無法加入目前對話。",
+        "output_disabled": "請先在設定中啟用 OSC 或 UniText。"
       },
       "osc": {
         "disabled": "OSC 已停用。",
@@ -2298,6 +2457,7 @@
       },
       "asr": {
         "cloud_connect_failed": "無法連線雲端辨識服務。",
+        "alibaba_free_tier_exhausted": "目前的模型已無可用的免費額度，阿里雲已停止這次辨識。可切換辨識來源，或在百煉查看額度和有效期。",
         "cloud_disconnected": "雲端辨識連線已中斷。",
         "cloud_error": "雲端辨識服務傳回錯誤。",
         "cloud_reconnect_failed": "無法重新連線雲端辨識服務。",
@@ -2309,7 +2469,6 @@
         "alibaba_workspace_missing": "請先為 Alibaba Cloud 設定 Workspace ID。",
         "models": "無法載入本機模型。",
         "download": "無法下載模型。",
-        "delete": "無法刪除模型。",
         "model": {
           "inspect_failed": "無法檢查所選模型。",
           "not_downloaded": "模型 {{model}} 尚未下載。",
@@ -2323,6 +2482,15 @@
       "settings": {
         "apply": "無法套用設定。",
         "invalid": "設定無效。",
+        "translation_default_model_missing": "無法啟用翻譯：尚未設定預設翻譯模型。請先前往「API 與模型 → 模型分配」設定預設翻譯模型，或為「字幕翻譯」單獨指定模型。",
+        "translation_profile_missing": "無法啟用翻譯：尚未為「字幕翻譯」選擇 API 設定檔。請前往「API 與模型 → 模型分配」完成設定。",
+        "translation_model_required": "無法啟用翻譯：所選翻譯 API 設定檔尚未填寫模型名稱。請前往「API 與模型 → 模型分配」選擇或填寫模型。",
+        "translation_profile_unavailable": "無法啟用翻譯：所選翻譯 API 設定檔不存在或未啟用翻譯能力。請前往「API 與模型 → 模型分配」重新設定。",
+        "translation_language_unsupported": "無法啟用翻譯：目前翻譯服務不支援目標語言（{{language}}）。",
+        "conversation_titles_default_model_missing": "已啟用自動產生對話標題：尚未設定預設文字模型。請前往「API 與模型 → 模型分配」設定預設文字模型，或為「對話標題」單獨指定模型。",
+        "conversation_titles_profile_missing": "已啟用自動產生對話標題：尚未為「對話標題」選擇 API 設定檔。請前往「API 與模型 → 模型分配」完成設定。",
+        "conversation_titles_model_required": "已啟用自動產生對話標題：所選 API 設定檔尚未填寫模型名稱。請前往「API 與模型 → 模型分配」選擇或填寫模型。",
+        "conversation_titles_profile_unavailable": "已啟用自動產生對話標題：所選 API 設定檔不存在或未啟用文字產生能力。請前往「API 與模型 → 模型分配」重新設定。",
         "stale": "設定已被同時變更，請重新整理後再試。",
         "capture_must_be_stopped": "更改這些設定前請先停止轉錄。",
         "model_directory_migration_failed": "無法將模型移至新的資料夾。",
@@ -2330,11 +2498,9 @@
         "asr_update_task_failed": "無法啟動辨識更新。",
         "asr_update_failed": "無法更新辨識引擎。",
         "asr_preload_failed": "無法預載語音辨識模型。",
-        "recovery": "{{apply}} 還原先前設定時發生另一個錯誤：{{recovery}}"
+        "osc_inbound_reload_failed": "無法啟動 OSC 入站監聽。"
       },
       "window": {
-        "warningExpand": "無法調整警告視窗大小。",
-        "compactCollapse": "無法進入字幕模式。",
         "compactToggle": "無法切換字幕模式。",
         "compactResize": "無法調整字幕視窗大小。",
         "interfaceScale": "無法調整介面大小。",
@@ -2375,11 +2541,12 @@
         "invalid_sample_rate": "音訊取樣率無效。",
         "already_running": "轉錄正在進行中。",
         "no_audio_sources": "請至少啟用一個音訊來源。",
+        "network_disabled": "開始前請先在設定中啟用 VRChat 網路擷取。",
+        "networkDisabled": "開始前請先在設定中啟用 VRChat 網路擷取。",
         "network_start_failed": "無法啟動 VRChat 網路擷取。"
       },
       "subtitles": {
         "invalid_limit": "字幕記錄上限無效。",
-        "invalid_range": "對話時間範圍無效。",
         "history_failed": "無法載入字幕記錄。",
         "delete_failed": "無法刪除此對話。"
       },

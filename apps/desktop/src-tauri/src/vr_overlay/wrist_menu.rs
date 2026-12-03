@@ -82,6 +82,7 @@ pub enum Command {
     Display(Action),
     Slider(Slider),
     Dashboard,
+    EditResize,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,7 +116,11 @@ impl Ui {
             }
             Command::PlayerPage(page) => self.player_page = *page,
             Command::LanguagePage(page) => self.language_page = *page,
-            Command::Control(_) | Command::Display(_) | Command::Slider(_) | Command::Dashboard => {
+            Command::Control(_)
+            | Command::Display(_)
+            | Command::Slider(_)
+            | Command::Dashboard
+            | Command::EditResize => {
                 return false;
             }
         }
@@ -294,14 +299,14 @@ mod tests {
             action: SliderAction::ProximityRadius,
             min: 0.0,
             max: 10.0,
-            step: 0.1,
+            step: 0.5,
         };
         assert_eq!(
             slider.command(0.0),
             Some(Command::Display(Action::SetProximityRadius(0.0)))
         );
         assert_eq!(
-            slider.command(0.55),
+            slider.command(0.54),
             Some(Command::Display(Action::SetProximityRadius(5.5)))
         );
         assert_eq!(
@@ -316,7 +321,7 @@ mod tests {
                     "action": "proximity_radius",
                     "min": 0.0,
                     "max": 10.0,
-                    "step": 0.1
+                    "step": 0.5
                 }
             })
         );
@@ -328,7 +333,7 @@ mod tests {
             action: SliderAction::ViewHorizontalFov,
             min: 30.0,
             max: 180.0,
-            step: 1.0,
+            step: 5.0,
         };
         for (fraction, degrees) in [(-1.0, 30.0), (0.503, 105.0), (2.0, 180.0)] {
             assert_eq!(
@@ -342,7 +347,7 @@ mod tests {
         assert_eq!(slider.command(f32::NAN), None);
         assert_eq!(
             serde_json::to_value(Command::Slider(slider)).unwrap(),
-            serde_json::json!({"slider": {"action": "view_horizontal_fov", "min": 30.0, "max": 180.0, "step": 1.0}})
+            serde_json::json!({"slider": {"action": "view_horizontal_fov", "min": 30.0, "max": 180.0, "step": 5.0}})
         );
     }
 

@@ -30,6 +30,8 @@ struct State {
 impl State {
     fn cancel(&mut self) {
         self.selection_cancelled.store(true, Ordering::Release);
+        #[cfg(windows)]
+        crate::desktop_capture::selection_window::cancel_active(&self.selection_cancelled);
         #[cfg(target_os = "linux")]
         self.selection_cancel_notify.notify_waiters();
         if let Some(task) = self.task.take() {
@@ -328,6 +330,7 @@ impl Manager {
                         #[cfg(windows)]
                         let _picker = crate::desktop_capture::reserve_picker()
                             .map_err(|_| "desktop_vision.selection_busy".to_string())?;
+                        crate::webview_memory::resume_window(&window);
                         window
                             .show()
                             .and_then(|_| window.set_focus())
@@ -358,6 +361,7 @@ impl Manager {
                 && let Some(window) = app.get_webview_window("vision")
             {
                 let _ = window.hide();
+                crate::webview_memory::suspend_window(&window);
             }
         });
     }

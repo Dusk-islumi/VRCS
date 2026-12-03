@@ -1,43 +1,101 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 
-import { explanationLanguageForUiLocale } from "../learning";
+import { DEFAULT_CARD_TEMPLATES, cloneCardTemplateMap } from "../analysis-format";
+import { normalizeLearningLanguage } from "../language-control";
 import { learningModelSelection } from "../../settings/model-selection";
 import type { Settings } from "../../settings/types";
+import type { CardTemplateLayout, CustomCardBlock, CustomCardTemplate, LearningCardType } from "../types";
 import {
-  learningPreferencesSnapshot, normalizeLearningLevel, readLearningPreferences,
-  subscribeLearningPreferences, updateLearningPreferences as setPreferences,
+  learningPreferencesSnapshot, normalizeLearningLevel, readCardTemplatePreferences, readLearningPreferences,
+  subscribeLearningPreferences, updateCardTemplatePreferences, updateLearningPreferences as setPreferences,
 } from "../preferences";
 
 export type { LearningPreferences } from "../preferences";
 
-export function useLearningAiConfiguration(settings: Settings | null | undefined) {
+export function useLearningAiConfiguration(settings?: Settings | null) {
   const { i18n } = useTranslation();
   const serialized = useSyncExternalStore(subscribeLearningPreferences, learningPreferencesSnapshot);
   const saved = useMemo(() => readLearningPreferences(serialized), [serialized]);
+  const templates = useMemo(() => readCardTemplatePreferences(serialized), [serialized]);
   const binding = learningModelSelection(settings);
+  const resolvedExplainIn = saved.explanationLanguage === "ui"
+    ? normalizeLearningLanguage(i18n.resolvedLanguage) ?? "en"
+    : normalizeLearningLanguage(saved.explanationLanguage) ?? "en";
   const preferences = useMemo(() => ({
     ...saved,
     profileId: binding.profile_id ?? "",
     model: binding.model,
     thinkingEnabled: binding.thinking_enabled,
     reasoningControl: binding.reasoning_control ?? null,
-    explanationLanguage: saved.explanationLanguage === "ui"
-      ? explanationLanguageForUiLocale(i18n.resolvedLanguage) : saved.explanationLanguage,
+    explanationLanguage: resolvedExplainIn,
   }), [
     saved,
     binding.profile_id,
     binding.model,
     binding.thinking_enabled,
     binding.reasoning_control,
-    i18n.resolvedLanguage,
+    resolvedExplainIn,
   ]);
   return {
     preferences,
-    explanationLanguagePreference: saved.explanationLanguage,
+    speakingLanguages: saved.speakingLanguages,
+    defaultSpeakingLanguage: saved.defaultSpeakingLanguage,
+    explainInLanguages: saved.explainInLanguages,
+    explanationLanguagePreference: saved.explanationLanguage === "ui"
+      ? "ui"
+      : normalizeLearningLanguage(saved.explanationLanguage) ?? "ui",
+    setSpeakingConfig: (speakingLanguages: string[], defaultSpeakingLanguage: string) => setPreferences((current) => ({
+      ...current,
+      speakingLanguages,
+      defaultSpeakingLanguage,
+    })),
+    setExplainInConfig: (explainInLanguages: string[], explanationLanguage: string) => setPreferences((current) => ({
+      ...current,
+      explainInLanguages,
+      explanationLanguage,
+    })),
     setExplanationLanguage: (explanationLanguage: string) => setPreferences((current) => ({ ...current, explanationLanguage })),
     setExplanationLevel: (explanationLevel: string) => setPreferences((current) => ({
       ...current, explanationLevel: normalizeLearningLevel(explanationLevel),
+    })),
+    cardTemplates: templates.cardTemplates,
+    customCardTemplates: templates.customCardTemplates,
+    customCardBlocks: templates.customCardBlocks,
+    setCardTemplate: (cardType: LearningCardType, layout: CardTemplateLayout) => updateCardTemplatePreferences((current) => {
+      const nextTemplates = cloneCardTemplateMap(current.cardTemplates);
+      nextTemplates[cardType] = layout;
+      return { ...current, cardTemplates: nextTemplates };
+    }),
+    resetCardTemplate: (cardType: LearningCardType) => updateCardTemplatePreferences((current) => {
+      const nextTemplates = cloneCardTemplateMap(current.cardTemplates);
+      nextTemplates[cardType] = {
+        front: [...DEFAULT_CARD_TEMPLATES[cardType].front],
+        back: [...DEFAULT_CARD_TEMPLATES[cardType].back],
+      };
+      return { ...current, cardTemplates: nextTemplates };
+    }),
+    saveCustomCardTemplate: (template: CustomCardTemplate) => updateCardTemplatePreferences((current) => {
+      const exists = current.customCardTemplates.some((item) => item.id === template.id);
+      const customCardTemplates = exists
+        ? current.customCardTemplates.map((item) => (item.id === template.id ? template : item))
+        : [...current.customCardTemplates, template];
+      return { ...current, customCardTemplates };
+    }),
+    deleteCustomCardTemplate: (id: string) => updateCardTemplatePreferences((current) => ({
+      ...current,
+      customCardTemplates: current.customCardTemplates.filter((item) => item.id !== id),
+    })),
+    saveCustomCardBlock: (block: CustomCardBlock) => updateCardTemplatePreferences((current) => {
+      const exists = current.customCardBlocks.some((item) => item.id === block.id);
+      const customCardBlocks = exists
+        ? current.customCardBlocks.map((item) => (item.id === block.id ? block : item))
+        : [...current.customCardBlocks, block];
+      return { ...current, customCardBlocks };
+    }),
+    deleteCustomCardBlock: (id: string) => updateCardTemplatePreferences((current) => ({
+      ...current,
+      customCardBlocks: current.customCardBlocks.filter((item) => item.id !== id),
     })),
   };
 }

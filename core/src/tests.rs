@@ -22,7 +22,7 @@ async fn vrchat_chatbox_only_startup_does_not_prepare_audio_models() {
             asr_model_dir: None,
         },
         false,
-        move |_| async move {
+        move |_, _| async move {
             observed.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         },
@@ -32,6 +32,132 @@ async fn vrchat_chatbox_only_startup_does_not_prepare_audio_models() {
     let loaded = prepared.load(std::sync::atomic::Ordering::SeqCst);
     handle.shutdown().await.unwrap();
     assert!(!loaded, "Text-only startup must not prepare VAD");
+}
+
+#[tokio::test]
+async fn server_segmented_startup_skips_local_vad_preparation() {
+    for backend in [
+        crate::providers::SERVICE_FUN_ASR_REALTIME,
+        crate::providers::SERVICE_QWEN_LIVE_TRANSLATE,
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let config_path = directory.path().join("config.json");
+        let mut config = config::AppConfig::default();
+        config.asr.backend = backend.into();
+        config::save_config(&config_path, &config).unwrap();
+        let prepared = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed = Arc::clone(&prepared);
+        let handle = start_inner_with_vad_preparation(
+            CoreOptions {
+                config_path,
+                host: Some("127.0.0.1".into()),
+                port: Some(0),
+                session_token: None,
+                vad_model_path: None,
+                asr_model_dir: None,
+            },
+            false,
+            move |_, _| async move {
+                observed.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        let loaded = prepared.load(std::sync::atomic::Ordering::SeqCst);
+        handle.shutdown().await.unwrap();
+        assert!(
+            !loaded,
+            "Server-segmented backend {backend} startup must not prepare local VAD"
+        );
+    }
+}
+
+#[tokio::test]
+async fn vrchat_quit_event_archives_non_empty_active_conversation() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_path = directory.path().join("config.json");
+    let mut config = config::AppConfig::default();
+    config.audio.output.mode = "disabled".into();
+    config.audio.microphone.mode = "disabled".into();
+    config::save_config(&config_path, &config).unwrap();
+
+    let handle = start_inner_with_vad_preparation(
+        CoreOptions {
+            config_path,
+            host: Some("127.0.0.1".into()),
+            port: Some(0),
+            session_token: None,
+            vad_model_path: None,
+            asr_model_dir: None,
+        },
+        false,
+        |_, _| async { Ok(()) },
+    )
+    .await
+    .unwrap();
+
+    {
+        let db = handle.state.content.db.lock().unwrap();
+        db.add_subtitle(&Subtitle {
+            id: None,
+            conversation_id: None,
+            text: "Hello before quitting VRChat".into(),
+            speaker: None,
+            language: Some("en".into()),
+            started_at: None,
+            ended_at: None,
+            source: "mic".into(),
+            created_at: models::now_iso8601(),
+            translations: Vec::new(),
+        })
+        .unwrap();
+    }
+
+    let mut catalog_rx = handle.state.content.conversation_catalog_tx.subscribe();
+    handle
+        .state
+        .capture
+        .vrchat_log
+        .publish_snapshot_for_test(vrchat_log::Snapshot {
+            quit_seq: 1,
+            ..vrchat_log::Snapshot::default()
+        });
+
+    let archived = tokio::time::timeout(std::time::Duration::from_secs(5), catalog_rx.recv())
+        .await
+        .expect("archive catalog update")
+        .unwrap();
+    assert_eq!(archived.conversations.len(), 2);
+    assert!(archived.conversations.iter().any(|c| c.ended_at.is_some()));
+    assert!(
+        archived
+            .conversations
+            .iter()
+            .any(|c| c.active && c.subtitle_count == 0)
+    );
+
+    // A second quit when the active conversation is empty leaves the catalog unchanged.
+    handle
+        .state
+        .capture
+        .vrchat_log
+        .publish_snapshot_for_test(vrchat_log::Snapshot {
+            quit_seq: 2,
+            ..vrchat_log::Snapshot::default()
+        });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let unchanged = handle
+        .state
+        .content
+        .db
+        .lock()
+        .unwrap()
+        .conversation_catalog()
+        .unwrap();
+    assert_eq!(unchanged.conversations.len(), 2);
+
+    handle.shutdown().await.unwrap();
 }
 
 #[cfg(windows)]
@@ -923,7 +1049,7 @@ async fn model_download_source_preference_is_loaded_persisted_and_applied_only_a
     let revision = response.headers()["x-vrcs-config-revision"].clone();
     let mut settings: serde_json::Value = response.json().await.unwrap();
     assert_eq!(settings["storage"]["model_download_source"], "official");
-    settings["storage"]["model_download_source"] = "modelscope".into();
+    settings["storage"]["model_download_source"] = "mirror".into();
     let response = client
         .put(format!("{base}/api/settings"))
         .bearer_auth("download-source-test")
@@ -937,14 +1063,14 @@ async fn model_download_source_preference_is_loaded_persisted_and_applied_only_a
     let mut settings: serde_json::Value = response.json().await.unwrap();
     assert_eq!(status, reqwest::StatusCode::OK, "{settings}");
     let revision = revision.unwrap();
-    assert_eq!(settings["storage"]["model_download_source"], "modelscope");
+    assert_eq!(settings["storage"]["model_download_source"], "mirror");
     assert_eq!(
         handle.model_manager.download_sources.urls(official).await,
         vec![mirror, official]
     );
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
-    assert_eq!(saved["storage"]["model_download_source"], "modelscope");
+    assert_eq!(saved["storage"]["model_download_source"], "mirror");
 
     // Block the atomic replacement to verify a failed save keeps the live preference.
     let saved_path = directory.path().join("saved.json");
@@ -1444,6 +1570,236 @@ async fn chatbox_send_is_stored_and_broadcast_as_conversation_message() {
 }
 
 #[tokio::test]
+async fn chatbox_send_supports_unitext_only_and_dual_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let handle = start(CoreOptions {
+        config_path: directory.path().join("config.json"),
+        host: Some("127.0.0.1".into()),
+        port: Some(port),
+        session_token: Some("test-token".into()),
+        vad_model_path: Some(directory.path().join("missing-silero.onnx")),
+        asr_model_dir: None,
+    })
+    .await
+    .unwrap();
+    let client = crate::http_client();
+    let base_url = format!("http://{}", handle.address());
+    let osc_udp = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+    let unitext_udp = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+
+    let payload = |text: &str| {
+        serde_json::json!({
+            "original": text,
+            "translation": null,
+            "source_language": null,
+            "target_language": null,
+            "send_mode": "original",
+            "message_format": "original_newline_translation",
+            "custom_format": null,
+            "overflow_policy": "smart_truncate"
+        })
+    };
+
+    // 1. Both disabled -> 409 chatbox.output_disabled
+    let disabled_res = client
+        .post(format!("{base_url}/api/chatbox/messages"))
+        .bearer_auth("test-token")
+        .json(&payload("hello"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disabled_res.status(), reqwest::StatusCode::CONFLICT);
+    let disabled_body: serde_json::Value = disabled_res.json().await.unwrap();
+    assert_eq!(disabled_body["code"], "chatbox.output_disabled");
+
+    // 2. UniText-only with auto (undetected) -> 409 unitext.not_detected
+    let mut settings: serde_json::Value = client
+        .get(format!("{base_url}/api/settings"))
+        .bearer_auth("test-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    settings["unitext"]["enabled"] = serde_json::json!(true);
+    settings["unitext"]["tier"] = serde_json::json!("auto");
+    settings["unitext"]["interval_ms"] = serde_json::json!(80);
+    settings["unitext"]["port"] = serde_json::json!(unitext_udp.local_addr().unwrap().port());
+    client
+        .put(format!("{base_url}/api/settings"))
+        .bearer_auth("test-token")
+        .json(&settings)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let not_detected_res = client
+        .post(format!("{base_url}/api/chatbox/messages"))
+        .bearer_auth("test-token")
+        .json(&payload("hello"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(not_detected_res.status(), reqwest::StatusCode::CONFLICT);
+    let not_detected_body: serde_json::Value = not_detected_res.json().await.unwrap();
+    assert_eq!(not_detected_body["code"], "unitext.not_detected");
+
+    // 3. UniText-only with manual tier -> >144 chars preview & send succeed
+    settings["unitext"]["tier"] = serde_json::json!("standard");
+    client
+        .put(format!("{base_url}/api/settings"))
+        .bearer_auth("test-token")
+        .json(&settings)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let long_text = "x".repeat(180);
+    let preview: serde_json::Value = client
+        .post(format!("{base_url}/api/chatbox/preview"))
+        .bearer_auth("test-token")
+        .json(&payload(&long_text))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(preview["limit"].is_null());
+    assert_eq!(preview["sendable"], true);
+    assert_eq!(preview["char_count"], 180);
+
+    let sent_unitext = client
+        .post(format!("{base_url}/api/chatbox/messages"))
+        .bearer_auth("test-token")
+        .json(&payload(&long_text))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sent_unitext.status(), reqwest::StatusCode::OK);
+    let mut buf = [0u8; 2048];
+    let len = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        unitext_udp.recv(&mut buf),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(len > 0);
+
+    // 4. Both OSC and UniText enabled -> both receive packets concurrently
+    settings["osc"]["enabled"] = serde_json::json!(true);
+    settings["osc"]["mute_sync_enabled"] = serde_json::json!(false);
+    settings["osc"]["port"] = serde_json::json!(osc_udp.local_addr().unwrap().port());
+    client
+        .put(format!("{base_url}/api/settings"))
+        .bearer_auth("test-token")
+        .json(&settings)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let dual_res = client
+        .post(format!("{base_url}/api/chatbox/messages"))
+        .bearer_auth("test-token")
+        .json(&payload("dual output"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dual_res.status(), reqwest::StatusCode::OK);
+
+    let osc_len = tokio::time::timeout(std::time::Duration::from_secs(2), osc_udp.recv(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, packet) = rosc::decoder::decode_udp(&buf[..osc_len]).unwrap();
+    let rosc::OscPacket::Message(message) = packet else {
+        panic!("expected a chatbox OSC message");
+    };
+    assert_eq!(message.addr, "/chatbox/input");
+    assert_eq!(message.args[0], rosc::OscType::String("dual output".into()));
+
+    let unitext_len = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        unitext_udp.recv(&mut buf),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(unitext_len > 0);
+
+    // 5. Explicit output_target routes only to the chosen destination
+    let mut unitext_only_payload = payload(&long_text);
+    unitext_only_payload["output_target"] = serde_json::json!("unitext");
+    let targeted_unitext = client
+        .post(format!("{base_url}/api/chatbox/messages"))
+        .bearer_auth("test-token")
+        .json(&unitext_only_payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(targeted_unitext.status(), reqwest::StatusCode::OK);
+    let targeted_unitext_len = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        unitext_udp.recv(&mut buf),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(targeted_unitext_len > 0);
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            osc_udp.recv(&mut buf)
+        )
+        .await
+        .is_err(),
+        "output_target=unitext must not send to OSC"
+    );
+
+    let mut osc_only_payload = payload("osc target only");
+    osc_only_payload["output_target"] = serde_json::json!("osc");
+    let targeted_osc = client
+        .post(format!("{base_url}/api/chatbox/messages"))
+        .bearer_auth("test-token")
+        .json(&osc_only_payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(targeted_osc.status(), reqwest::StatusCode::OK);
+    let targeted_osc_len =
+        tokio::time::timeout(std::time::Duration::from_secs(2), osc_udp.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+    let (_, osc_packet) = rosc::decoder::decode_udp(&buf[..targeted_osc_len]).unwrap();
+    let rosc::OscPacket::Message(osc_message) = osc_packet else {
+        panic!("expected a chatbox OSC message");
+    };
+    assert_eq!(osc_message.addr, "/chatbox/input");
+    assert_eq!(
+        osc_message.args[0],
+        rosc::OscType::String("osc target only".into())
+    );
+
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn microphone_test_requires_a_selected_input_and_stop_is_idempotent() {
     let directory = tempfile::tempdir().unwrap();
     let handle = start(CoreOptions {
@@ -1521,7 +1877,7 @@ async fn deferred_vad_does_not_block_core_startup() {
                 asr_model_dir: None,
             },
             true,
-            move |path| async move {
+            move |path, _| async move {
                 assert_eq!(path, expected_model_path);
                 preparation_started_tx.send(()).unwrap();
                 preparation_complete_rx

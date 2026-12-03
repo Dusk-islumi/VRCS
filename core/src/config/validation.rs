@@ -21,11 +21,86 @@ impl VadConfig {
     }
 }
 
-const ASR_LANGUAGES: [&str; 8] = ["auto", "en", "ja", "zh", "ko", "es", "fr", "de"];
+pub const ASR_LANGUAGES: [&str; 14] = [
+    "zh", "en", "ja", "ko", "yue", "es", "fr", "de", "ru", "pt", "it", "th", "vi", "id",
+];
+pub const MAX_ASR_PREFERRED_LANGUAGES: usize = 4;
+
+fn validate_asr_language_list(languages: &[String], label: &str) -> Result<(), String> {
+    if languages.len() > MAX_ASR_PREFERRED_LANGUAGES {
+        return Err(format!(
+            "{label} cannot exceed {MAX_ASR_PREFERRED_LANGUAGES} languages"
+        ));
+    }
+    let mut seen = HashSet::new();
+    for language in languages {
+        if !ASR_LANGUAGES.contains(&language.as_str()) {
+            return Err(format!("Unsupported {label}: {language}"));
+        }
+        if !seen.insert(language.as_str()) {
+            return Err(format!("Duplicate {label}: {language}"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsValidationError {
+    pub code: &'static str,
+    pub detail: String,
+    pub params: Option<serde_json::Value>,
+}
+
+impl SettingsValidationError {
+    fn invalid(detail: impl Into<String>) -> Self {
+        Self {
+            code: "settings.invalid",
+            detail: detail.into(),
+            params: None,
+        }
+    }
+
+    fn coded(code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+            params: None,
+        }
+    }
+
+    fn with_params(
+        code: &'static str,
+        params: serde_json::Value,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+            params: Some(params),
+        }
+    }
+}
+
+impl From<String> for SettingsValidationError {
+    fn from(detail: String) -> Self {
+        Self::invalid(detail)
+    }
+}
+
+impl From<&str> for SettingsValidationError {
+    fn from(detail: &str) -> Self {
+        Self::invalid(detail)
+    }
+}
 
 impl AppConfig {
-    /// 配置文件与 PUT /api/settings 共用的完整结构校验。
+    /// Full structural validation shared by config file loading and `PUT /api/settings`.
     pub fn validate_settings(&self) -> Result<(), String> {
+        self.validate_settings_detailed()
+            .map_err(|error| error.detail)
+    }
+
+    pub fn validate_settings_detailed(&self) -> Result<(), SettingsValidationError> {
         validate_runtime(&self.server, &self.storage, &self.external_api, &self.vrcx)?;
         validate_audio(&self.audio, &self.vad)?;
         validate_recognition_options(&self.asr)?;
@@ -72,18 +147,19 @@ impl AppConfig {
                 && name != "model_defaults.translation"
                 && backend != TranslationBackend::Api
             {
-                return Err(format!("{name} does not support the local PLaMo backend"));
+                return Err(format!("{name} does not support the local PLaMo backend").into());
             }
             if profile_id
                 .as_ref()
                 .is_some_and(|id| id.is_empty() || id.len() > 64 || contains_control(id))
             {
-                return Err(format!("Invalid {name}.profile_id"));
+                return Err(format!("Invalid {name}.profile_id").into());
             }
             if model.len() > 200 || contains_control(model) || model.trim() != model {
                 return Err(format!(
                     "{name}.model must be a single-line identifier of at most 200 bytes"
-                ));
+                )
+                .into());
             }
         }
         if self.model_defaults.translation.backend == TranslationBackend::PlamoLocal {
@@ -97,7 +173,8 @@ impl AppConfig {
                 return Err(format!(
                     "model_defaults.translation.model must be {}",
                     crate::translation::MODEL_ID
-                ));
+                )
+                .into());
             }
         }
         crate::mod_ext::config_validation::validate_mod_model_defaults(
@@ -122,8 +199,9 @@ impl AppConfig {
             &self.language_presets,
             &self.asr.api_profiles,
             &self.asr.backend,
+            self.translation.model_selection.use_default_model,
         )?;
-        validate_osc(&self.osc)?;
+        validate_osc(&self.osc, &self.unitext)?;
         validate_unitext(&self.unitext)?;
         validate_recognition_models(&self.asr, &self.vad)?;
         validate_anki(&self.anki)?;
@@ -152,16 +230,29 @@ impl AppConfig {
         if ocr.shortcut.trim().is_empty() || ocr.shortcut.len() > 64 {
             return Err("OCR shortcut must contain 1 to 64 characters".into());
         }
-        validate_translation_targets("ocr", &ocr.targets, &self.asr.api_profiles, false, "")?;
+        if ocr.use_vision_model {
+            validate_ocr_vision_targets(&ocr.targets)?;
+        } else {
+            validate_translation_targets(
+                "ocr",
+                &ocr.targets,
+                &self.asr.api_profiles,
+                false,
+                self.ocr.model_selection.use_default_model,
+                "",
+            )?;
+        }
+        validate_ocr_vision(self)?;
         if let Some(wrist) = &ocr.wrist {
             if !["left", "right", "dominant"].contains(&wrist.hand.as_str()) {
-                return Err(format!("Unsupported OCR wrist hand: {}", wrist.hand));
+                return Err(format!("Unsupported OCR wrist hand: {}", wrist.hand).into());
             }
             if !["left", "right"].contains(&wrist.dominant_hand.as_str()) {
                 return Err(format!(
                     "Unsupported OCR wrist dominant_hand: {}",
                     wrist.dominant_hand
-                ));
+                )
+                .into());
             }
             for (field, value) in [
                 ("offset_x_m", wrist.offset_x_m),
@@ -187,7 +278,7 @@ impl AppConfig {
     }
 }
 
-fn validate_conversation_titles(config: &AppConfig) -> Result<(), String> {
+fn validate_conversation_titles(config: &AppConfig) -> Result<(), SettingsValidationError> {
     let titles = &config.conversation_titles;
     if titles.model.len() > 256 || contains_control(&titles.model) {
         return Err(
@@ -208,16 +299,102 @@ fn validate_conversation_titles(config: &AppConfig) -> Result<(), String> {
         return Err("Invalid conversation_titles.profile_id".into());
     }
     if titles.auto_generate {
+        let Some(profile_id) = titles.profile_id.as_deref() else {
+            let code = if titles.use_default_model {
+                "settings.conversation_titles_default_model_missing"
+            } else {
+                "settings.conversation_titles_profile_missing"
+            };
+            return Err(SettingsValidationError::coded(
+                code,
+                "Select a text generation profile for conversation titles",
+            ));
+        };
         let profile = config
             .asr
             .api_profiles
             .iter()
-            .find(|profile| Some(&profile.id) == titles.profile_id.as_ref())
-            .ok_or("Select a text generation profile for conversation titles")?;
-        providers::resolve_profile_capability(profile, providers::CAPABILITY_TEXT_GENERATION)?;
+            .find(|profile| profile.id == profile_id)
+            .ok_or_else(|| {
+                SettingsValidationError::coded(
+                    "settings.conversation_titles_profile_unavailable",
+                    "Select a text generation profile for conversation titles",
+                )
+            })?;
+        providers::resolve_profile_capability(profile, providers::CAPABILITY_TEXT_GENERATION)
+            .map_err(|detail| {
+                SettingsValidationError::coded(
+                    "settings.conversation_titles_profile_unavailable",
+                    detail,
+                )
+            })?;
         if titles.model.trim().is_empty() {
-            return Err("Select a model for conversation titles".into());
+            return Err(SettingsValidationError::coded(
+                "settings.conversation_titles_model_required",
+                "Select a model for conversation titles",
+            ));
         }
+    }
+    Ok(())
+}
+
+fn validate_ocr_vision_targets(targets: &[TranslationTargetConfig]) -> Result<(), String> {
+    if targets.len() > 3 {
+        return Err("OCR vision targets cannot exceed 3 entries".into());
+    }
+    let mut languages = HashSet::new();
+    for target in targets {
+        if !languages.insert(target.target_language.to_ascii_lowercase()) {
+            return Err("OCR vision target languages must be unique".into());
+        }
+        if !providers::is_valid_translation_language(&target.target_language) {
+            return Err(format!(
+                "Invalid ocr translation target language: {}",
+                target.target_language
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_ocr_vision(config: &AppConfig) -> Result<(), String> {
+    let ocr = &config.ocr;
+    let vm = &ocr.vision_model;
+    if let Some(control) = &vm.reasoning_control {
+        control.validate()?;
+    }
+    if vm.model.len() > 256 || contains_control(&vm.model) {
+        return Err(
+            "ocr.vision_model.model must not exceed 256 characters or contain control characters"
+                .into(),
+        );
+    }
+    if let Some(id) = vm
+        .profile_id
+        .as_ref()
+        .filter(|_| ocr.use_vision_model || !vm.use_default_model)
+    {
+        let profile = config
+            .asr
+            .api_profiles
+            .iter()
+            .find(|profile| &profile.id == id)
+            .ok_or_else(|| format!("Unknown ocr.vision_model.profile_id: {id}"))?;
+        providers::resolve_profile_capability(profile, providers::CAPABILITY_IMAGE_UNDERSTANDING)
+            .map_err(|detail| {
+            format!("ocr.vision_model.profile_id requires image_understanding: {detail}")
+        })?;
+    }
+    if ocr.use_vision_model
+        && ocr.master_enabled
+        && (ocr.enabled || ocr.desktop_enabled)
+        && (vm
+            .profile_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+            || vm.model.trim().is_empty())
+    {
+        return Err("Select an image understanding profile and model for OCR vision mode".into());
     }
     Ok(())
 }
@@ -252,7 +429,7 @@ fn validate_vision(config: &AppConfig) -> Result<(), String> {
         (
             "max_output_tokens",
             vision.max_output_tokens as u64,
-            1,
+            0,
             32_768,
         ),
         ("image_max_edge", vision.image_max_edge as u64, 64, 8192),
@@ -477,15 +654,12 @@ fn validate_recognition_options(asr: &AsrConfig) -> Result<(), String> {
     if !is_managed_local && providers::recognition_service(&asr.backend).is_none() {
         return Err(format!("Unsupported recognition backend: {}", asr.backend));
     }
-    if !ASR_LANGUAGES.contains(&asr.language.as_str()) {
-        return Err(format!(
-            "Unsupported recognition language: {}",
-            asr.language
-        ));
-    }
+    validate_asr_language_list(&asr.speaker_languages, "speaker recognition language")?;
+    validate_asr_language_list(&asr.microphone_languages, "microphone recognition language")?;
     crate::mod_ext::config_validation::validate_local_streaming_asr(&asr.local_streaming)?;
     if let Some((_, service)) = providers::recognition_service(&asr.backend) {
-        providers::validate_recognition_language(service, &asr.language)?;
+        providers::validate_recognition_languages(service, &asr.speaker_languages)?;
+        providers::validate_recognition_languages(service, &asr.microphone_languages)?;
     }
     if !asr.managed_qwen.package_id.is_empty()
         && !crate::asr::is_supported_qwen_package(&asr.managed_qwen.package_id)
@@ -510,9 +684,23 @@ fn validate_recognition_options(asr: &AsrConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_osc(osc: &OscConfig) -> Result<(), String> {
+fn validate_osc(osc: &OscConfig, unitext: &UniTextConfig) -> Result<(), String> {
     if osc.port == 0 {
         return Err("OSC port must be between 1 and 65535".into());
+    }
+    if osc.inbound.port == 0 {
+        return Err("OSC inbound port must be between 1 and 65535".into());
+    }
+    if osc.inbound.enabled {
+        if osc.inbound.port == osc.port {
+            return Err("OSC inbound port cannot match the VRChat OSC output port".into());
+        }
+        if unitext.enabled && osc.inbound.port == unitext.port {
+            return Err("OSC inbound port cannot match the UniText OSC port".into());
+        }
+        if unitext.enabled && osc.inbound.port == 9001 {
+            return Err("OSC inbound port 9001 conflicts with the UniText OSC receive port".into());
+        }
     }
     if !["preferred_only", "round_robin", "all_languages"]
         .contains(&osc.translation_strategy.as_str())
@@ -592,6 +780,31 @@ fn validate_vr_overlay(config: &VrOverlayConfig) -> Result<(), String> {
     if !["left", "right"].contains(&config.wrist_menu.hand.as_str()) {
         return Err("VR Overlay wrist menu hand must be left or right".into());
     }
+    for (field, value) in [
+        ("offset_x_m", config.wrist_menu.offset_x_m),
+        ("offset_y_m", config.wrist_menu.offset_y_m),
+        ("offset_z_m", config.wrist_menu.offset_z_m),
+    ] {
+        validate_range(&format!("VR Overlay wrist_menu {field}"), value, -0.5, 0.5)?;
+    }
+    for (field, value) in [
+        ("pitch_deg", config.wrist_menu.pitch_deg),
+        ("yaw_deg", config.wrist_menu.yaw_deg),
+        ("roll_deg", config.wrist_menu.roll_deg),
+    ] {
+        validate_range(
+            &format!("VR Overlay wrist_menu {field}"),
+            value,
+            -180.0,
+            180.0,
+        )?;
+    }
+    validate_range(
+        "VR Overlay wrist_menu width_m",
+        config.wrist_menu.width_m,
+        0.12,
+        0.50,
+    )?;
     if !["wrist", "world"].contains(&config.wrist.anchor_mode.as_str()) {
         return Err("VR Overlay wrist anchor_mode must be wrist or world".into());
     }
@@ -807,19 +1020,18 @@ fn validate_translation(
     translation: &TranslationConfig,
     profiles: &[ApiProfile],
     live_service: &str,
-) -> Result<(), String> {
+) -> Result<(), SettingsValidationError> {
     validate_translation_prompt(&translation.prompt)?;
     if !["disabled", "manual", "automatic"].contains(&translation.mode.as_str()) {
-        return Err(format!(
-            "Unsupported translation mode: {}",
-            translation.mode
-        ));
+        return Err(format!("Unsupported translation mode: {}", translation.mode).into());
     }
+    let use_default_model = translation.model_selection.use_default_model;
     validate_translation_targets(
         "speaker",
         &translation.speaker_targets,
         profiles,
         translation.mode != "disabled",
+        use_default_model,
         if translation.mode == "automatic" {
             live_service
         } else {
@@ -831,6 +1043,7 @@ fn validate_translation(
         &translation.microphone_targets,
         profiles,
         translation.mode != "disabled",
+        use_default_model,
         if translation.mode == "automatic" {
             live_service
         } else {
@@ -844,12 +1057,13 @@ fn validate_translation_targets(
     targets: &[TranslationTargetConfig],
     profiles: &[ApiProfile],
     require_profile: bool,
+    use_default_model: bool,
     live_service: &str,
-) -> Result<(), String> {
+) -> Result<(), SettingsValidationError> {
     if !(1..=3).contains(&targets.len()) {
-        return Err(format!(
-            "Translation {source} targets must contain between 1 and 3 entries"
-        ));
+        return Err(
+            format!("Translation {source} targets must contain between 1 and 3 entries").into(),
+        );
     }
     let mut languages = HashSet::new();
     for (index, target) in targets.iter().enumerate() {
@@ -857,18 +1071,24 @@ fn validate_translation_targets(
             control.validate()?;
         }
         if !languages.insert(target.target_language.to_ascii_lowercase()) {
-            return Err(format!(
-                "Translation {source} target languages must be unique"
-            ));
+            return Err(format!("Translation {source} target languages must be unique").into());
         }
         if providers::is_live_translation(live_service) && index == 0 {
             if !providers::is_valid_translation_language(&target.target_language) {
                 return Err(format!(
                     "Invalid {source} translation target language: {}",
                     target.target_language
-                ));
+                )
+                .into());
             }
-            providers::validate_live_translation_language(live_service, &target.target_language)?;
+            providers::validate_live_translation_language(live_service, &target.target_language)
+                .map_err(|detail| {
+                    SettingsValidationError::with_params(
+                        "settings.translation_language_unsupported",
+                        serde_json::json!({ "language": target.target_language }),
+                        detail,
+                    )
+                })?;
             continue;
         }
         if target.use_default_model && !require_profile {
@@ -880,21 +1100,27 @@ fn validate_translation_targets(
                 return Err(format!(
                     "A local PLaMo translation binding cannot select an API profile for {}",
                     target.target_language
-                ));
+                )
+                .into());
             }
             if target.model != crate::translation::MODEL_ID {
                 return Err(format!(
                     "The local PLaMo translation model must be {}",
                     crate::translation::MODEL_ID
-                ));
+                )
+                .into());
             }
             if target.thinking_enabled || target.reasoning_control.is_some() {
                 return Err("Local PLaMo translation does not support reasoning controls".into());
             }
             if !crate::translation::plamo_supports_language(&target.target_language) {
-                return Err(format!(
-                    "PLaMo does not support target language: {}",
-                    target.target_language
+                return Err(SettingsValidationError::with_params(
+                    "settings.translation_language_unsupported",
+                    serde_json::json!({ "language": target.target_language }),
+                    format!(
+                        "PLaMo does not support target language: {}",
+                        target.target_language
+                    ),
                 ));
             }
             continue;
@@ -906,13 +1132,22 @@ fn validate_translation_targets(
             return Err(format!(
                 "Invalid {source} translation target language: {}",
                 target.target_language
-            ));
+            )
+            .into());
         }
         let Some(profile_id) = target.profile_id.as_deref() else {
             if require_profile {
-                return Err(format!(
-                    "A translation API profile must be selected for {}",
-                    target.target_language
+                let code = if use_default_model {
+                    "settings.translation_default_model_missing"
+                } else {
+                    "settings.translation_profile_missing"
+                };
+                return Err(SettingsValidationError::coded(
+                    code,
+                    format!(
+                        "A translation API profile must be selected for {}",
+                        target.target_language
+                    ),
                 ));
             }
             continue;
@@ -920,18 +1155,33 @@ fn validate_translation_targets(
         let profile = profiles
             .iter()
             .find(|profile| profile.id == profile_id)
-            .ok_or_else(|| "The selected translation API profile does not exist".to_string())?;
+            .ok_or_else(|| {
+                SettingsValidationError::coded(
+                    "settings.translation_profile_unavailable",
+                    "The selected translation API profile does not exist",
+                )
+            })?;
         if !providers::supports_translation(profile) {
-            return Err("The selected API profile does not support translation".into());
+            return Err(SettingsValidationError::coded(
+                "settings.translation_profile_unavailable",
+                "The selected API profile does not support translation",
+            ));
         }
         if !providers::supports_translation_language(profile, &target.target_language) {
-            return Err(format!(
-                "The selected API profile does not support target language: {}",
-                target.target_language
+            return Err(SettingsValidationError::with_params(
+                "settings.translation_language_unsupported",
+                serde_json::json!({ "language": target.target_language }),
+                format!(
+                    "The selected API profile does not support target language: {}",
+                    target.target_language
+                ),
             ));
         }
         if providers::supports_llm_models(profile) && target.model.trim().is_empty() {
-            return Err("The LLM translation model cannot be empty".into());
+            return Err(SettingsValidationError::coded(
+                "settings.translation_model_required",
+                "The LLM translation model cannot be empty",
+            ));
         }
     }
     Ok(())
@@ -962,7 +1212,8 @@ fn validate_language_presets(
     presets: &[LanguagePreset],
     profiles: &[ApiProfile],
     live_service: &str,
-) -> Result<(), String> {
+    use_default_model: bool,
+) -> Result<(), SettingsValidationError> {
     if presets.len() > 5 {
         return Err("Language presets cannot exceed 5 entries".into());
     }
@@ -979,23 +1230,27 @@ fn validate_language_presets(
                 "Language preset names must be unique and contain 1 to 40 characters".into(),
             );
         }
-        if !ASR_LANGUAGES.contains(&preset.recognition_language.as_str()) {
-            return Err(format!(
-                "Unsupported preset recognition language: {}",
-                preset.recognition_language
-            ));
-        }
+        validate_asr_language_list(
+            &preset.speaker_recognition_languages,
+            "preset speaker recognition language",
+        )?;
+        validate_asr_language_list(
+            &preset.microphone_recognition_languages,
+            "preset microphone recognition language",
+        )?;
         if !["disabled", "manual", "automatic"].contains(&preset.translation_mode.as_str()) {
             return Err(format!(
                 "Unsupported preset translation mode: {}",
                 preset.translation_mode
-            ));
+            )
+            .into());
         }
         validate_translation_targets(
             "preset speaker",
             &preset.speaker_targets,
             profiles,
             preset.translation_mode != "disabled",
+            use_default_model,
             if preset.translation_mode == "automatic" {
                 live_service
             } else {
@@ -1007,6 +1262,7 @@ fn validate_language_presets(
             &preset.microphone_targets,
             profiles,
             preset.translation_mode != "disabled",
+            use_default_model,
             if preset.translation_mode == "automatic" {
                 live_service
             } else {
@@ -1019,7 +1275,8 @@ fn validate_language_presets(
             return Err(format!(
                 "Unsupported preset OSC translation strategy: {}",
                 preset.osc_translation_strategy
-            ));
+            )
+            .into());
         }
     }
     Ok(())

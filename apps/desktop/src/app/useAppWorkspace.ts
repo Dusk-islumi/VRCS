@@ -21,8 +21,8 @@ import {
 import { useAppUpdater } from "../updates/useAppUpdater";
 import { useInterfaceScale } from "./useInterfaceScale";
 import { usePlayerHistoryPreferences } from "../subtitles/usePlayerHistoryPreferences";
-import { usesVrchatNetwork } from "../capture/vrchat-network";
-import { captureUnavailableReason } from "../settings/feature-availability";
+import { networkCaptureFeatureEnabled, usesVrchatNetwork } from "../capture/vrchat-network";
+import { captureUnavailableReason, networkCaptureUnavailableReason } from "../settings/feature-availability";
 import type { Subtitle } from "../subtitles/types";
 
 const EMPTY_COMPACT_SUBTITLES: Subtitle[] = [];
@@ -59,9 +59,14 @@ export function useAppWorkspace({
     clearErrorFrom: runtime.clearErrorFrom,
     reportError: runtime.reportError,
   });
+  const dictionaryCacheKey = useMemo(
+    () => dictionary.sources.map((source) => `${source.id}:${source.revision}:${source.entry_count}`).join("|"),
+    [dictionary.sources],
+  );
   const selection = useSelectionTools({
     enabled: learningAvailable,
     dictionaryLookupEnabled: settings.value?.dictionary.selection_lookup_enabled ?? true,
+    dictionaryCacheKey,
     reportError: runtime.reportError,
   });
   const learningWorkspace = useLearningWorkspace(page === "learning" && runtime.ready && learningAvailable, runtime.ready && learningAvailable, settings.value);
@@ -89,16 +94,22 @@ export function useAppWorkspace({
     clearErrorFrom: runtime.clearErrorFrom,
   });
   const captureReason = captureUnavailableReason(settings.value, runtime.capabilities.core);
+  const networkReason = networkCaptureUnavailableReason(settings.value, runtime.capabilities.core);
+  const networkCaptureVisible = networkCaptureFeatureEnabled(settings.value)
+    && runtime.capabilities.core?.chatbox.network_receive.available === true;
   const captureControl = useCaptureControl({
     coreReady: runtime.ready,
     unavailableReason: captureReason,
+    networkUnavailableReason: networkReason,
     getRunning: captureRuntime.getRunning,
+    getNetworkRunning: captureRuntime.getNetworkRunning,
     outputMode: settings.value?.audio.output.mode,
     networkCaptureEnabled: usesVrchatNetwork(settings.value),
     preparePlayerAudioStart: captureRuntime.playerAudioStart.prepare,
     createConversation: conversation.createConversation,
     clearLookup: selection.clear,
     setCoreCaptureRunning: captureRuntime.setRunning,
+    setCoreNetworkRunning: captureRuntime.setNetworkRunning,
     clearErrorFrom: runtime.clearErrorFrom,
     reportError: runtime.reportError,
   });
@@ -107,11 +118,16 @@ export function useAppWorkspace({
     || captureRuntime.playerAudioStart.memory.dialog !== null;
   const resumedPlayerAudio = useRef(false);
   useEffect(() => {
-    if (!captureRuntime.playerAudioStart.resumeRequested || resumedPlayerAudio.current || !runtime.ready || !settings.value || onboardingFlow.status !== "complete") return;
+    const resumeAction = captureRuntime.playerAudioStart.resumeAction;
+    if (!resumeAction || resumedPlayerAudio.current || !runtime.ready || !settings.value || onboardingFlow.status !== "complete") return;
     resumedPlayerAudio.current = true;
-    if (usesVrchatNetwork(settings.value)) void captureControl.setCaptureRunning(true);
-  }, [captureRuntime.playerAudioStart.resumeRequested, runtime.ready, settings.value, onboardingFlow.status, captureControl.setCaptureRunning]);
-  const { interfaceScale, setInterfaceScale } = useInterfaceScale();
+    if (resumeAction === "start_network_capture") {
+      if (networkCaptureFeatureEnabled(settings.value)) void captureControl.setNetworkCaptureRunning(true);
+    } else if (usesVrchatNetwork(settings.value)) {
+      void captureControl.setCaptureRunning(true);
+    }
+  }, [captureRuntime.playerAudioStart.resumeAction, runtime.ready, settings.value, onboardingFlow.status, captureControl.setCaptureRunning, captureControl.setNetworkCaptureRunning]);
+  const { interfaceScale, setInterfaceScale } = useInterfaceScale(compactWindow.compact);
   const activeLanguageSession = runtime.health?.language_session;
   const chatboxRoute = (activeLanguageSession && activeLanguageSession.kind !== "global"
     ? activeLanguageSession.translation
@@ -131,7 +147,10 @@ export function useAppWorkspace({
     : translateVisibleSubtitle;
   const selectedConversationLoading = Boolean(
     subtitles.loadingConversation
-    && conversation.selectedConversation?.id === subtitles.openedConversationId,
+    || (
+      conversation.selectedConversation
+      && conversation.selectedConversation.id !== subtitles.openedConversationId
+    ),
   );
   const compactSubtitles = useMemo(() => (
     compactWindow.compact
@@ -144,7 +163,7 @@ export function useAppWorkspace({
     selection.clear();
     setSettingsInitialCategory("api");
     setPage("settings");
-  }, [compactWindow, selection, setPage, setSettingsInitialCategory]);
+  }, [compactWindow.compact, compactWindow.exitCompact, selection.clear, setPage, setSettingsInitialCategory]);
 
   const finishOnboarding = useCallback(async (startCapture: boolean) => {
     await onboardingFlow.finish({
@@ -155,61 +174,94 @@ export function useAppWorkspace({
     setPage("live");
   }, [captureControl.toggleCapture, onboardingFlow.finish, setPage, t]);
 
-  return {
-    locale: i18n.resolvedLanguage ?? "en-US",
-    onboarding: {
-      ...onboardingFlow,
-      finish: finishOnboarding,
-    },
+  const locale = i18n.resolvedLanguage ?? "en-US";
+  const onboarding = useMemo(() => ({
+    ...onboardingFlow,
+    finish: finishOnboarding,
+  }), [finishOnboarding, onboardingFlow]);
+  const capture = useMemo(() => ({
+    ...captureRuntime,
+    ...captureControl,
+    available: captureReason === null,
+    unavailableReason: captureReason,
+    networkCaptureVisible,
+    networkAvailable: networkReason === null,
+    networkUnavailableReason: networkReason,
+  }), [captureControl, captureReason, captureRuntime, networkCaptureVisible, networkReason]);
+  const compact = useMemo(() => ({
+    ...compactWindow,
+    selectionPanelOpen,
+    overlayOpen,
+    subtitles: compactSubtitles,
+    subtitleHistory: subtitles.items,
+  }), [compactSubtitles, compactWindow, overlayOpen, selectionPanelOpen, subtitles.items]);
+  const conversationsGroup = useMemo(() => ({
+    ...conversation,
+    selectedLoading: selectedConversationLoading,
+  }), [conversation, selectedConversationLoading]);
+  const subtitlesGroup = useMemo(() => ({
+    ...subtitles,
+    translationHandler,
+  }), [subtitles, translationHandler]);
+  const learning = useMemo(() => ({
+    workspace: learningWorkspace,
+    actions: learningActions,
+  }), [learningActions, learningWorkspace]);
+  const selectionGroup = useMemo(() => ({
+    ...selection,
+    openAiSettings: openSelectionAiSettings,
+  }), [openSelectionAiSettings, selection]);
+  const settingsGroup = useMemo(() => ({
+    ...settings,
+    interfaceScale,
+    setInterfaceScale,
+  }), [interfaceScale, setInterfaceScale, settings]);
+  const translationLanguageCodes = useMemo(
+    () => translationLanguageCodesForProfile(translationProfile, chatboxRoute?.backend),
+    [chatboxRoute?.backend, translationProfile],
+  );
+  const allowCustomTranslationLanguage = supportsCustomTranslationLanguage(translationProfile);
+  const providers = useMemo(() => ({
+    catalog: providerCatalog,
+    translationProfile,
+    translationLanguageCodes,
+    allowCustomTranslationLanguage,
+  }), [allowCustomTranslationLanguage, providerCatalog, translationLanguageCodes, translationProfile]);
+  const integrations = useMemo(() => ({ updater }), [updater]);
+
+  return useMemo(() => ({
+    locale,
+    onboarding,
     runtime,
     playerDisplay,
-    capture: {
-      ...captureRuntime,
-      ...captureControl,
-      available: captureReason === null,
-      unavailableReason: captureReason,
-    },
-    compact: {
-      ...compactWindow,
-      selectionPanelOpen,
-      overlayOpen,
-      subtitles: compactSubtitles,
-      subtitleHistory: subtitles.items,
-    },
-    conversations: {
-      ...conversation,
-      selectedLoading: selectedConversationLoading,
-    },
-    subtitles: {
-      ...subtitles,
-      translationHandler,
-    },
-    learning: {
-      workspace: learningWorkspace,
-      actions: learningActions,
-    },
-    selection: {
-      ...selection,
-      openAiSettings: openSelectionAiSettings,
-    },
-    settings: {
-      ...settings,
-      interfaceScale,
-      setInterfaceScale,
-    },
-    providers: {
-      catalog: providerCatalog,
-      translationProfile,
-      translationLanguageCodes: translationLanguageCodesForProfile(
-        translationProfile,
-        chatboxRoute?.backend,
-      ),
-      allowCustomTranslationLanguage: supportsCustomTranslationLanguage(translationProfile),
-    },
+    capture,
+    compact,
+    conversations: conversationsGroup,
+    subtitles: subtitlesGroup,
+    learning,
+    selection: selectionGroup,
+    settings: settingsGroup,
+    providers,
     chatbox,
-    integrations: { updater },
+    integrations,
     dictionary,
-  };
+  }), [
+    capture,
+    chatbox,
+    compact,
+    conversationsGroup,
+    dictionary,
+    integrations,
+    learning,
+    locale,
+    onboarding,
+    playerDisplay,
+    providers,
+    runtime,
+    selectionGroup,
+    settingsGroup,
+    subtitlesGroup,
+  ]);
 }
 
 export type AppWorkspace = ReturnType<typeof useAppWorkspace>;

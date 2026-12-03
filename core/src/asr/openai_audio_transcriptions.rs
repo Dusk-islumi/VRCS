@@ -224,10 +224,16 @@ async fn request_transcription(
         return Err("A transcription model is required".into());
     }
 
+    let wire_language = if profile.provider == providers::QWEN_LOCAL_PROVIDER || language == "auto"
+    {
+        language
+    } else {
+        providers::openai_asr_wire_language(language)
+    };
     let form = transcription_form(
         model,
         settings.context.trim(),
-        language,
+        wire_language,
         encode_wav(samples),
     );
     let mut request = http
@@ -282,7 +288,13 @@ fn transcriptions_url(profile: &ApiProfile) -> Result<String, String> {
     let base = providers::effective_base_url(profile)?;
     let mut url = reqwest::Url::parse(&base)
         .map_err(|error| format!("The transcription Base URL is invalid: {error}"))?;
-    let path = format!("{}/audio/transcriptions", url.path().trim_end_matches('/'));
+    let trimmed = url.path().trim_end_matches('/');
+    let trimmed = trimmed.strip_suffix("/chat/completions").unwrap_or(trimmed);
+    let path = if trimmed.ends_with("/audio/transcriptions") {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}/audio/transcriptions")
+    };
     url.set_path(&path);
     Ok(url.into())
 }
@@ -464,6 +476,27 @@ mod tests {
             transcriptions_url(&profile).unwrap(),
             "https://openrouter.ai/api/v1/audio/transcriptions"
         );
+    }
+
+    #[test]
+    fn openai_compatible_transcription_url_normalizes_custom_base_urls() {
+        for base_url in [
+            "https://example.com/v1",
+            "https://example.com/v1/",
+            "https://example.com/v1/chat/completions",
+            "https://example.com/v1/audio/transcriptions",
+        ] {
+            let profile = ApiProfile {
+                provider: OPENAI_COMPATIBLE_PROVIDER.into(),
+                base_url: Some(base_url.into()),
+                ..ApiProfile::default()
+            };
+            assert_eq!(
+                transcriptions_url(&profile).unwrap(),
+                "https://example.com/v1/audio/transcriptions",
+                "{base_url}"
+            );
+        }
     }
 
     #[tokio::test]

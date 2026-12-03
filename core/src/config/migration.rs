@@ -108,10 +108,21 @@ fn migrate_v1(raw: &serde_json::Value) -> AppConfig {
     config
 }
 
+fn preferred_languages_from_legacy(language: &str) -> Vec<String> {
+    let trimmed = language.trim();
+    if trimmed.is_empty() || trimmed == "auto" {
+        Vec::new()
+    } else {
+        vec![trimmed.to_owned()]
+    }
+}
+
 fn asr_from_legacy(legacy: LegacyAsrConfig) -> AsrConfig {
+    let languages = preferred_languages_from_legacy(&legacy.language);
     AsrConfig {
         backend: super::QWEN_MANAGED_BACKEND.into(),
-        language: legacy.language,
+        speaker_languages: languages.clone(),
+        microphone_languages: languages,
         managed_qwen: ManagedQwenConfig {
             device: if legacy.device == "cpu" {
                 "cpu"
@@ -749,7 +760,7 @@ fn is_official_provider_base_url(value: &str, host: &str, paths: &[&str]) -> boo
         && paths.contains(&path)
 }
 
-/// v1/v2 迁移共用：避免 Core 端口与 AnkiConnect 默认端口冲突。
+/// Shared by v1/v2 migrations: avoids colliding the Core port with AnkiConnect's default port.
 fn fix_colliding_ports(config: &mut AppConfig) {
     if config.server.port == 8765 {
         config.server.port = 8766;
@@ -829,12 +840,83 @@ fn normalize_translation_default(value: &mut serde_json::Value) -> Result<(), St
     Ok(())
 }
 
+fn legacy_or_list_languages(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    list_key: &str,
+    legacy_key: &str,
+) -> Option<serde_json::Value> {
+    if let Some(list) = object.remove(list_key)
+        && list.is_array()
+    {
+        return Some(list);
+    }
+    object
+        .remove(legacy_key)
+        .and_then(|value| value.as_str().map(preferred_languages_from_legacy))
+        .map(|list| serde_json::json!(list))
+}
+
+fn fill_missing_language_pair(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    speaker_key: &str,
+    microphone_key: &str,
+    list_key: &str,
+    legacy_key: &str,
+) {
+    let Some(languages) = legacy_or_list_languages(object, list_key, legacy_key) else {
+        return;
+    };
+    if !object.contains_key(speaker_key) {
+        object.insert(speaker_key.into(), languages.clone());
+    }
+    if !object.contains_key(microphone_key) {
+        object.insert(microphone_key.into(), languages);
+    }
+}
+
+fn normalize_asr_preferred_languages(value: &mut serde_json::Value) {
+    if let Some(asr) = value
+        .get_mut("asr")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        fill_missing_language_pair(
+            asr,
+            "speaker_languages",
+            "microphone_languages",
+            "preferred_languages",
+            "language",
+        );
+    }
+    if let Some(presets) = value
+        .get_mut("language_presets")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for preset in presets {
+            if let Some(object) = preset.as_object_mut() {
+                fill_missing_language_pair(
+                    object,
+                    "speaker_recognition_languages",
+                    "microphone_recognition_languages",
+                    "recognition_languages",
+                    "recognition_language",
+                );
+            }
+        }
+    }
+}
+
+pub(super) const LEGACY_WRIST_MENU_FIELDS: [&str; 3] =
+    ["wrap_angle_deg", "axial_offset_m", "radius_m"];
+
 pub fn config_from_value(raw: &serde_json::Value) -> Result<AppConfig, String> {
     let version = config_version(raw)?;
     let mut normalized = raw.clone();
     if version < SCHEMA_VERSION as u64 {
         normalize_translation_default(&mut normalized)?;
         normalize_removed_whisper(&mut normalized)?;
+        if version >= 4 {
+            normalize_asr_preferred_languages(&mut normalized);
+        }
         if let Some(features) = normalized
             .get_mut("features")
             .and_then(serde_json::Value::as_object_mut)
@@ -888,13 +970,21 @@ pub fn config_from_value(raw: &serde_json::Value) -> Result<AppConfig, String> {
                 settings.remove("content_mode");
             }
         }
+        if let Some(wrist_menu) = overlay
+            .get_mut("wrist_menu")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            for field in LEGACY_WRIST_MENU_FIELDS {
+                wrist_menu.remove(field);
+            }
+        }
     }
     let raw = &normalized;
     let mut config = match version {
         version if version == SCHEMA_VERSION as u64 => {
             serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?
         }
-        26..=45 => serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?,
+        26..=49 => serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?,
         23..=25 => deserialize_v24(raw.clone())?,
         22 => migrate_v22(raw)?,
         21 => migrate_v21(raw)?,
@@ -911,6 +1001,13 @@ pub fn config_from_value(raw: &serde_json::Value) -> Result<AppConfig, String> {
         other => return Err(format!("Unsupported configuration schema v{other}")),
     };
     config.schema_version = SCHEMA_VERSION;
+    if version < 50 {
+        if config.vision.max_output_tokens == 1024 {
+            config.vision.max_output_tokens = 0;
+        }
+        config.vision.image_max_edge = 2048;
+        config.vision.image_max_bytes = 4_194_304;
+    }
     config.vision.legacy_asr = None;
     if config.ocr.wrist.is_none() {
         config.ocr.wrist = Some(super::VrOcrWristConfig::from(&config.vr_overlay.wrist));

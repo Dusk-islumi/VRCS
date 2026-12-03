@@ -4,6 +4,7 @@ import type {
   AsrSettings,
   ProviderDefinition,
   ProviderServiceDefinition,
+  RecognitionSegmentation,
 } from "./types";
 
 import {
@@ -13,6 +14,10 @@ import {
 } from "../mod/asr/recognition-services.ts";
 
 export const MANAGED_QWEN_RECOGNITION_SOURCE = "managed_qwen";
+export const ASR_LANGUAGE_CODES = [
+  "zh", "en", "ja", "ko", "yue", "es", "fr", "de", "ru", "pt", "it", "th", "vi", "id",
+] as const;
+export const MAX_ASR_PREFERRED_LANGUAGES = 4;
 
 const MANAGED_QWEN_MODEL_LABELS: Record<string, string> = {
   "qwen3-asr-0.6b-q8_0": "Qwen3-ASR 0.6B Q8_0",
@@ -27,6 +32,16 @@ export function managedQwenModelLabel(packageId: string): string {
 
 export function recognitionSilenceMinimum(backend: string): number {
   return backend === "fun_asr_realtime" ? 0.2 : 0.1;
+}
+
+export function recognitionSegmentation(
+  backend: string,
+  service?: ProviderServiceDefinition,
+): RecognitionSegmentation {
+  if (service?.recognition_segmentation) return service.recognition_segmentation;
+  if (backend === "fun_asr_realtime") return "server_vad";
+  if (liveTranslationServiceName(backend)) return "continuous";
+  return "local_vad";
 }
 
 export function recognitionProfiles(profiles: ApiProfileView[]): ApiProfileView[] {

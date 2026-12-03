@@ -77,6 +77,7 @@ pub const SERVICE_OPENAI_REALTIME_TRANSLATE: &str = "openai_realtime_translate";
 pub const SERVICE_GROQ_TRANSCRIPTION: &str = "groq_transcription";
 pub const SERVICE_MIMO_TRANSCRIPTION: &str = "mimo_transcription";
 pub const SERVICE_OPENROUTER_TRANSCRIPTION: &str = "openrouter_transcription";
+pub const SERVICE_OPENAI_COMPATIBLE_TRANSCRIPTION: &str = "openai_compatible_transcription";
 pub const SERVICE_GEMINI_TRANSCRIBE: &str = "gemini_transcribe";
 pub const SERVICE_GEMINI_LIVE_TRANSLATE: &str = "gemini_live_translate";
 pub const SERVICE_ELEVENLABS_REALTIME: &str = "elevenlabs_realtime";
@@ -89,6 +90,28 @@ pub fn is_live_translation(service: &str) -> bool {
             | SERVICE_OPENAI_REALTIME_TRANSLATE
             | SERVICE_QWEN_LIVE_TRANSLATE
     )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecognitionSegmentation {
+    LocalVad,
+    ServerVad,
+    Continuous,
+}
+
+pub fn recognition_segmentation(backend: &str) -> RecognitionSegmentation {
+    if backend == SERVICE_FUN_ASR_REALTIME {
+        RecognitionSegmentation::ServerVad
+    } else if is_live_translation(backend) {
+        RecognitionSegmentation::Continuous
+    } else {
+        RecognitionSegmentation::LocalVad
+    }
+}
+
+pub fn requires_local_vad(backend: &str) -> bool {
+    recognition_segmentation(backend) == RecognitionSegmentation::LocalVad
 }
 
 /// Spoken language identity. Script/region variants do not require an audio
@@ -197,12 +220,14 @@ pub const MIMO_CHAT_MODELS: &[&str] = &[
     "mimo-v2.6-pro",
     "mimo-v2.6-pro-ultraspeed",
 ];
-pub const MIMO_ASR_LANGUAGES: &[&str] = &["auto", "zh", "en"];
+pub const MIMO_ASR_LANGUAGES: &[&str] = &["zh", "en"];
 const OPENROUTER_ASR_MODELS: &[&str] = &[
     "openai/whisper-large-v3-turbo",
     "openai/whisper-large-v3",
     "openai/whisper-1",
 ];
+const OPENAI_COMPATIBLE_ASR_MODELS: &[&str] =
+    &["whisper-1", "gpt-4o-mini-transcribe", "gpt-4o-transcribe"];
 const GEMINI_ASR_MODELS: &[&str] = &["gemini-3.5-transcribe-live"];
 const QWEN_LOCAL_ASR_MODELS: &[&str] = &["Qwen/Qwen3-ASR-0.6B", "Qwen/Qwen3-ASR-1.7B"];
 const OPENAI_DIAGNOSTIC_MODELS: &[&str] = &["gpt-4.1-mini", "gpt-4o-mini", "gpt-5-mini"];
@@ -310,6 +335,14 @@ pub enum RecognitionTransport {
     SegmentedUpload,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecognitionLanguageSupport {
+    AutoOnly,
+    Single,
+    PreferredList,
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct ProviderServiceDefinition {
     pub id: &'static str,
@@ -317,6 +350,7 @@ pub struct ProviderServiceDefinition {
     pub capabilities: &'static [&'static str],
     pub adapter: ServiceAdapter,
     pub recognition_transport: Option<RecognitionTransport>,
+    pub recognition_language_mode: RecognitionLanguageSupport,
     pub recognition_languages: &'static [&'static str],
     pub partial_results: bool,
     pub supports_streaming: bool,
@@ -331,6 +365,7 @@ pub struct ProviderServiceDefinition {
 #[derive(Debug, Clone, Copy)]
 struct RecognitionServiceSpec {
     transport: RecognitionTransport,
+    language_mode: RecognitionLanguageSupport,
     partial_results: bool,
     models: &'static [&'static str],
     context_max_chars: Option<usize>,
@@ -381,6 +416,7 @@ const ALIBABA_SERVICES: &[ProviderServiceDefinition] = &[
         ServiceAdapter::QwenRealtime,
         RecognitionServiceSpec {
             transport: RecognitionTransport::RealtimeStream,
+            language_mode: RecognitionLanguageSupport::Single,
             partial_results: true,
             models: QWEN_MODELS,
             context_max_chars: Some(2_000),
@@ -393,6 +429,7 @@ const ALIBABA_SERVICES: &[ProviderServiceDefinition] = &[
         ServiceAdapter::QwenLiveTranslate,
         RecognitionServiceSpec {
             transport: RecognitionTransport::RealtimeStream,
+            language_mode: RecognitionLanguageSupport::AutoOnly,
             partial_results: true,
             models: &["qwen3.8-livetranslate-flash-realtime"],
             context_max_chars: None,
@@ -405,6 +442,7 @@ const ALIBABA_SERVICES: &[ProviderServiceDefinition] = &[
         ServiceAdapter::FunAsrRealtime,
         RecognitionServiceSpec {
             transport: RecognitionTransport::RealtimeStream,
+            language_mode: RecognitionLanguageSupport::PreferredList,
             partial_results: true,
             models: FUN_ASR_MODELS,
             context_max_chars: Some(400),
@@ -452,6 +490,7 @@ const ALIBABA_TOKEN_PLAN_SERVICES: &[ProviderServiceDefinition] = &[
         ServiceAdapter::AlibabaTokenPlanRealtime,
         RecognitionServiceSpec {
             transport: RecognitionTransport::RealtimeStream,
+            language_mode: RecognitionLanguageSupport::AutoOnly,
             partial_results: true,
             models: TOKEN_PLAN_REALTIME_MODELS,
             context_max_chars: None,
@@ -473,6 +512,7 @@ const OPENAI_SERVICES: &[ProviderServiceDefinition] = &[
         ServiceAdapter::OpenAiRealtime,
         RecognitionServiceSpec {
             transport: RecognitionTransport::RealtimeStream,
+            language_mode: RecognitionLanguageSupport::Single,
             partial_results: true,
             models: OPENAI_ASR_MODELS,
             context_max_chars: None,
@@ -485,6 +525,7 @@ const OPENAI_SERVICES: &[ProviderServiceDefinition] = &[
         ServiceAdapter::OpenAiRealtimeTranslate,
         RecognitionServiceSpec {
             transport: RecognitionTransport::RealtimeStream,
+            language_mode: RecognitionLanguageSupport::AutoOnly,
             partial_results: true,
             models: &["gpt-realtime-translate"],
             context_max_chars: None,
@@ -506,6 +547,7 @@ const GEMINI_SERVICES: &[ProviderServiceDefinition] = &[
         ServiceAdapter::GeminiTranscribe,
         RecognitionServiceSpec {
             transport: RecognitionTransport::RealtimeStream,
+            language_mode: RecognitionLanguageSupport::PreferredList,
             partial_results: true,
             models: GEMINI_ASR_MODELS,
             context_max_chars: Some(4_000),
@@ -518,6 +560,7 @@ const GEMINI_SERVICES: &[ProviderServiceDefinition] = &[
         ServiceAdapter::GeminiLiveTranslate,
         RecognitionServiceSpec {
             transport: RecognitionTransport::RealtimeStream,
+            language_mode: RecognitionLanguageSupport::AutoOnly,
             partial_results: true,
             models: &["gemini-3.5-live-translate-preview"],
             context_max_chars: None,
@@ -526,14 +569,32 @@ const GEMINI_SERVICES: &[ProviderServiceDefinition] = &[
     ),
 ];
 
-const CUSTOM_SERVICES: &[ProviderServiceDefinition] = &[multimodal_service(
-    "custom_openai_chat_completions",
-    "OpenAI-compatible Chat Completions",
-    ServiceAdapter::OpenAiChatCompletions {
-        behavior: OpenAiProtocolBehavior::Standard,
+const CUSTOM_SERVICES: &[ProviderServiceDefinition] = &[
+    multimodal_service(
+        "custom_openai_chat_completions",
+        "OpenAI-compatible Chat Completions",
+        ServiceAdapter::OpenAiChatCompletions {
+            behavior: OpenAiProtocolBehavior::Standard,
+        },
+        SupportLevel::ProtocolCompatible,
+    ),
+    ProviderServiceDefinition {
+        supports_model_listing: true,
+        ..recognition_service_definition(
+            SERVICE_OPENAI_COMPATIBLE_TRANSCRIPTION,
+            "OpenAI-compatible Transcription",
+            ServiceAdapter::OpenAiAudioTranscriptions,
+            RecognitionServiceSpec {
+                transport: RecognitionTransport::SegmentedUpload,
+                language_mode: RecognitionLanguageSupport::Single,
+                partial_results: false,
+                models: OPENAI_COMPATIBLE_ASR_MODELS,
+                context_max_chars: Some(400),
+                support: SupportLevel::ProtocolCompatible,
+            },
+        )
     },
-    SupportLevel::ProtocolCompatible,
-)];
+];
 
 const DEEPL_SERVICES: &[ProviderServiceDefinition] = &[translation_service(
     "deepl_text_translation",
@@ -562,6 +623,7 @@ const GROQ_SERVICES: &[ProviderServiceDefinition] = &[
         ServiceAdapter::OpenAiAudioTranscriptions,
         RecognitionServiceSpec {
             transport: RecognitionTransport::SegmentedUpload,
+            language_mode: RecognitionLanguageSupport::Single,
             partial_results: false,
             models: GROQ_ASR_MODELS,
             context_max_chars: Some(400),
@@ -587,6 +649,7 @@ const OPENROUTER_SERVICES: &[ProviderServiceDefinition] = &[
             ServiceAdapter::OpenAiAudioTranscriptions,
             RecognitionServiceSpec {
                 transport: RecognitionTransport::SegmentedUpload,
+                language_mode: RecognitionLanguageSupport::Single,
                 partial_results: false,
                 models: OPENROUTER_ASR_MODELS,
                 context_max_chars: None,
@@ -622,6 +685,7 @@ const ELEVENLABS_SERVICES: &[ProviderServiceDefinition] = &[recognition_service_
     ServiceAdapter::ElevenLabsRealtime,
     RecognitionServiceSpec {
         transport: RecognitionTransport::RealtimeStream,
+        language_mode: RecognitionLanguageSupport::Single,
         partial_results: true,
         models: ELEVENLABS_ASR_MODELS,
         context_max_chars: None,
@@ -647,6 +711,7 @@ const MIMO_SERVICES: &[ProviderServiceDefinition] = &[
             ServiceAdapter::MimoTranscription,
             RecognitionServiceSpec {
                 transport: RecognitionTransport::SegmentedUpload,
+                language_mode: RecognitionLanguageSupport::Single,
                 partial_results: false,
                 models: &["mimo-v2.5-asr"],
                 context_max_chars: None,
@@ -680,6 +745,7 @@ const QWEN_LOCAL_SERVICES: &[ProviderServiceDefinition] = &[recognition_service_
     ServiceAdapter::OpenAiAudioTranscriptions,
     RecognitionServiceSpec {
         transport: RecognitionTransport::SegmentedUpload,
+        language_mode: RecognitionLanguageSupport::Single,
         partial_results: false,
         models: QWEN_LOCAL_ASR_MODELS,
         context_max_chars: None,
@@ -710,6 +776,7 @@ const fn text_service(
         capabilities: TEXT_CAPABILITIES,
         adapter,
         recognition_transport: None,
+        recognition_language_mode: RecognitionLanguageSupport::AutoOnly,
         recognition_languages: &[],
         partial_results: false,
         supports_streaming: true,
@@ -733,6 +800,7 @@ const fn translation_service(
         capabilities: TRANSLATION_CAPABILITY,
         adapter,
         recognition_transport: None,
+        recognition_language_mode: RecognitionLanguageSupport::AutoOnly,
         recognition_languages: &[],
         partial_results: false,
         supports_streaming: false,
@@ -757,6 +825,7 @@ const fn recognition_service_definition(
         capabilities: SPEECH_CAPABILITY,
         adapter,
         recognition_transport: Some(spec.transport),
+        recognition_language_mode: spec.language_mode,
         recognition_languages: &[],
         partial_results: spec.partial_results,
         supports_streaming: matches!(spec.transport, RecognitionTransport::RealtimeStream),
@@ -1072,7 +1141,7 @@ pub fn definition(provider: &str) -> Option<ProviderDefinition> {
                     true,
                 ),
                 CUSTOM_SERVICES,
-                LLM_PURPOSES,
+                SHARED_PURPOSES,
                 LLM_TRANSLATION_LANGUAGES,
                 true,
             ),
@@ -1244,25 +1313,40 @@ pub fn recognition_model_supported(_service: &ProviderServiceDefinition, model: 
     model == trimmed && !model.is_empty() && model.chars().count() <= 200
 }
 
-pub fn validate_recognition_language(
+pub fn validate_recognition_languages(
     service: &ProviderServiceDefinition,
-    language: &str,
+    languages: &[String],
 ) -> Result<(), String> {
-    if service.recognition_languages.is_empty() || service.recognition_languages.contains(&language)
-    {
+    if service.recognition_languages.is_empty() {
+        return Ok(());
+    }
+    let Some(primary) = languages.first().map(String::as_str) else {
+        return Ok(());
+    };
+    if service.recognition_languages.contains(&primary) {
         Ok(())
     } else {
         Err(format!(
-            "Unsupported recognition language for {}: {language}. Use {}.",
+            "Unsupported recognition language for {}: {primary}. Use {}.",
             service.id,
             service.recognition_languages.join(", ")
         ))
     }
 }
 
+pub fn openai_asr_wire_language(language: &str) -> &str {
+    match language {
+        "yue" => "zh",
+        other => other,
+    }
+}
+
 fn recognition_catalog_model_supported(service: &ProviderServiceDefinition, model: &str) -> bool {
     if !recognition_model_supported(service, model) {
         return false;
+    }
+    if service.id == SERVICE_OPENAI_COMPATIBLE_TRANSCRIPTION {
+        return true;
     }
     match service.adapter {
         ServiceAdapter::QwenRealtime => versioned_model(model, "qwen3-asr-flash-realtime"),
@@ -1715,7 +1799,7 @@ mod tests {
             Some(RecognitionTransport::SegmentedUpload)
         );
         assert_eq!(asr.service.models, &["mimo-v2.5-asr"]);
-        assert_eq!(asr.service.recognition_languages, &["auto", "zh", "en"]);
+        assert_eq!(asr.service.recognition_languages, &["zh", "en"]);
         assert!(!asr.service.partial_results);
         assert!(!asr.service.supports_context);
         assert_eq!(
@@ -1757,6 +1841,44 @@ mod tests {
             resolve_profile_service(
                 &profile(OPENROUTER_PROVIDER, TEXT_CAPABILITIES),
                 "openrouter_transcription"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn openai_compatible_transcription_exposes_segmented_asr_and_dynamic_models() {
+        let speech_profile = profile(OPENAI_COMPATIBLE_PROVIDER, &[CAPABILITY_SPEECH_TO_TEXT]);
+        let resolved =
+            resolve_profile_service(&speech_profile, SERVICE_OPENAI_COMPATIBLE_TRANSCRIPTION)
+                .unwrap();
+        assert_eq!(
+            resolved.service.adapter,
+            ServiceAdapter::OpenAiAudioTranscriptions
+        );
+        assert_eq!(
+            resolved.service.recognition_transport,
+            Some(RecognitionTransport::SegmentedUpload)
+        );
+        assert!(resolved.service.supports_model_listing);
+        assert!(!resolved.service.partial_results);
+        assert_eq!(resolved.service.context_max_chars, Some(400));
+        assert_eq!(
+            resolved.service.asr_support,
+            Some(SupportLevel::ProtocolCompatible)
+        );
+        assert_eq!(resolved.provider.purposes, SHARED_PURPOSES);
+        assert_eq!(
+            compatible_service_models(
+                resolved.service,
+                vec!["whisper-1".into(), "custom/faster-whisper-large-v3".into()],
+            ),
+            vec!["whisper-1", "custom/faster-whisper-large-v3"]
+        );
+        assert!(
+            resolve_profile_service(
+                &profile(OPENAI_COMPATIBLE_PROVIDER, TEXT_CAPABILITIES),
+                SERVICE_OPENAI_COMPATIBLE_TRANSCRIPTION,
             )
             .is_err()
         );

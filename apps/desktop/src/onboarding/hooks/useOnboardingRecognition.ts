@@ -193,7 +193,8 @@ export function useOnboardingRecognition({
           ...latest.asr,
           backend: "qwen_local_managed",
           active_profile_id: null,
-          language: draft.asr.language,
+          speaker_languages: draft.asr.speaker_languages,
+          microphone_languages: draft.asr.microphone_languages,
           managed_qwen: draft.asr.managed_qwen,
         },
       });

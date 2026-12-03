@@ -337,10 +337,13 @@ impl PipelineDependencies {
     pub(crate) fn publish_live_translation(
         &self,
         source: &str,
-        snapshot: crate::models::LiveTranslation,
+        mut snapshot: crate::models::LiveTranslation,
     ) {
         if !self.current_player_selected() {
             return;
+        }
+        if source == "microphone" {
+            snapshot.speaker = None;
         }
         if self.player.is_some() {
             self.player_previews
@@ -582,7 +585,11 @@ impl PipelineDependencies {
             RecognizedText {
                 text: transcript.text,
                 language: transcript.language,
-                speaker: transcript.speaker,
+                speaker: if source == "microphone" {
+                    None
+                } else {
+                    transcript.speaker
+                },
             },
             source,
             transcript.utterance_id,
@@ -803,22 +810,27 @@ impl PipelineDependencies {
             })
         };
         if let Some((target, prompt, profiles, include_vrcx_context)) = repair {
-            let subtitles = {
-                let database = self
-                    .database
+            let database = Arc::clone(&self.database);
+            let subtitle_ids = items
+                .iter()
+                .map(|item| item.subtitle_id)
+                .collect::<Vec<_>>();
+            let subtitles = tokio::task::spawn_blocking(move || {
+                let database = database
                     .lock()
                     .map_err(|_| "Database lock is unavailable".to_string())?;
-                items
-                    .iter()
-                    .map(|item| {
+                subtitle_ids
+                    .into_iter()
+                    .map(|subtitle_id| {
                         database
-                            .subtitle(item.subtitle_id)
+                            .subtitle(subtitle_id)
                             .map_err(|error| error.to_string())
                     })
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_iter()
-                    .collect::<Option<Vec<_>>>()
-            };
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(|rows| rows.into_iter().collect::<Option<Vec<_>>>())
+            })
+            .await
+            .map_err(|error| error.to_string())??;
             if let Some(subtitles) = subtitles {
                 self.pending_native
                     .lock()
@@ -1888,8 +1900,10 @@ mod tests {
                     crate::audio::AudioCapture::from_stream(receiver, Default::default());
                 run(
                     &mut capture,
-                    crate::vad::VoiceDetector::default(),
-                    crate::vad::SpeechSegmenter::new(16_000, 0.2, 6.0),
+                    crate::pipeline::PipelineDetector::Energy(crate::vad::VoiceDetector::default()),
+                    crate::pipeline::SegmentController::Local(crate::vad::SpeechSegmenter::new(
+                        16_000, 0.2, 6.0,
+                    )),
                     PipelineRunContext {
                         dependencies,
                         source: "speaker",
@@ -2572,7 +2586,6 @@ mod tests {
         assert_eq!(history[0].speaker.as_ref(), Some(&speaker));
         assert_eq!(history[0].translations[0].text, "你好。");
     }
-
     #[tokio::test]
     async fn streaming_incremental_sentence_commit_prevents_live_text_walls_and_duplicates() {
         let dependencies =
@@ -2654,5 +2667,30 @@ mod tests {
                 "But as of recently, I started using the Maxigan on the squids just because I don't know, it just feels so good, you know?",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn microphone_native_translation_strips_synthetic_speaker_metadata() {
+        let dependencies =
+            super::super::tests::test_dependencies(crate::domain_events::DomainEventHub::new());
+        let mut result = native_result();
+        result.transcript.speaker = Some(crate::models::SpeakerIdentity {
+            id: "qwen-session-3".into(),
+            index: 3,
+            display_name: None,
+            user_id: None,
+        });
+        dependencies
+            .publish_native_translation("microphone", result)
+            .await
+            .unwrap();
+        let history = dependencies
+            .database
+            .lock()
+            .unwrap()
+            .subtitle_history(10)
+            .unwrap();
+        assert_eq!(history[0].source, "microphone");
+        assert!(history[0].speaker.is_none());
     }
 }

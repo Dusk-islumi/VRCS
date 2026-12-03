@@ -4,13 +4,9 @@ import { createPortal } from "react-dom";
 import { Globe2, LoaderCircle, SlidersHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { subtitleVisible } from "../player-history";
-import { useLanguageDetectorReady } from "../usePlayerHistoryPreferences";
 
 import type { LookupOrigin } from "../../app/app-types";
-import {
-  interfaceLayoutPixels,
-  readAppliedInterfaceScaleFactor,
-} from "../../app/interface-scale";
+import type { ConversationTransitionPhase } from "../../conversations/useConversationTransition";
 import type { SubtitleAnalysisOutcome } from "../subtitle-actions";
 import type { Subtitle } from "../types";
 import { usePrependScrollAnchor } from "../hooks/usePrependScrollAnchor";
@@ -18,16 +14,22 @@ import {
   useSubtitleBoxSelection,
   type SubtitleSelectionRect,
 } from "../hooks/useSubtitleBoxSelection";
+import { ConversationSkeleton } from "./ConversationSkeleton";
 import { EmptyLiveView } from "./LivePartials";
 import { ModLivePartials } from "../../mod/subtitles/ModLivePartials";
 import { SubtitleBubble } from "./SubtitleBubble";
 
 export { TopStatus } from "./TopStatus";
 
+const EMPTY_SUBTITLE_SELECTION: Subtitle[] = [];
+const EMPTY_NUMBER_SET = new Set<number>();
+const EMPTY_TRANSLATING_IDS: number[] = [];
+const EMPTY_HIDDEN_TRACKS: readonly string[] = [];
+
 export const LiveView = memo(function LiveView({
   subtitles,
   playerName,
-  hiddenTracks = [],
+  hiddenTracks = EMPTY_HIDDEN_TRACKS,
   hiddenSourceLanguages,
   scrollContainerRef,
   running,
@@ -48,8 +50,9 @@ export const LiveView = memo(function LiveView({
   isLearningCaptured,
   isLearningSelectionBusy,
   isLearningSelectionCaptured,
-  translatingSubtitleIds = [],
+  translatingSubtitleIds = EMPTY_TRANSLATING_IDS,
   focusedSubtitleId = null,
+  transitionPhase,
 }: {
   subtitles: Subtitle[];
   playerName?: string;
@@ -76,11 +79,17 @@ export const LiveView = memo(function LiveView({
   isLearningSelectionCaptured?: (subtitles: Subtitle[]) => boolean;
   translatingSubtitleIds?: number[];
   focusedSubtitleId?: number | null;
+  transitionPhase?: ConversationTransitionPhase;
 }) {
   const { t } = useTranslation();
-  const languageDetectorReady = useLanguageDetectorReady();
-  const chronological = useMemo(() => [...subtitles].reverse().filter((subtitle) =>
-    subtitleVisible(subtitle, hiddenTracks, hiddenSourceLanguages)), [subtitles, hiddenTracks, hiddenSourceLanguages, languageDetectorReady]);
+  const chronological = useMemo(() => {
+    const visible: Subtitle[] = [];
+    for (let index = subtitles.length - 1; index >= 0; index -= 1) {
+      const subtitle = subtitles[index];
+      if (subtitleVisible(subtitle, hiddenTracks, hiddenSourceLanguages)) visible.push(subtitle);
+    }
+    return visible;
+  }, [subtitles, hiddenTracks, hiddenSourceLanguages]);
   const selectableIds = useMemo(
     () => chronological.flatMap((subtitle) => (
       subtitle.id === null || subtitle.source === "world" ? [] : [subtitle.id]
@@ -101,16 +110,22 @@ export const LiveView = memo(function LiveView({
     containerRef,
   );
   const translatingIds = useMemo(
-    () => new Set(translatingSubtitleIds),
+    () => (translatingSubtitleIds.length ? new Set(translatingSubtitleIds) : EMPTY_NUMBER_SET),
     [translatingSubtitleIds],
   );
   const selectedSubtitles = useMemo(
-    () => chronological.filter((subtitle) => subtitle.id !== null && selectedIds.has(subtitle.id)),
+    () => (selectedIds.size > 1
+      ? chronological.filter((subtitle) => subtitle.id !== null && selectedIds.has(subtitle.id))
+      : EMPTY_SUBTITLE_SELECTION),
     [chronological, selectedIds],
   );
   const multiSelectionActive = selectedSubtitles.length > 1;
-  const selectionLearningBusy = isLearningSelectionBusy?.(selectedSubtitles) ?? false;
-  const selectionLearningCaptured = isLearningSelectionCaptured?.(selectedSubtitles) ?? false;
+  const selectionLearningBusy = multiSelectionActive
+    ? (isLearningSelectionBusy?.(selectedSubtitles) ?? false)
+    : false;
+  const selectionLearningCaptured = multiSelectionActive
+    ? (isLearningSelectionCaptured?.(selectedSubtitles) ?? false)
+    : false;
   const feedbackTimerRef = useRef<number | null>(null);
   const feedbackSequenceRef = useRef(0);
   const [copyFeedback, setCopyFeedback] = useState<{
@@ -128,11 +143,17 @@ export const LiveView = memo(function LiveView({
   }, [multiSelectionActive]);
 
   useLayoutEffect(() => {
-    if (focusedSubtitleId === null || loading) return;
+    if (
+      focusedSubtitleId === null
+      || loading
+      || transitionPhase === "exiting"
+      || transitionPhase === "waiting"
+      || transitionPhase === "skeleton"
+    ) return;
     containerRef.current
       ?.querySelector<HTMLElement>(`[data-subtitle-id="${focusedSubtitleId}"]`)
       ?.scrollIntoView({ block: "center" });
-  }, [containerRef, focusedSubtitleId, loading]);
+  }, [containerRef, focusedSubtitleId, loading, transitionPhase]);
 
   const showCopyFeedback = useCallback((tone: "success" | "error", text: string) => {
     if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
@@ -165,7 +186,7 @@ export const LiveView = memo(function LiveView({
           {copyFeedback.text}
         </div>
       )}
-      {hasOlder && (
+      {hasOlder && transitionPhase !== "waiting" && transitionPhase !== "skeleton" && (
             <div className="conversation-load-older">
               <button
                 className="secondary-button"
@@ -180,7 +201,9 @@ export const LiveView = memo(function LiveView({
               </button>
             </div>
           )}
-      {chronological.length ? (
+      {transitionPhase === "waiting" ? null : transitionPhase === "skeleton" ? (
+        <ConversationSkeleton />
+      ) : chronological.length ? (
         <>
           {chronological.map((subtitle, index) => {
             if (subtitle.source === "world") {
@@ -200,6 +223,7 @@ export const LiveView = memo(function LiveView({
               );
             }
             const selected = subtitle.id !== null && selectedIds.has(subtitle.id);
+            const translating = subtitle.id !== null && translatingIds.has(subtitle.id);
             return (
               <SubtitleBubble
                 key={subtitle.id ?? `${subtitle.created_at}-${index}`}
@@ -223,16 +247,14 @@ export const LiveView = memo(function LiveView({
                 learningCaptured={isLearningCaptured?.(subtitle)}
                 selectionLearningBusy={selectionLearningBusy}
                 selectionLearningCaptured={selectionLearningCaptured}
-                translating={subtitle.id !== null && translatingIds.has(subtitle.id)}
+                translating={translating}
+                watchTranslationPartials={translating || index >= chronological.length - 20}
               />
             );
           })}
         </>
       ) : loading ? (
-        <div className="empty-state" role="status">
-          <LoaderCircle className="spinning" size={22} />
-          <p>{t("common.loading")}</p>
-        </div>
+        <ConversationSkeleton />
       ) : subtitles.length ? (
         <div className="empty-state">
           <SlidersHorizontal size={22} aria-hidden="true" />
@@ -241,17 +263,18 @@ export const LiveView = memo(function LiveView({
       ) : (
         <EmptyLiveView running={running} />
       )}
-      {running && <ModLivePartials subtitles={subtitles} playerName={playerName} hiddenTracks={hiddenTracks} hiddenSourceLanguages={hiddenSourceLanguages} />}
+      {running && transitionPhase !== "exiting" && transitionPhase !== "waiting" && transitionPhase !== "skeleton" && (
+        <ModLivePartials subtitles={subtitles} playerName={playerName} hiddenTracks={hiddenTracks} hiddenSourceLanguages={hiddenSourceLanguages} />
+      )}
     </section>
   );
 });
 
 function selectionOverlayStyle(rect: SubtitleSelectionRect): CSSProperties {
-  const scale = readAppliedInterfaceScaleFactor();
   return {
-    top: interfaceLayoutPixels(rect.top, scale),
-    left: interfaceLayoutPixels(rect.left, scale),
-    width: interfaceLayoutPixels(rect.width, scale),
-    height: interfaceLayoutPixels(rect.height, scale),
+    top: rect.top,
+    left: rect.left,
+    width: rect.width,
+    height: rect.height,
   };
 }

@@ -5,7 +5,6 @@ import { livePartialHasSubtitle, useLivePartials } from "../../core-client/realt
 import type { SpeakerIdentity, Subtitle } from "../../subtitles/types";
 import { useSpeakerIdentity } from "../../subtitles/speaker-state";
 import { isAudioTrack, livePartialVisible } from "../../subtitles/player-history";
-import { useLanguageDetectorReady } from "../../subtitles/usePlayerHistoryPreferences";
 import { MessageSourceIcon } from "../../subtitles/components/MessageSourceIcon";
 import { useLiveDisplayMode, useStabilizedPartials } from "./live-display-mode";
 import { formatReadableSentences } from "./sentence-format";
@@ -45,7 +44,6 @@ export function ModLivePartials({
   hiddenSourceLanguages?: readonly string[];
 }) {
   const { t } = useTranslation();
-  useLanguageDetectorReady();
   const [displayMode] = useLiveDisplayMode();
   const speaker = useLivePartials("speaker");
   const microphone = useLivePartials("microphone");

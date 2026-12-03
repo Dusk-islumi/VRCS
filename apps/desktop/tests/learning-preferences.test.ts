@@ -3,9 +3,17 @@ import test from "node:test";
 import type { TestContext } from "node:test";
 
 import {
+  buildLanguageDropdownOptions,
+  normalizeLearningLanguage,
+  resolveLearningLanguages,
+  swapLearningLanguages,
+} from "../src/learning/language-control.ts";
+import {
   learningPreferencesSnapshot,
+  readCardTemplatePreferences,
   readLearningPreferences,
   subscribeLearningPreferences,
+  updateCardTemplatePreferences,
   updateLearningPreferences,
   legacyLearningBinding,
   clearLegacyLearningBinding,
@@ -20,10 +28,19 @@ test("follows the app language for new, missing, or invalid preferences", () => 
 test("preserves saved language choices, AI configuration, and legacy detail levels", () => {
   for (const explanationLanguage of ["zh-CN", "en-US", "ja-JP", "zh-Hant", "fr-FR", "ui"]) {
     const saved = { profileId: "profile-one", model: "model-one", explanationLanguage };
+    const normalizedExplainIn = explanationLanguage === "ui" ? null : normalizeLearningLanguage(explanationLanguage);
     assert.deepEqual(readLearningPreferences(JSON.stringify({
       ...saved,
       explanationLevel: "standard",
-    })), { ...saved, explanationLevel: "intermediate", thinkingEnabled: false, reasoningControl: null });
+    })), {
+      ...saved,
+      speakingLanguages: [],
+      defaultSpeakingLanguage: "auto",
+      explainInLanguages: normalizedExplainIn ? [normalizedExplainIn] : [],
+      explanationLevel: "intermediate",
+      thinkingEnabled: false,
+      reasoningControl: null,
+    });
   }
 });
 
@@ -113,7 +130,48 @@ test("keeps legacy bindings for import and clears only model fields after migrat
   });
   clearLegacyLearningBinding();
   assert.equal(legacyLearningBinding(learningPreferencesSnapshot()), null);
-  assert.deepEqual(JSON.parse(learningPreferencesSnapshot()!), { explanationLanguage: "zh-Hant", explanationLevel: "advanced" });
+  assert.deepEqual(JSON.parse(learningPreferencesSnapshot()!), {
+    speakingLanguages: [],
+    defaultSpeakingLanguage: "auto",
+    explainInLanguages: ["zh-Hant", "ja"],
+    explanationLanguage: "zh-Hant",
+    explanationLevel: "advanced",
+  });
+});
+
+test("resolves and swaps Speaking and Explain In even outside preset lists", () => {
+  const preferences = readLearningPreferences(JSON.stringify({
+    speakingLanguages: ["ja", "en"],
+    defaultSpeakingLanguage: "ja",
+    explainInLanguages: ["zh-Hans"],
+    explanationLanguage: "zh-Hans",
+  }));
+  const initial = resolveLearningLanguages({
+    itemSourceLanguage: "ja",
+    preferences,
+    uiLocale: "en-US",
+  });
+  assert.equal(initial.effectiveSpeakingLanguage, "ja");
+  assert.equal(initial.explainInLanguage, "zh-Hans");
+  assert.equal(initial.canSwap, true);
+
+  const swapped = swapLearningLanguages(initial.effectiveSpeakingLanguage, initial.explainInLanguage);
+  assert.deepEqual(swapped, { speakingLanguage: "zh-Hans", explanationLanguage: "ja" });
+
+  const afterSwap = resolveLearningLanguages({
+    itemSourceLanguage: "ja",
+    preferences,
+    itemOverride: swapped!,
+    uiLocale: "en-US",
+  });
+  assert.equal(afterSwap.effectiveSpeakingLanguage, "zh-Hans");
+  assert.equal(afterSwap.explainInLanguage, "ja");
+
+  // Swapped languages stay selectable in dropdowns even when outside presets.
+  const speakingOptions = buildLanguageDropdownOptions(preferences.speakingLanguages, afterSwap.speakingValue, "en-US");
+  const explainInOptions = buildLanguageDropdownOptions(preferences.explainInLanguages, afterSwap.explainInLanguage, "en-US");
+  assert.ok(speakingOptions.some((option) => option.value === "zh-Hans"));
+  assert.ok(explainInOptions.some((option) => option.value === "ja"));
 });
 
 test("notifies consumers when another window changes or clears preferences", (t) => {
@@ -128,4 +186,44 @@ test("notifies consumers when another window changes or clears preferences", (t)
   } finally {
     stop();
   }
+});
+
+test("normalizes and persists card template overrides, custom card types, and custom blocks", (t) => {
+  mockWindow(t);
+  updateCardTemplatePreferences((current) => ({
+    cardTemplates: {
+      ...current.cardTemplates,
+      vocabulary: {
+        front: ["grammar_points", "grammar_points", "custom:blk_1"],
+        back: ["reading", "meaning", "grammar_points", "custom:missing"],
+      },
+    },
+    customCardTemplates: [
+      { id: "kanji_recall", name: "汉字回忆卡", baseType: "vocabulary", front: [], back: ["reading", "custom:blk_1"] },
+      { id: "bad id!", name: "Ignored", baseType: "sentence", front: [], back: [] },
+    ],
+    customCardBlocks: [
+      { id: "blk_1", name: "词源", prompt: "说明词源" },
+      { id: "blk_blank", name: "Invalid", prompt: "   " },
+    ],
+  }));
+  const loaded = readCardTemplatePreferences(learningPreferencesSnapshot());
+  assert.deepEqual(loaded.cardTemplates.vocabulary, {
+    front: ["grammar_points", "custom:blk_1"],
+    back: ["reading", "meaning"],
+  });
+  assert.equal(loaded.customCardTemplates.length, 1);
+  assert.equal(loaded.customCardTemplates[0]?.id, "kanji_recall");
+  assert.deepEqual(loaded.customCardTemplates[0]?.back, ["reading", "custom:blk_1"]);
+  assert.deepEqual(loaded.customCardBlocks, [{ id: "blk_1", name: "词源", prompt: "说明词源" }]);
+
+  // Deleting a custom block prunes its references across built-in and custom templates.
+  updateCardTemplatePreferences((current) => ({
+    ...current,
+    customCardBlocks: [],
+  }));
+  const pruned = readCardTemplatePreferences(learningPreferencesSnapshot());
+  assert.deepEqual(pruned.customCardBlocks, []);
+  assert.deepEqual(pruned.cardTemplates.vocabulary.front, ["grammar_points"]);
+  assert.deepEqual(pruned.customCardTemplates[0]?.back, ["reading"]);
 });

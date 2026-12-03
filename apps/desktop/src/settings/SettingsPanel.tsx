@@ -12,7 +12,7 @@ import { useAnkiSettings } from "./hooks/useAnkiSettings";
 import { useAsrModels } from "./hooks/useAsrModels";
 import { useDesktopPreferences } from "./hooks/useDesktopPreferences";
 import { useDictionaryActions } from "./hooks/useDictionaryActions";
-import { useSettingsDraft } from "./hooks/useSettingsDraft";
+import { useSettingsDraft, type SettingsSaveHandler } from "./hooks/useSettingsDraft";
 import { createDebugRows } from "./settings-derived";
 import { ApiSettingsSection } from "./sections/ApiSettingsSection";
 import type { ApiSettingsTab } from "./sections/ApiSettingsSection";
@@ -36,6 +36,7 @@ import { usePlatformCapabilities } from "../core-client/capabilities";
 
 export function SettingsPanel({
   initialCategory = "system",
+  navigationTarget = null,
   settings,
   health,
   playerAudioStart,
@@ -61,6 +62,11 @@ export function SettingsPanel({
   updater,
 }: {
   initialCategory?: SettingsCategory;
+  navigationTarget?: {
+    category: SettingsCategory;
+    apiTab?: ApiSettingsTab;
+    token: number;
+  } | null;
   settings: Settings;
   health: Health | null;
   playerAudioStart?: PlayerAudioStart;
@@ -82,7 +88,7 @@ export function SettingsPanel({
   onDeleteDictionary: (id: number) => Promise<void>;
   onModelsChanged: () => Promise<void>;
   onInterfaceScaleChange: (value: number) => void;
-  onSave: (value: Settings) => Promise<Settings>;
+  onSave: SettingsSaveHandler;
   onClearSettingsError?: () => void;
   onTestOsc: () => Promise<void>;
   onStartOnboarding: () => void;
@@ -97,6 +103,11 @@ export function SettingsPanel({
   useEffect(() => {
     if (activeCategory !== requestedCategory) setActiveCategory(activeCategory);
   }, [activeCategory, requestedCategory]);
+  useEffect(() => {
+    if (!navigationTarget) return;
+    setActiveCategory(navigationTarget.category);
+    if (navigationTarget.apiTab) setApiTab(navigationTarget.apiTab);
+  }, [navigationTarget]);
   const apiProfileCatalog = useApiProfileCatalog();
   const draftController = useSettingsDraft(settings, onSave);
   const desktop = useDesktopPreferences();
@@ -133,6 +144,10 @@ export function SettingsPanel({
   };
   const openLocalModels = () => {
     setApiTab("local");
+    setActiveCategory("api");
+  };
+  const openModelAssignments = () => {
+    setApiTab("models");
     setActiveCategory("api");
   };
   const anki = useAnkiSettings({
@@ -212,7 +227,7 @@ export function SettingsPanel({
       {activeCategory === "audio" && (
         <CaptureSettingsSection
           draft={draft}
-          playerAudioStatus={health?.player_audio}
+          playerAudioStatus={health?.network_capture ?? health?.player_audio}
           playerAudioStart={playerAudioStart}
           chatboxStatus={health?.vrchat_chatbox}
           translation={sessionTranslation}
@@ -240,6 +255,7 @@ export function SettingsPanel({
           draft={draft}
           apiProfiles={apiProfileCatalog.profiles}
           applySettings={applySettings}
+          onOpenModelAssignments={openModelAssignments}
         />
       )}
 
@@ -257,6 +273,7 @@ export function SettingsPanel({
           profiles={apiProfileCatalog.profiles}
           applySettings={applySettings}
           onRefreshSettings={onRefreshSettings}
+          onOpenRecognition={() => setActiveCategory("recognition")}
           activeTab={apiTab}
           onTabChange={setApiTab}
           asrModels={recognitionModels}

@@ -1,20 +1,27 @@
 use super::{
     backend::{Backend, OverlayKind},
-    ocr_capture::{CropTransform, StereoCapture, center_crop},
+    ocr_capture::{CropTransform, StereoCapture, center_crop, dump_debug_capture},
     ocr_input::{InputActions, install_manifest},
-    ocr_plane::{OcrPresentation, PlaneRenderer},
+    ocr_plane::{MAX_OCR_PLANES, OcrPresentation, PlaneRenderer, scene_texture_size},
     ocr_progress::{Feedback, ProgressLabels},
     ocr_selection::Selection,
     ocr_status::{OcrState, OcrStatus, OcrWristState, failure_code},
     ocr_wrist::Button,
     ocr_wrist::{Action, LaserEvent, Pointer, Reader, View},
-    pose::SpaceId,
-    surface::{SurfaceHub, SurfaceRenderer},
-    surface_protocol::{SurfaceId, SurfaceKey, SurfaceLayout, SurfaceView},
+    pose::{DeviceId, SpaceId},
+    surface::{SurfaceHub, SurfaceRenderer, frame, render_ocr_result_direct},
+    surface_protocol::{READER_DRAG_REGION, SurfaceId, SurfaceKey, SurfaceView},
+    transform,
+    vision_runtime::{VisionAnchor, VisionDrag, compute_vision_anchor},
 };
 use std::{
+    cell::RefCell,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tauri::{AppHandle, Manager as _};
 use tokio::sync::{mpsc, watch};
@@ -22,11 +29,13 @@ use vrcs_core::{
     VrOcrConfig, VrOcrDisplayMode,
     ocr::{
         BlockUpdate, OcrImage, OcrImageData, Phase, PipelineProgress, ScanConfiguration,
-        ScanOutcome, ScanResult, ScanSummary, TranslatedBlock, VrOcrService, source_view,
+        ScanOutcome, ScanResult, ScanSummary, TextBlock, TranslatedBlock, VrOcrService,
+        group_polygons, source_view,
     },
 };
 
 enum Update {
+    Anchor(u64, Option<VisionAnchor>),
     Phase(u64, Phase),
     Finished(u64, Result<OcrFrame, String>),
 }
@@ -101,9 +110,13 @@ pub struct OcrRuntime {
     last_progress: Option<std::time::Instant>,
     fallback_blocks: Vec<TranslatedBlock>,
     result_dirty: bool,
-    result_presentation: Option<OcrPresentation>,
-    result_layout: Option<SurfaceKey>,
-    result_surface: SurfaceRenderer,
+    result_presentations: Vec<OcrPresentation>,
+    result_targets: [Option<Rc<RefCell<frame::Capture>>>; MAX_OCR_PLANES],
+    result_version: u32,
+    result_rendered_rev: u32,
+    result_dark: bool,
+    result_unplaced: Vec<usize>,
+    debug_dumped: bool,
     selection_surface: SurfaceRenderer,
     summary: Option<ScanSummary>,
     progress: Option<Arc<Mutex<ScanProgress>>>,
@@ -126,7 +139,14 @@ pub struct OcrRuntime {
     wrist_hovered: Option<Action>,
     reader_dirty: bool,
     reader_surface: SurfaceRenderer,
+    reader_anchor: Option<VisionAnchor>,
+    reader_anchor_ready: bool,
+    reader_forced_wrist: bool,
+    reader_drag: Option<VisionDrag>,
+    head_pose: Option<[[f32; 4]; 3]>,
     encoder: Arc<tokio::sync::Semaphore>,
+    local_detector_ready: Arc<AtomicBool>,
+    local_detector_checked_at: Option<std::time::Instant>,
     pub blocks: [Vec<TranslatedBlock>; 2],
     pub status: OcrStatus,
 }
@@ -151,9 +171,13 @@ impl OcrRuntime {
             last_progress: None,
             fallback_blocks: Vec::new(),
             result_dirty: false,
-            result_presentation: None,
-            result_layout: None,
-            result_surface: SurfaceRenderer::new(SurfaceId::OcrResult),
+            result_presentations: Vec::new(),
+            result_targets: std::array::from_fn(|_| None),
+            result_version: 0,
+            result_rendered_rev: 0,
+            result_dark: false,
+            result_unplaced: Vec::new(),
+            debug_dumped: false,
             selection_surface: SurfaceRenderer::new(SurfaceId::OcrSelection),
             summary: None,
             progress: None,
@@ -176,7 +200,14 @@ impl OcrRuntime {
             wrist_hovered: None,
             reader_dirty: false,
             reader_surface: SurfaceRenderer::new(SurfaceId::Reader),
+            reader_anchor: None,
+            reader_anchor_ready: false,
+            reader_forced_wrist: false,
+            reader_drag: None,
+            head_pose: None,
             encoder: Arc::new(tokio::sync::Semaphore::new(1)),
+            local_detector_ready: Arc::new(AtomicBool::new(false)),
+            local_detector_checked_at: None,
             blocks: Default::default(),
             status: OcrStatus::default(),
         }
@@ -209,9 +240,91 @@ impl OcrRuntime {
     fn expired(&self, now: std::time::Instant, seconds: f32) -> bool {
         !self.reader.pinned
             && self.task.is_none()
+            && self.reader_drag.is_none()
             && self.displayed_at.is_some_and(|started| {
                 now.saturating_duration_since(started).as_secs_f32() > seconds
             })
+    }
+
+    fn reader_dragging(&self) -> bool {
+        self.reader_drag.is_some()
+    }
+
+    fn effective_wrist_config(
+        config: &VrOcrConfig,
+        subtitle_wrist: &vrcs_core::VrOverlayWristConfig,
+    ) -> vrcs_core::VrOcrWristConfig {
+        let mut config_wrist = vrcs_core::VrOcrWristConfig::from(subtitle_wrist);
+        if let Some(ocr_wrist) = &config.wrist {
+            config_wrist.opacity = ocr_wrist.opacity;
+            config_wrist.font_size_px = ocr_wrist.font_size_px;
+        }
+        config_wrist
+    }
+
+    fn reader_grab_start(
+        &mut self,
+        device: u32,
+        controller: [[f32; 4]; 3],
+        panel: [[f32; 4]; 3],
+        origin: SpaceId,
+        scene_pid: u32,
+        width_m: f32,
+    ) {
+        if self.reader_drag.is_some() {
+            return;
+        }
+        let (depth_m, stereo_measured) = self
+            .reader_anchor
+            .map_or((1.2, false), |a| (a.depth_m, a.stereo_measured));
+        self.reader_drag = Some(VisionDrag {
+            device,
+            relative: transform::compose(transform::inverse(controller), panel),
+            pose: panel,
+            origin,
+            scene_pid,
+            width_m,
+            depth_m,
+            stereo_measured,
+        });
+    }
+
+    fn reader_grab_move(&mut self, device: u32, controller: [[f32; 4]; 3]) {
+        if let Some(drag) = &mut self.reader_drag
+            && drag.device == device
+        {
+            drag.pose = transform::compose(controller, drag.relative);
+        }
+    }
+
+    fn reader_grab_release(&mut self, device: u32) {
+        let Some(drag) = self.reader_drag.take_if(|d| d.device == device) else {
+            return;
+        };
+        let follow_view = !self.reader_forced_wrist
+            && self.reader_anchor.is_some_and(|anchor| anchor.follow_view);
+        let head_relative = follow_view
+            .then(|| {
+                self.head_pose
+                    .map(|head| transform::compose(transform::inverse(head), drag.pose))
+            })
+            .flatten();
+        self.reader_anchor = Some(VisionAnchor {
+            origin: drag.origin,
+            scene_pid: drag.scene_pid,
+            pose: drag.pose,
+            width_m: drag.width_m,
+            depth_m: drag.depth_m,
+            stereo_measured: drag.stereo_measured,
+            follow_view,
+            head_relative,
+        });
+        self.reader_anchor_ready = true;
+        self.reader_forced_wrist = false;
+        self.reader_dirty = true;
+        if self.displayed_at.is_some() {
+            self.displayed_at = Some(std::time::Instant::now());
+        }
     }
 
     pub fn set_reader_labels(&mut self, labels: super::wrist_labels::WristLabels) {
@@ -235,8 +348,11 @@ impl OcrRuntime {
         self.last_progress = None;
         self.fallback_blocks.clear();
         self.result_dirty = false;
-        self.result_presentation = None;
-        self.result_layout = None;
+        self.result_presentations.clear();
+        self.result_version = 0;
+        self.result_rendered_rev = 0;
+        self.result_unplaced.clear();
+        self.debug_dumped = false;
         self.summary = None;
         self.progress = None;
         self.pipeline = None;
@@ -257,6 +373,11 @@ impl OcrRuntime {
         self.wrist_pointer = Pointer::default();
         self.wrist_hovered = None;
         self.reader_dirty = true;
+        self.reader_anchor = None;
+        self.reader_anchor_ready = false;
+        self.reader_forced_wrist = false;
+        self.reader_drag = None;
+        self.head_pose = None;
         self.blocks = Default::default();
         self.status.block_count = 0;
         self.status.layout_limited = false;
@@ -292,9 +413,7 @@ impl OcrRuntime {
         self.progress_surface
             .finish_tick(app, backend.as_deref_mut(), OverlayKind::OcrProgress);
         self.selection_surface
-            .finish_tick(app, backend.as_deref_mut(), OverlayKind::OcrFrame);
-        self.result_surface
-            .finish_tick(app, backend, OverlayKind::OcrResult);
+            .finish_tick(app, backend, OverlayKind::OcrFrame);
     }
 
     pub fn stop_surfaces(&mut self, app: &AppHandle, mut backend: Option<&mut Backend>) {
@@ -304,15 +423,19 @@ impl OcrRuntime {
             .stop(app, backend.as_deref_mut(), OverlayKind::OcrProgress);
         self.selection_surface
             .stop(app, backend.as_deref_mut(), OverlayKind::OcrFrame);
-        self.result_surface
-            .stop(app, backend, OverlayKind::OcrResult);
+        if let Some(backend) = backend {
+            backend.clear_ocr_results();
+        }
+        self.result_targets = std::array::from_fn(|_| None);
+        self.result_rendered_rev = 0;
     }
 
     pub fn reset_surfaces(&mut self) {
         self.reader_surface.reset();
         self.progress_surface.reset();
-        self.result_surface.reset();
         self.selection_surface.reset();
+        self.result_targets = std::array::from_fn(|_| None);
+        self.result_rendered_rev = 0;
     }
 
     fn invalidate(&mut self, config: &VrOcrConfig) {
@@ -382,14 +505,16 @@ impl OcrRuntime {
             }
             return;
         }
-        let result = self.update(app, backend, config, business).and_then(|_| {
-            if self.update_result(app, backend, config, business)? {
-                let blocks = self.reading_blocks(config.display_mode);
-                self.reader.sync(self.status.scan_id, &blocks);
-                self.reader_dirty = true;
-            }
-            Ok(())
-        });
+        let result = self
+            .update(app, backend, config, wrist, business)
+            .and_then(|_| {
+                if self.update_result(app, backend, config, business)? {
+                    let blocks = self.reading_blocks(config.display_mode);
+                    self.reader.sync(self.status.scan_id, &blocks);
+                    self.reader_dirty = true;
+                }
+                Ok(())
+            });
         if let Err(error) = result {
             let feedback = self.feedback.take();
             // clear() bumps the scan id and drops the previous error, so read both first.
@@ -421,7 +546,7 @@ impl OcrRuntime {
         let wrist_result = if self.vision.visible() {
             self.wrist_view = None;
             self.vision
-                .render_with_cadence(app, backend, &mut self.reader_surface, business)
+                .render_with_cadence(app, backend, &mut self.reader_surface, wrist, business)
                 .map(|visible| {
                     self.status.wrist_state = if visible {
                         OcrWristState::Visible
@@ -431,40 +556,13 @@ impl OcrRuntime {
                     self.status.wrist_error = None;
                 })
         } else {
-            if business || self.reader_dirty {
-                self.reader_dirty = false;
-                self.update_wrist(app, backend, config, wrist)
-            } else {
-                self.reader_surface
-                    .refresh(
-                        app,
-                        backend,
-                        OverlayKind::OcrWrist,
-                        Some((
-                            super::surface_protocol::reader_hover(self.wrist_hovered),
-                            None,
-                            None,
-                        )),
-                    )
-                    .and_then(|visible| {
-                        self.status.wrist_state = if visible {
-                            OcrWristState::Visible
-                        } else {
-                            OcrWristState::Hidden
-                        };
-                        if visible {
-                            backend.show(OverlayKind::OcrWrist)
-                        } else {
-                            backend.hide(OverlayKind::OcrWrist);
-                            Ok(())
-                        }
-                    })
-            }
+            self.update_wrist(app, backend, config, wrist, business)
         };
         if let Err(error) = wrist_result {
             backend.reset(OverlayKind::OcrWrist);
             self.vision.invalidate_render();
             self.wrist_view = None;
+            self.reader_drag = None;
             if self.status.wrist_error.as_deref() != Some(error.as_str()) {
                 tracing::warn!(%error, "VR OCR result overlay unavailable");
             }
@@ -605,6 +703,66 @@ impl OcrRuntime {
         reading_focus
     }
 
+    fn handle_reader_pointer(
+        &mut self,
+        events: &[LaserEvent],
+        focused: bool,
+        backend: &Backend,
+        config: &VrOcrConfig,
+        subtitle_wrist: &vrcs_core::VrOverlayWristConfig,
+    ) -> bool {
+        self.head_pose = backend.ocr_tracking().ok().map(|t| t.0);
+        let mut pointer_events = Vec::with_capacity(events.len());
+        for event in events.iter().copied() {
+            match event {
+                LaserEvent::Grab { device } => {
+                    if self.status.wrist_state == OcrWristState::Visible
+                        && let (Ok((_, pid, origin)), Some(ctrl)) = (
+                            backend.ocr_tracking(),
+                            backend.controller_pose(DeviceId(device)),
+                        )
+                    {
+                        let current = (!self.reader_forced_wrist)
+                            .then_some(self.reader_anchor)
+                            .flatten();
+                        let wrist_cfg =
+                            Self::effective_wrist_config(config, subtitle_wrist).overlay_config();
+                        if let Some((panel, width_m)) = current
+                            .filter(|a| a.scene_pid == pid && a.origin == origin)
+                            .map(|a| (a.pose, a.width_m))
+                            .or_else(|| {
+                                backend
+                                    .wrist_pose(&wrist_cfg)
+                                    .map(|pose| (pose, wrist_cfg.width_m))
+                            })
+                        {
+                            self.reader_grab_start(device, ctrl.pose, panel, origin, pid, width_m);
+                            self.reader_dirty = true;
+                        }
+                    }
+                }
+                LaserEvent::Release { device } => self.reader_grab_release(device),
+                LaserEvent::Cancel { device } => {
+                    if self.reader_drag.take_if(|d| d.device == device).is_some() {
+                        self.reader_dirty = true;
+                    }
+                }
+                _ => pointer_events.push(event),
+            }
+        }
+        let reading_focus =
+            self.update_wrist_pointer(&pointer_events, focused || self.reader_dragging());
+        if let Some(device) = self.reader_drag.as_ref().map(|d| d.device) {
+            if let Some(ctrl) = backend.controller_pose(DeviceId(device)) {
+                self.reader_grab_move(device, ctrl.pose);
+            } else {
+                self.reader_drag = None;
+                self.reader_dirty = true;
+            }
+        }
+        reading_focus || self.reader_dragging()
+    }
+
     pub fn prepare_input(&mut self, backend: &mut Backend) -> Result<(), String> {
         if self.manifest.is_none() {
             self.manifest = Some(install_manifest(
@@ -627,7 +785,12 @@ impl OcrRuntime {
     }
 
     pub fn needs_fast_tick(&self) -> bool {
-        self.selecting || self.vision.busy() || self.pending_capture.is_some()
+        self.selecting
+            || self.vision.busy()
+            || self.vision.needs_fast_tick()
+            || self.reader_drag.is_some()
+            || (!self.reader_forced_wrist && self.reader_anchor.is_some_and(|a| a.follow_view))
+            || self.pending_capture.is_some()
     }
 
     pub fn input_revision(&self) -> u64 {
@@ -643,20 +806,23 @@ impl OcrRuntime {
         app: &AppHandle,
         backend: &mut Backend,
         config: &VrOcrConfig,
+        wrist: &vrcs_core::VrOverlayWristConfig,
         business: bool,
     ) -> Result<(), String> {
         let events = std::mem::take(&mut self.ui_events);
         let focused = self.ui_focus;
         let reading_focus = if self.vision.visible() {
-            self.vision.pointer(&events, focused);
-            focused || events.iter().any(|event| event.point().is_some())
+            self.vision.pointer(&events, focused, backend, wrist);
+            focused || self.vision.dragging() || events.iter().any(|event| event.point().is_some())
         } else {
-            self.update_wrist_pointer(&events, focused)
+            self.handle_reader_pointer(&events, focused, backend, config, wrist)
         };
         if !business
             && !focused
             && !self.selecting
             && !self.vision.busy()
+            && !self.vision.dragging()
+            && !self.reader_dragging()
             && self.pending_capture.is_none()
             && !events.iter().any(|e| !matches!(e, LaserEvent::Leave))
         {
@@ -665,6 +831,20 @@ impl OcrRuntime {
                 backend.hide_ocr();
             }
             return Ok(());
+        }
+        if business
+            && config.use_vision_model
+            && config.display_mode == VrOcrDisplayMode::Stereo
+            && self
+                .local_detector_checked_at
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5))
+            && let Some(service) = self.service.clone()
+        {
+            self.local_detector_checked_at = Some(std::time::Instant::now());
+            let flag = self.local_detector_ready.clone();
+            tauri::async_runtime::spawn(async move {
+                flag.store(service.has_local_detector().await, Ordering::Release);
+            });
         }
         let input = backend.ocr_input(
             config.hand_gesture_enabled,
@@ -749,7 +929,13 @@ impl OcrRuntime {
                 return Ok(());
             }
             let selection = if let Some(selection) = &self.selection {
-                selection.with_corners(frame.corners)
+                if input.frame_confirming || input.frame_confirmed {
+                    Some(selection.clone())
+                } else {
+                    selection.with_corners(frame.corners).or_else(|| {
+                        Selection::from_corners(frame.corners, frame.head_pose, pid, origin)
+                    })
+                }
             } else {
                 Selection::from_corners(frame.corners, frame.head_pose, pid, origin)
             };
@@ -763,13 +949,19 @@ impl OcrRuntime {
                 }
                 return Ok(());
             };
-            let visible = if self.vision.enabled() {
-                selection.crop_bounds(&eyes[0]).is_some()
-            } else {
+            let left_visible = selection.crop_bounds(&eyes[0]).is_some();
+            let stereo_ocr = config.enabled
+                && config.display_mode == VrOcrDisplayMode::Stereo
+                && (!config.use_vision_model || self.local_detector_ready.load(Ordering::Acquire));
+            let ocr_visible = if stereo_ocr {
                 eyes.iter().all(|eye| selection.crop_bounds(eye).is_some())
+            } else {
+                left_visible
             };
+            let visible =
+                (self.vision.enabled() && left_visible) || (config.enabled && ocr_visible);
             self.selection = Some(selection);
-            self.vision_frame_valid = visible;
+            self.vision_frame_valid = left_visible;
             // Hide an off-screen preview without ending the frame session.
             if !visible {
                 backend.hide_ocr();
@@ -792,6 +984,11 @@ impl OcrRuntime {
                 return Ok(());
             }
             if was_selecting && input.frame_confirmed && config.enabled {
+                if !ocr_visible {
+                    self.invalidate(config);
+                    backend.hide_ocr();
+                    return Ok(());
+                }
                 self.selecting = false;
                 backend.hide_ocr();
                 self.status.state = OcrState::Capturing;
@@ -829,7 +1026,11 @@ impl OcrRuntime {
         if capture_requested {
             backend.hide(OverlayKind::OcrProgress);
             let started = std::time::Instant::now();
-            backend.begin_ocr_capture(config, self.selection.as_ref())?;
+            let capture_config = VrOcrConfig {
+                display_mode: VrOcrDisplayMode::Stereo,
+                ..config.clone()
+            };
+            backend.begin_ocr_capture(&capture_config, self.selection.as_ref())?;
             self.pending_capture = Some(started);
         }
         if let Some(started) = self.pending_capture {
@@ -863,6 +1064,11 @@ impl OcrRuntime {
         self.sync_pipeline();
         while let Some(update) = self.next_current_update() {
             match update {
+                Update::Anchor(id, anchor) if id == self.status.scan_id => {
+                    self.reader_anchor = anchor;
+                    self.reader_anchor_ready = true;
+                    self.reader_dirty = true;
+                }
                 Update::Phase(id, phase) if id == self.status.scan_id => {
                     self.status.state = match phase {
                         Phase::WaitingWorker => OcrState::Recognizing,
@@ -927,10 +1133,79 @@ impl OcrRuntime {
             self.clear();
             return;
         }
-        self.reader.act(action, self.wrist_pages);
+        match action {
+            Action::AnchorWrist => {
+                self.reader_drag = None;
+                self.reader_forced_wrist = true;
+                if let Some(anchor) = &mut self.reader_anchor {
+                    anchor.follow_view = false;
+                    anchor.head_relative = None;
+                }
+            }
+            Action::ToggleFollowView => {
+                if !self.reader_forced_wrist
+                    && let Some(anchor) = &mut self.reader_anchor
+                {
+                    anchor.follow_view = !anchor.follow_view;
+                    anchor.head_relative = if anchor.follow_view {
+                        self.head_pose
+                            .map(|head| transform::compose(transform::inverse(head), anchor.pose))
+                    } else {
+                        None
+                    };
+                }
+            }
+            _ => self.reader.act(action, self.wrist_pages),
+        }
         if self.displayed_at.is_some() {
             self.displayed_at = Some(std::time::Instant::now());
         }
+    }
+
+    fn place_reader(
+        &mut self,
+        backend: &mut Backend,
+        config_wrist: &vrcs_core::VrOcrWristConfig,
+        waiting_anchor: bool,
+    ) -> Result<bool, String> {
+        let placed_world = if let Some(drag) = &self.reader_drag {
+            backend.ensure_ocr_wrist_world(drag.origin, drag.pose, drag.width_m, true)?;
+            true
+        } else if !self.reader_forced_wrist
+            && let Some(anchor) = &mut self.reader_anchor
+        {
+            if let Ok((head, pid, origin)) = backend.ocr_tracking()
+                && pid == anchor.scene_pid
+                && origin == anchor.origin
+            {
+                self.head_pose = Some(head);
+                if anchor.follow_view {
+                    anchor.head_relative = anchor.head_relative.or_else(|| {
+                        Some(transform::compose(transform::inverse(head), anchor.pose))
+                    });
+                    if let Some(rel) = anchor.head_relative {
+                        anchor.pose = transform::compose(head, rel);
+                    }
+                }
+                backend.ensure_ocr_wrist_world(anchor.origin, anchor.pose, anchor.width_m, true)?;
+                true
+            } else {
+                self.reader_anchor = None;
+                self.reader_dirty = true;
+                false
+            }
+        } else {
+            false
+        };
+        if !placed_world {
+            if waiting_anchor {
+                return Ok(false);
+            }
+            if !backend.ensure_ocr_wrist(config_wrist, true)?.available {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn update_wrist(
@@ -939,90 +1214,142 @@ impl OcrRuntime {
         backend: &mut Backend,
         config: &VrOcrConfig,
         subtitle_wrist: &vrcs_core::VrOverlayWristConfig,
+        business: bool,
     ) -> Result<(), String> {
-        let mut view = self.reader.view_with_labels(
-            self.status.state,
-            source_view(config),
-            config.display_mode == VrOcrDisplayMode::Stereo,
-            &self.reader_labels,
-        );
-        let visible = match config.display_mode {
-            VrOcrDisplayMode::Stereo => view.block_count > 0,
-            VrOcrDisplayMode::Wrist => {
-                view.block_count > 0
-                    || matches!(
-                        self.status.state,
-                        OcrState::LoadingModel
-                            | OcrState::Recognizing
-                            | OcrState::Translating
-                            | OcrState::NoText
-                            | OcrState::LowConfidence
-                            | OcrState::Error
-                            | OcrState::TimedOut
-                    )
+        let config_wrist = Self::effective_wrist_config(config, subtitle_wrist);
+        if !business && !self.reader_dirty {
+            if self.wrist_view.is_none() {
+                backend.hide(OverlayKind::OcrWrist);
+                self.status.wrist_state = OcrWristState::Hidden;
+                return Ok(());
             }
-        };
-        if !visible {
-            backend.reset(OverlayKind::OcrWrist);
-            self.wrist_view = None;
-            self.status.wrist_state = OcrWristState::Hidden;
+            if !self.place_reader(backend, &config_wrist, false)? {
+                backend.hide(OverlayKind::OcrWrist);
+                self.status.wrist_state = OcrWristState::DeviceUnavailable;
+                self.status.wrist_error = None;
+                return Ok(());
+            }
+            backend.set_opacity(OverlayKind::OcrWrist, config_wrist.opacity)?;
+            let hovered = super::surface_protocol::reader_hover(self.wrist_hovered);
+            let pressed = self.reader_drag.is_some().then_some(READER_DRAG_REGION);
+            let visible = self.reader_surface.refresh(
+                app,
+                backend,
+                OverlayKind::OcrWrist,
+                Some((hovered, pressed, None)),
+            )?;
+            self.status.wrist_state = if visible {
+                OcrWristState::Visible
+            } else {
+                OcrWristState::Hidden
+            };
+            if visible {
+                backend.show(OverlayKind::OcrWrist)
+            } else {
+                backend.hide(OverlayKind::OcrWrist);
+                Ok(())
+            }
+        } else {
+            self.reader_dirty = false;
+            let mut view = self.reader.view_with_labels(
+                self.status.state,
+                source_view(config),
+                config.display_mode == VrOcrDisplayMode::Stereo,
+                &self.reader_labels,
+            );
+            let visible = match config.display_mode {
+                VrOcrDisplayMode::Stereo => view.block_count > 0,
+                VrOcrDisplayMode::Wrist => {
+                    view.block_count > 0
+                        || matches!(
+                            self.status.state,
+                            OcrState::LoadingModel
+                                | OcrState::Recognizing
+                                | OcrState::Translating
+                                | OcrState::NoText
+                                | OcrState::LowConfidence
+                                | OcrState::Error
+                                | OcrState::TimedOut
+                        )
+                }
+            };
+            if !visible {
+                self.reader_drag = None;
+                backend.reset(OverlayKind::OcrWrist);
+                self.wrist_view = None;
+                self.status.wrist_state = OcrWristState::Hidden;
+                self.status.wrist_error = None;
+                return Ok(());
+            }
+            let waiting_anchor =
+                !self.reader_forced_wrist && !self.reader_anchor_ready && self.task.is_some();
+            if !self.place_reader(backend, &config_wrist, waiting_anchor)? {
+                backend.hide(OverlayKind::OcrWrist);
+                self.status.wrist_state = if waiting_anchor {
+                    OcrWristState::Hidden
+                } else {
+                    OcrWristState::DeviceUnavailable
+                };
+                self.status.wrist_error = None;
+                return Ok(());
+            }
+            if self.reader_drag.is_some() {
+                if let Some(prev) = &self.wrist_view {
+                    view.world_anchored = prev.world_anchored;
+                    view.follow_view = prev.follow_view;
+                }
+            } else {
+                view.world_anchored = !self.reader_forced_wrist && self.reader_anchor.is_some();
+                view.follow_view = !self.reader_forced_wrist
+                    && self.reader_anchor.is_some_and(|anchor| anchor.follow_view);
+            }
+            view.hovered = self.wrist_hovered;
+            let has_blocks = view.block_count > 0;
+            let hovered = super::surface_protocol::reader_hover(view.hovered);
+            let pressed = self.reader_drag.is_some().then_some(READER_DRAG_REGION);
+            let mut reader = view.clone();
+            reader.hovered = None;
+            let dark = app
+                .state::<super::runtime::Manager>()
+                .controls
+                .lock()
+                .map(|hub| hub.dark())
+                .unwrap_or(false);
+            let visible = self.reader_surface.present(
+                app,
+                backend,
+                OverlayKind::OcrWrist,
+                SurfaceView::Reader {
+                    dark,
+                    labels: self.reader_labels.clone(),
+                    reader,
+                    font_size: config_wrist.font_size_px,
+                    opacity: config.background_opacity,
+                },
+                hovered,
+                pressed,
+            )?;
+            self.wrist_buttons.clear();
+            if let Some(layout) = app.state::<SurfaceHub>().layout(SurfaceId::Reader) {
+                self.reader.clamp_page(layout.page_count);
+                self.wrist_pages = layout.page_count;
+                self.wrist_buttons = layout.reader_buttons();
+                self.wrist_view = Some(view);
+            }
+            backend.set_opacity(OverlayKind::OcrWrist, config_wrist.opacity)?;
+            if !visible {
+                backend.hide(OverlayKind::OcrWrist);
+                self.status.wrist_state = OcrWristState::Hidden;
+                return Ok(());
+            }
+            backend.show(OverlayKind::OcrWrist)?;
+            if has_blocks && let Some(feedback) = &mut self.feedback {
+                feedback.displayed();
+            }
+            self.status.wrist_state = OcrWristState::Visible;
             self.status.wrist_error = None;
-            return Ok(());
+            Ok(())
         }
-        let config_wrist = config
-            .wrist
-            .clone()
-            .unwrap_or_else(|| vrcs_core::VrOcrWristConfig::from(subtitle_wrist));
-        if !backend.ensure_ocr_wrist(&config_wrist, true)?.available {
-            self.status.wrist_state = OcrWristState::DeviceUnavailable;
-            self.status.wrist_error = None;
-            return Ok(());
-        }
-        view.hovered = self.wrist_hovered;
-        let has_blocks = view.block_count > 0;
-        let hovered = super::surface_protocol::reader_hover(view.hovered);
-        let mut reader = view.clone();
-        reader.hovered = None;
-        let dark = app
-            .state::<super::runtime::Manager>()
-            .controls
-            .lock()
-            .map(|hub| hub.dark())
-            .unwrap_or(false);
-        let visible = self.reader_surface.present(
-            app,
-            backend,
-            OverlayKind::OcrWrist,
-            SurfaceView::Reader {
-                dark,
-                labels: self.reader_labels.clone(),
-                reader,
-                font_size: config_wrist.font_size_px,
-                opacity: config.background_opacity,
-            },
-            hovered,
-            None,
-        )?;
-        self.wrist_buttons.clear();
-        if let Some(layout) = app.state::<SurfaceHub>().layout(SurfaceId::Reader) {
-            self.reader.clamp_page(layout.page_count);
-            self.wrist_pages = layout.page_count;
-            self.wrist_buttons = layout.reader_buttons();
-            self.wrist_view = Some(view);
-        }
-        backend.set_opacity(OverlayKind::OcrWrist, config_wrist.opacity)?;
-        if !visible {
-            backend.hide(OverlayKind::OcrWrist);
-            self.status.wrist_state = OcrWristState::Hidden;
-            return Ok(());
-        }
-        backend.show(OverlayKind::OcrWrist)?;
-        if has_blocks && let Some(feedback) = &mut self.feedback {
-            feedback.displayed();
-        }
-        self.status.wrist_state = OcrWristState::Visible;
-        self.status.wrist_error = None;
-        Ok(())
     }
 
     fn sync_progress(&mut self) {
@@ -1030,12 +1357,11 @@ impl OcrRuntime {
             return;
         };
         let mut progress = progress.lock().expect("ocr progress lock");
-        let first_stereo_pair = self.blocks.iter().any(Vec::is_empty)
-            && progress.blocks.iter().all(|blocks| !blocks.is_empty());
+        let first_update = self.blocks[0].is_empty() && !progress.blocks[0].is_empty();
         if self
             .last_progress
             .is_some_and(|last| last.elapsed() < std::time::Duration::from_millis(100))
-            && !first_stereo_pair
+            && !first_update
         {
             return;
         }
@@ -1051,7 +1377,7 @@ impl OcrRuntime {
     fn next_current_update(&mut self) -> Option<Update> {
         while let Ok(update) = self.receiver.try_recv() {
             let id = match &update {
-                Update::Phase(id, _) | Update::Finished(id, _) => *id,
+                Update::Anchor(id, _) | Update::Phase(id, _) | Update::Finished(id, _) => *id,
             };
             if id == self.status.scan_id && self.capture.is_some() {
                 return Some(update);
@@ -1060,59 +1386,79 @@ impl OcrRuntime {
         None
     }
 
-    fn result_frame(&mut self, config: &VrOcrConfig) -> Result<Option<OcrPresentation>, String> {
+    fn result_frame(&mut self, config: &VrOcrConfig) -> Result<Vec<OcrPresentation>, String> {
         self.fallback_blocks.clear();
-        if config.display_mode != VrOcrDisplayMode::Stereo || self.blocks.iter().all(Vec::is_empty)
-        {
-            return Ok(None);
+        if config.display_mode != VrOcrDisplayMode::Stereo || self.blocks[0].is_empty() {
+            return Ok(Vec::new());
         }
         let result = if let Some(capture) = &self.source_capture {
-            Some(
-                self.plane_renderer.render(
-                    capture
-                        .eyes
-                        .as_slice()
-                        .try_into()
-                        .map_err(|_| "Missing stereo capture")?,
-                    &self.blocks,
+            if capture.eyes.len() >= 2 {
+                let eyes_arr: &[super::ocr_capture::EyeCapture; 2] = capture
+                    .eyes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| "Missing stereo capture")?;
+                let (presentations, fallback, diagnostics) = self.plane_renderer.render(
+                    eyes_arr,
+                    &self.blocks[0],
                     config.background_opacity,
                     source_view(config),
-                )?,
-            )
+                )?;
+                if !self.debug_dumped {
+                    self.debug_dumped = true;
+                    tracing::debug!(
+                        scan_id = self.status.scan_id,
+                        planes = presentations.len(),
+                        samples = diagnostics.total_samples,
+                        matched = diagnostics.total_matched,
+                        vertical_residual_px = diagnostics.vertical_residual_median_px,
+                        "VR OCR stereo plane fit"
+                    );
+                    dump_debug_capture(
+                        self.status.scan_id,
+                        capture,
+                        diagnostics.vertical_residual_median_px,
+                        presentations.len(),
+                        self.blocks[0].len(),
+                    );
+                }
+                Some((presentations, fallback))
+            } else {
+                None
+            }
         } else {
             None
         };
-        if let Some((plane, fallback)) = result {
+        if let Some((planes, fallback)) = result {
             self.fallback_blocks = fallback;
-            Ok(plane)
+            Ok(planes)
         } else {
             self.fallback_blocks = self.preferred_blocks().to_vec();
-            Ok(None)
+            Ok(Vec::new())
         }
     }
 
-    fn apply_result_layout(&mut self, layout: &SurfaceLayout) -> bool {
-        if self.result_layout == Some(layout.key) {
+    fn apply_result_unplaced(&mut self, unplaced: &[usize]) -> bool {
+        if self.result_unplaced == unplaced {
             return false;
         }
-        let Some(presentation) = &self.result_presentation else {
-            return false;
-        };
-        // Replace browser overflow, preserving the geometry fallback from both eyes.
+        let placed_blocks: Vec<&TranslatedBlock> = self
+            .result_presentations
+            .iter()
+            .flat_map(|p| p.blocks.iter())
+            .collect();
         self.fallback_blocks.retain(|block| {
-            !presentation
-                .blocks
+            !placed_blocks
                 .iter()
                 .any(|placed| placed.source.id == block.source.id)
         });
         self.fallback_blocks.extend(
-            presentation
-                .blocks
-                .iter()
-                .filter(|block| layout.unplaced.contains(&block.source.id))
+            placed_blocks
+                .into_iter()
+                .filter(|block| unplaced.contains(&block.source.id))
                 .cloned(),
         );
-        self.result_layout = Some(layout.key);
+        self.result_unplaced = unplaced.to_vec();
         true
     }
 
@@ -1128,75 +1474,99 @@ impl OcrRuntime {
         }
         if config.display_mode != VrOcrDisplayMode::Stereo || self.capture.is_none() {
             backend.hide_ocr();
-            self.result_presentation = None;
-            self.result_layout = None;
+            self.result_presentations.clear();
+            self.result_unplaced.clear();
             return Ok(std::mem::take(&mut self.result_dirty));
         }
-        // A partial update may contain one eye. Wait before choosing the fallback.
-        if self.result_dirty && self.task.is_some() && self.blocks.iter().any(Vec::is_empty) {
+        if self.result_dirty && self.task.is_some() && self.blocks[0].is_empty() {
             return Ok(false);
         }
         let changed = self.result_dirty;
         if changed {
-            backend.hide(OverlayKind::OcrResult);
-            backend.hide(OverlayKind::OcrFrame);
-            self.result_presentation = self.result_frame(config)?;
-            self.result_layout = None;
+            backend.hide_ocr();
+            self.result_presentations = self.result_frame(config)?;
+            if self.task.is_none() {
+                self.source_capture = self
+                    .source_capture
+                    .as_ref()
+                    .map(|capture| Arc::new(capture.calibration()));
+            }
+            self.result_version = self.result_version.wrapping_add(1).max(1);
+            self.result_unplaced.clear();
             self.result_dirty = false;
         }
-        let Some(presentation) = &self.result_presentation else {
-            backend.hide(OverlayKind::OcrResult);
+        if self.result_presentations.is_empty() {
+            backend.hide_ocr_results_from(0);
             self.status.layout_limited = !self.blocks.iter().all(Vec::is_empty);
             if let Some(summary) = self.summary.clone() {
                 self.complete_status(&summary, !self.fallback_texts().is_empty());
             }
             return Ok(changed);
-        };
+        }
         let origin = self
             .capture
             .as_ref()
             .ok_or("OCR capture is missing")?
             .origin;
-        let plane = presentation
-            .plane
-            .cropped(self.result_surface.output_bounds(), [2048, 2048]);
-        backend.ensure_ocr_plane(OverlayKind::OcrResult, &plane, origin)?;
-        let ready = if business || changed {
-            let dark = app
-                .state::<super::runtime::Manager>()
-                .controls
-                .lock()
-                .map(|hub| hub.dark())
-                .unwrap_or(false);
-            self.result_surface.present(
-                app,
-                backend,
-                OverlayKind::OcrResult,
-                SurfaceView::OcrResult {
-                    dark,
-                    scene: presentation.scene.clone(),
-                },
-                None,
-                None,
-            )?
-        } else {
-            self.result_surface
-                .refresh(app, backend, OverlayKind::OcrResult, None)?
-        };
-        // present can retain the previous texture while the new scene is pending.
-        let layout = app.state::<SurfaceHub>().layout(SurfaceId::OcrResult);
-        let Some(layout) = layout.filter(|_| ready) else {
-            backend.hide(OverlayKind::OcrResult);
-            return Ok(changed);
-        };
-        let plane = presentation
-            .plane
-            .cropped(self.result_surface.output_bounds(), [2048, 2048]);
-        backend.ensure_ocr_plane(OverlayKind::OcrResult, &plane, origin)?;
-        let layout_changed = self.apply_result_layout(&layout);
-        self.status.layout_limited = !self.fallback_blocks.is_empty();
-        backend.set_opacity(OverlayKind::OcrResult, 1.)?;
-        backend.show(OverlayKind::OcrResult)?;
+        let dark = app
+            .state::<super::runtime::Manager>()
+            .controls
+            .lock()
+            .map(|hub| hub.dark())
+            .unwrap_or(false);
+        let need_render = (business || changed)
+            && (self.result_rendered_rev != self.result_version || self.result_dark != dark);
+        let mut layout_changed = false;
+        if need_render {
+            let adapter_index = backend.surface_adapter_index()?;
+            let mut combined_unplaced = Vec::new();
+            let key = SurfaceKey {
+                generation: 1,
+                revision: self.result_version,
+            };
+            for (slot, presentation) in self.result_presentations.iter().enumerate() {
+                if slot >= MAX_OCR_PLANES {
+                    break;
+                }
+                backend.ensure_ocr_result_plane(slot, &presentation.plane, origin)?;
+                let (tw, th) = scene_texture_size(presentation.scene.aspect);
+                let target = self.result_targets[slot]
+                    .get_or_insert_with(|| Rc::new(RefCell::new(frame::Capture::new(tw, th))))
+                    .clone();
+                let (layout, captured) = {
+                    let mut cap = target.borrow_mut();
+                    render_ocr_result_direct(
+                        app,
+                        adapter_index,
+                        &mut cap,
+                        key,
+                        dark,
+                        &presentation.scene,
+                    )?
+                };
+                backend.upload_ocr_result_plane(slot, &captured, target.clone())?;
+                target.borrow_mut().submitted(&captured)?;
+                for id in layout.unplaced {
+                    if !combined_unplaced.contains(&id) {
+                        combined_unplaced.push(id);
+                    }
+                }
+            }
+            let first_display = self.result_rendered_rev != self.result_version;
+            self.result_rendered_rev = self.result_version;
+            self.result_dark = dark;
+            layout_changed = self.apply_result_unplaced(&combined_unplaced) || first_display;
+            self.status.layout_limited = !self.fallback_blocks.is_empty();
+        }
+        for (slot, presentation) in self.result_presentations.iter().enumerate() {
+            if slot >= MAX_OCR_PLANES {
+                break;
+            }
+            backend.ensure_ocr_result_plane(slot, &presentation.plane, origin)?;
+            backend.set_ocr_result_opacity(slot, 1.0)?;
+            backend.show_ocr_result_plane(slot)?;
+        }
+        backend.hide_ocr_results_from(self.result_presentations.len());
         if layout_changed {
             if let Some(feedback) = &mut self.feedback {
                 feedback.plane_displayed(self.status.layout_limited);
@@ -1265,11 +1635,16 @@ impl OcrRuntime {
             scan_started,
         ));
         self.capture = Some(metadata);
-        // Keep stereo calibration and source bounds for spatial results.
-        self.source_capture = (config.display_mode == VrOcrDisplayMode::Stereo)
-            .then(|| Arc::new(capture.calibration()));
+        // Keep stereo capture for epipolar ZNCC refinement; pixels are stripped after final layout.
+        let stereo_planes = config.display_mode == VrOcrDisplayMode::Stereo
+            && (!config.use_vision_model || self.local_detector_ready.load(Ordering::Acquire));
+        self.source_capture = (stereo_planes && capture.eyes.len() >= 2).then(|| capture.clone());
         let id = self.status.scan_id;
         let selection = self.selection.take();
+        self.reader_anchor = None;
+        self.reader_anchor_ready = selection.is_none();
+        self.reader_forced_wrist = false;
+        self.reader_drag = None;
         let sender = self.sender.clone();
         let encoder = self.encoder.clone();
         let completed_blocks = Arc::new(Mutex::new(ScanProgress::new(id)));
@@ -1287,10 +1662,15 @@ impl OcrRuntime {
                     .acquire_owned()
                     .await
                     .map_err(|_| "OCR encoder unavailable")?;
-                let encoding_capture = capture;
+                let encoding_capture = capture.clone();
                 let preparing_settings = settings.clone();
+                let anchor_sender = sender.clone();
                 let (images, crops) = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
+                    let anchor = selection
+                        .as_ref()
+                        .and_then(|sel| compute_vision_anchor(&encoding_capture, sel));
+                    let _ = anchor_sender.try_send(Update::Anchor(id, anchor));
                     prepare_images(
                         &encoding_capture,
                         preparing_settings.ocr(),
@@ -1300,6 +1680,111 @@ impl OcrRuntime {
                 })
                 .await
                 .map_err(|_| "OCR encoding worker failed")??;
+                if settings.ocr().use_vision_model
+                    && settings.ocr().display_mode == VrOcrDisplayMode::Stereo
+                    && !images.is_empty()
+                {
+                    let progress_sender = sender.clone();
+                    let (mut raw_boxes, mut images) = service
+                        .detect_vr_polygons(images, &settings, deadline, move |phase| {
+                            let _ = progress_sender.try_send(Update::Phase(id, phase));
+                        })
+                        .await?;
+                    for (eye_boxes, crop) in raw_boxes.iter_mut().zip(&crops) {
+                        for quad in eye_boxes {
+                            crop.restore(quad);
+                        }
+                    }
+                    if raw_boxes.first().is_none_or(Vec::is_empty) {
+                        let single = images.remove(0);
+                        let progress_sender = sender.clone();
+                        let completed_blocks_inner = saved_blocks.clone();
+                        let pipeline_sender_inner = pipeline_sender.clone();
+                        let result = service
+                            .process_vr_scan_with_progress(
+                                vec![single],
+                                &settings,
+                                id,
+                                deadline,
+                                move |phase| {
+                                    let _ = progress_sender.try_send(Update::Phase(id, phase));
+                                },
+                                move |update| {
+                                    let mut saved =
+                                        completed_blocks_inner.lock().expect("ocr progress lock");
+                                    saved.apply(update);
+                                },
+                                move |snapshot| {
+                                    pipeline_sender_inner.send_replace(Some(snapshot));
+                                },
+                            )
+                            .await?;
+                        return Ok::<_, String>(result);
+                    }
+                    let primary_boxes = &raw_boxes[0];
+                    let groups = group_polygons(primary_boxes);
+                    let crop_groups: Vec<_> = groups
+                        .iter()
+                        .map(|group| vrcs_core::ocr::PolygonGroup {
+                            polygon: crops[0].to_crop_quad(group.polygon),
+                            fragments: group
+                                .fragments
+                                .iter()
+                                .copied()
+                                .map(|quad| crops[0].to_crop_quad(quad))
+                                .collect(),
+                            fragment_indices: group.fragment_indices.clone(),
+                        })
+                        .collect();
+                    let progress_sender = sender.clone();
+                    let pipeline_sender_inner = pipeline_sender.clone();
+                    let marked = service
+                        .process_vr_vision_marked(
+                            images.remove(0),
+                            &crop_groups,
+                            &settings,
+                            id,
+                            deadline,
+                            move |phase| {
+                                let _ = progress_sender.try_send(Update::Phase(id, phase));
+                            },
+                            move |snapshot| {
+                                pipeline_sender_inner.send_replace(Some(snapshot));
+                            },
+                        )
+                        .await?;
+                    let mut left_blocks = Vec::new();
+                    for (group_id, group) in groups.iter().enumerate() {
+                        let Some((source_text, translations)) = marked.get(&group_id) else {
+                            continue;
+                        };
+                        let left_frags: Vec<_> = group
+                            .fragment_indices
+                            .iter()
+                            .enumerate()
+                            .map(|(fi, &pi)| TextBlock {
+                                id: fi,
+                                text: format!("p{pi}"),
+                                confidence: 1.0,
+                                polygon: primary_boxes[pi],
+                            })
+                            .collect();
+                        left_blocks.push(TranslatedBlock {
+                            source: TextBlock {
+                                id: group_id,
+                                text: source_text.clone(),
+                                confidence: 1.0,
+                                polygon: group.polygon,
+                            },
+                            fragments: left_frags,
+                            translations: translations.clone(),
+                        });
+                    }
+                    let blocks = [left_blocks, Vec::new()];
+                    let summary =
+                        ScanSummary::from_blocks(&blocks, source_view(settings.ocr()), false);
+                    return Ok::<_, String>(ScanResult { blocks, summary });
+                }
                 let progress_sender = sender.clone();
                 let completed_crops = &crops;
                 let mut result = service
@@ -1362,68 +1847,43 @@ impl OcrRuntime {
 
 fn prepare_images(
     capture: &StereoCapture,
-    config: &VrOcrConfig,
+    _config: &VrOcrConfig,
     selection: Option<&Selection>,
     scan_id: u64,
 ) -> Result<(Vec<OcrImage>, Vec<CropTransform>), String> {
     let started = std::time::Instant::now();
-    let eye_count = if config.display_mode == VrOcrDisplayMode::Stereo {
-        2
-    } else {
-        1
-    };
-    if capture.eyes.len() < eye_count {
+    let Some(eye) = capture.eyes.first() else {
         return Err("Missing OCR eye capture".into());
-    }
-    let prepare = |index: usize| {
-        let eye_started = std::time::Instant::now();
-        let eye = &capture.eyes[index];
-        let crop = if let Some(selection) = selection {
-            selection.crop(eye)?
-        } else {
-            // The compositor readback has already selected the requested region.
-            center_crop(&eye.image, 1.0)?
-        };
-        let transform = crop.transform();
-        let (width, height) = (crop.image.width, crop.image.height);
-        let data = OcrImageData::Rgba(crop.image.pixels);
-        tracing::debug!(
-            scan_id,
-            eye = index,
-            elapsed_ms = eye_started.elapsed().as_millis() as u64,
-            "OCR eye prepared"
-        );
-        Ok::<_, String>((
-            OcrImage {
-                data,
-                width,
-                height,
-            },
-            transform,
-        ))
     };
-    let prepared = std::thread::scope(|scope| {
-        let right = (eye_count == 2).then(|| scope.spawn(|| prepare(1)));
-        let left = prepare(0);
-        let right = right
-            .map(|worker| {
-                worker
-                    .join()
-                    .map_err(|_| "OCR eye preparation worker failed".to_string())?
-            })
-            .transpose()?;
-        let mut images = vec![left?];
-        if let Some(right) = right {
-            images.push(right);
-        }
-        Ok::<_, String>(images)
-    })?;
+    let eye_started = std::time::Instant::now();
+    let crop = if let Some(selection) = selection {
+        selection.crop(eye)?
+    } else {
+        // The compositor readback has already selected the requested region.
+        center_crop(&eye.image, 1.0)?
+    };
+    let transform = crop.transform();
+    let (width, height) = (crop.image.width, crop.image.height);
+    let data = OcrImageData::Rgba(crop.image.pixels);
+    tracing::debug!(
+        scan_id,
+        eye = 0,
+        elapsed_ms = eye_started.elapsed().as_millis() as u64,
+        "OCR eye prepared"
+    );
     tracing::info!(
         scan_id,
         elapsed_ms = started.elapsed().as_millis() as u64,
         "OCR cropped and encoded"
     );
-    Ok(prepared.into_iter().unzip())
+    Ok((
+        vec![OcrImage {
+            data,
+            width,
+            height,
+        }],
+        vec![transform],
+    ))
 }
 
 fn block_texts(blocks: &[TranslatedBlock]) -> (bool, Vec<String>) {
@@ -1482,6 +1942,7 @@ mod tests {
             available: true,
             gesture_available: false,
             frame: None,
+            frame_confirming: false,
             frame_confirmed: true,
             frame_cancelled: false,
             navigation: vec![],
@@ -1524,6 +1985,7 @@ mod tests {
                     head_pose: super::super::transform::matrix(0., 0., 0., [0.; 3]),
                     origin: SpaceId(1),
                 }),
+                frame_confirming: false,
                 frame_confirmed: confirmed,
                 frame_cancelled: false,
                 navigation: vec![],
@@ -1641,14 +2103,12 @@ mod tests {
         assert_eq!(images.len(), 1);
         assert_eq!(crops.len(), 1);
         assert_eq!((images[0].width, images[0].height), (2, 2));
-        let OcrImageData::Rgba(pixels) = &images[0].data else {
-            panic!("Local recognition requires pixels");
-        };
+        let OcrImageData::Rgba(pixels) = &images[0].data;
         assert_eq!(pixels, &[0; 16]);
     }
 
     #[test]
-    fn stereo_preparation_keeps_eye_order_and_restores_coordinates() {
+    fn stereo_preparation_uses_primary_eye_and_restores_coordinates() {
         let mut capture = capture().as_ref().clone();
         capture.eyes[0].image.pixels = [10, 20, 30, 255].repeat(4);
         capture.eyes[1].image.pixels = [40, 50, 60, 255].repeat(4);
@@ -1657,18 +2117,12 @@ mod tests {
             ..Default::default()
         };
         let (images, crops) = prepare_images(&capture, &config, None, 1).unwrap();
-        assert_eq!(images.len(), 2);
-        for (index, image) in images.iter().enumerate() {
-            let OcrImageData::Rgba(pixels) = &image.data else {
-                panic!("Expected pixels");
-            };
-            assert_eq!(pixels, &capture.eyes[index].image.pixels);
-            let mut polygon = [[0., 0.], [2., 0.], [2., 2.], [0., 2.]];
-            crops[index].restore(&mut polygon);
-            assert_eq!(polygon, [[0., 0.], [2., 0.], [2., 2.], [0., 2.]]);
-        }
-        capture.eyes.truncate(1);
-        assert!(prepare_images(&capture, &config, None, 1).is_err());
+        assert_eq!(images.len(), 1);
+        let OcrImageData::Rgba(pixels) = &images[0].data;
+        assert_eq!(pixels, &capture.eyes[0].image.pixels);
+        let mut polygon = [[0., 0.], [2., 0.], [2., 2.], [0., 2.]];
+        crops[0].restore(&mut polygon);
+        assert_eq!(polygon, [[0., 0.], [2., 0.], [2., 2.], [0., 2.]]);
     }
 
     #[test]
@@ -1798,6 +2252,7 @@ mod tests {
             scene_pid: 1,
             origin: SpaceId(1),
             captured_at: std::time::Instant::now(),
+            motion: Default::default(),
         })
     }
 
@@ -1839,21 +2294,19 @@ mod tests {
     }
 
     #[test]
-    fn first_stereo_pair_is_not_delayed_by_partial_coalescing() {
+    fn first_primary_eye_update_is_not_delayed_by_partial_coalescing() {
         let mut runtime = OcrRuntime::new(None, None);
         runtime.capture = Some(capture().as_ref().into());
         let progress = Arc::new(Mutex::new(ScanProgress::new(runtime.status.scan_id)));
         runtime.progress = Some(progress.clone());
-        for eye in 0..2 {
-            progress.lock().unwrap().apply(BlockUpdate {
-                scan_id: runtime.status.scan_id,
-                eye,
-                target_language: None,
-                block: block(0, "source", None),
-            });
-            runtime.sync_progress();
-        }
-        assert!(runtime.blocks.iter().all(|blocks| !blocks.is_empty()));
+        progress.lock().unwrap().apply(BlockUpdate {
+            scan_id: runtime.status.scan_id,
+            eye: 0,
+            target_language: None,
+            block: block(0, "source", None),
+        });
+        runtime.sync_progress();
+        assert!(!runtime.blocks[0].is_empty());
     }
 
     fn block(id: usize, source: &str, translation: Option<&str>) -> TranslatedBlock {
@@ -1875,25 +2328,16 @@ mod tests {
 
     fn result_fixture() -> (OcrRuntime, VrOcrConfig) {
         let mut runtime = OcrRuntime::new(None, None);
-        let mut eyes = capture().eyes.clone();
-        for (index, eye) in eyes.iter_mut().enumerate() {
-            eye.image = Texture {
-                width: 320,
-                height: 240,
-                pixels: vec![],
-            };
-            eye.eye_to_head =
-                transform::matrix(0., 0., 0., [if index == 0 { -0.03 } else { 0.03 }, 0., 0.]);
-        }
+        let quad = [[92.4, 80.], [232.4, 80.], [232.4, 150.], [92.4, 150.]];
+        let eyes =
+            super::super::ocr_stereo::tests::make_textured_stereo(2.0, [0., 0.], quad, false);
         runtime.source_capture = Some(Arc::new(StereoCapture {
-            eyes,
+            eyes: eyes.to_vec(),
             ..capture().as_ref().clone()
         }));
         let mut left = block(0, "source", Some("VR"));
-        left.source.polygon = [[92.4, 80.], [232.4, 80.], [232.4, 150.], [92.4, 150.]];
-        let mut right = block(7, "source", None);
-        right.source.polygon = left.source.polygon.map(|[x, y]| [x - 4.8, y]);
-        runtime.blocks = [vec![left], vec![right]];
+        left.source.polygon = quad;
+        runtime.blocks = [vec![left], Vec::new()];
         let mut config = VrOcrConfig {
             display_mode: VrOcrDisplayMode::Stereo,
             background_opacity: 0.4,
@@ -1906,8 +2350,10 @@ mod tests {
     #[test]
     fn result_display_keeps_geometry_and_sends_background_to_the_browser() {
         let (mut runtime, config) = result_fixture();
-        let presentation = runtime.result_frame(&config).unwrap().unwrap();
-        assert!((presentation.plane.pose[2][3] + 2.).abs() < 0.01);
+        let presentations = runtime.result_frame(&config).unwrap();
+        assert_eq!(presentations.len(), 1);
+        let presentation = &presentations[0];
+        assert!((presentation.plane.pose[2][3] + 2.).abs() < 0.05);
         assert!(presentation.plane.texel_aspect > 0.);
         assert_eq!(presentation.scene.opacity, 0.4);
         assert_eq!(presentation.scene.blocks.len(), 1);
@@ -1926,117 +2372,26 @@ mod tests {
                     ..config.clone()
                 })
                 .unwrap()
-                .is_none()
+                .is_empty()
         );
         runtime.clear();
-        assert!(runtime.result_frame(&config).unwrap().is_none());
+        assert!(runtime.result_frame(&config).unwrap().is_empty());
     }
 
     #[test]
-    fn cropped_capture_preserves_stereo_overlay_position() {
+    fn uniform_stereo_capture_falls_back_to_wrist_without_duplicating() {
         let (mut runtime, config) = result_fixture();
-        let original = runtime.result_frame(&config).unwrap().unwrap().plane;
-        let capture = Arc::make_mut(runtime.source_capture.as_mut().unwrap());
-        for (index, eye) in capture.eyes.iter_mut().enumerate() {
-            let bounds @ [x, y, right, bottom] = [60, 40, 260, 200];
-            eye.projection = super::super::ocr_capture::crop_projection(
-                eye.projection,
-                [eye.image.width, eye.image.height],
-                bounds,
-            );
-            eye.image.width = right - x;
-            eye.image.height = bottom - y;
-            for block in &mut runtime.blocks[index] {
-                for point in &mut block.source.polygon {
-                    point[0] -= x as f32;
-                    point[1] -= y as f32;
-                }
-            }
-        }
-        let cropped = runtime.result_frame(&config).unwrap().unwrap().plane;
-        for (actual, expected) in cropped
-            .pose
-            .iter()
-            .flatten()
-            .zip(original.pose.iter().flatten())
-        {
-            assert!((actual - expected).abs() < 0.0001, "{actual} != {expected}");
-        }
-        assert!((cropped.width_m - original.width_m).abs() < 0.0001);
-        assert!((cropped.texel_aspect - original.texel_aspect).abs() < 0.0001);
-    }
-
-    #[test]
-    fn result_display_uses_ready_translation_from_either_eye() {
-        let (mut runtime, config) = result_fixture();
-        let left_ready = runtime.result_frame(&config).unwrap().unwrap();
-        runtime.blocks[0][0].translations[0].text = None;
-        runtime.blocks[1][0].translations[0].text = Some("VR".into());
-        let right_ready = runtime.result_frame(&config).unwrap().unwrap();
-        assert!(left_ready.scene == right_ready.scene);
-        assert_eq!(left_ready.plane.pose, right_ready.plane.pose);
-    }
-
-    #[test]
-    fn whole_group_fallback_keeps_unique_text_from_both_eyes_without_a_plane() {
-        for unmatched in [false, true] {
-            let (mut runtime, config) = result_fixture();
-            for (eye, groups) in runtime.blocks.iter_mut().enumerate() {
-                let group = &mut groups[0];
-                let mut first = group.source.clone();
-                first.text = if eye == 1 && unmatched {
-                    "unmatched"
-                } else {
-                    "shared fragment"
-                }
-                .into();
-                let mut second = first.clone();
-                second.id = 1;
-                second.text = format!("eye {eye} fragment");
-                group.fragments = vec![first, second];
-                group.source.id = 0;
-                group.source.text = format!("shared fragment eye {eye} fragment");
-                groups.push(block(
-                    1,
-                    &format!("eye {eye} only"),
-                    Some(&format!("eye {eye} translation")),
-                ));
-            }
-            assert!(runtime.result_frame(&config).unwrap().is_none());
-            let fallback = runtime.reading_blocks(VrOcrDisplayMode::Stereo);
-            assert_eq!(
-                fallback.len(),
-                4,
-                "both complete groups and both single-eye results survive"
-            );
-            assert!(
-                fallback
-                    .iter()
-                    .any(|block| block.source.text == "eye 0 only")
-            );
-            assert!(
-                fallback
-                    .iter()
-                    .any(|block| block.source.text == "eye 1 only")
-            );
-            let ids: std::collections::HashSet<_> =
-                fallback.iter().map(|block| block.source.id).collect();
-            assert_eq!(ids.len(), 4);
-        }
-    }
-
-    #[test]
-    fn result_display_rejects_unmatched_geometry_and_keeps_wrist_translation() {
-        let (mut runtime, config) = result_fixture();
-        runtime.blocks[1][0].source.text = "unmatched".into();
-        assert!(runtime.result_frame(&config).unwrap().is_none());
+        let quad = runtime.blocks[0][0].source.polygon;
+        let eyes = super::super::ocr_stereo::tests::make_textured_stereo(2.0, [0., 0.], quad, true);
+        Arc::make_mut(runtime.source_capture.as_mut().unwrap()).eyes = eyes.to_vec();
+        assert!(runtime.result_frame(&config).unwrap().is_empty());
         assert_eq!(runtime.wrist_texts(), ["VR"]);
     }
 
     #[test]
     fn placed_result_does_not_duplicate_text_on_the_wrist() {
         let (mut runtime, config) = result_fixture();
-        assert!(runtime.result_frame(&config).unwrap().is_some());
+        assert!(!runtime.result_frame(&config).unwrap().is_empty());
         assert!(runtime.fallback_texts().is_empty());
     }
 
@@ -2046,41 +2401,18 @@ mod tests {
         let long = "More text ".repeat(2000);
         let mut extra = block(1, "extra", Some(&long));
         extra.source.polygon = [[92.4, 160.], [232.4, 160.], [232.4, 190.], [92.4, 190.]];
-        let mut other = extra.clone();
-        other.source.id = 8;
-        other.source.polygon = extra.source.polygon.map(|[x, y]| [x - 4.8, y]);
         runtime.blocks[0].push(extra);
-        runtime.blocks[1].push(other);
-        // The right eye has the ready translation; overflow must retain the merged group.
-        runtime.blocks[0][1].translations[0].text = None;
-        runtime.result_presentation = runtime.result_frame(&config).unwrap();
-        assert!(runtime.result_presentation.is_some());
+        runtime.result_presentations = runtime.result_frame(&config).unwrap();
+        assert!(!runtime.result_presentations.is_empty());
         assert!(runtime.fallback_texts().is_empty());
-        let mut layout = SurfaceLayout {
-            key: SurfaceKey {
-                generation: 1,
-                revision: 1,
-            },
-            regions: vec![],
-            menu_bounds: None,
-            panels: vec![],
-            page_count: 1,
-            unplaced: vec![1],
-            capture_bounds: None,
-        };
-        assert!(runtime.apply_result_layout(&layout));
-        assert!(!runtime.apply_result_layout(&layout));
+        assert!(runtime.apply_result_unplaced(&[1]));
+        assert!(!runtime.apply_result_unplaced(&[1]));
         assert_eq!(runtime.fallback_texts().len(), 1);
         assert_eq!(runtime.fallback_texts()[0], long.trim());
-        layout.key.revision += 1;
-        assert!(runtime.apply_result_layout(&layout));
-        assert_eq!(runtime.fallback_texts().len(), 1);
-        layout.key.revision += 1;
-        layout.unplaced.clear();
-        assert!(runtime.apply_result_layout(&layout));
+        assert!(runtime.apply_result_unplaced(&[]));
         assert!(runtime.fallback_texts().is_empty());
         runtime.clear();
-        assert!(runtime.result_presentation.is_none());
+        assert!(runtime.result_presentations.is_empty());
     }
 
     #[test]
@@ -2347,5 +2679,52 @@ mod tests {
         let mut invalid = moved;
         invalid[0][0] = f32::NAN;
         assert!(!tracking_valid(&reference, invalid, 1, SpaceId(1)));
+    }
+
+    #[test]
+    fn ocr_reader_world_anchor_follow_view_wrist_and_drag_rules() {
+        let mut runtime = OcrRuntime::new(None, None);
+        let now = std::time::Instant::now();
+        runtime.displayed_at = Some(now - std::time::Duration::from_secs(20));
+        runtime.head_pose = Some(transform::matrix(0., 0., 0., [0., 1.6, 0.]));
+        runtime.reader_anchor = Some(VisionAnchor {
+            origin: SpaceId(1),
+            scene_pid: 1,
+            pose: transform::matrix(0., 0., 0., [0.2, 1.4, -1.0]),
+            width_m: 0.45,
+            depth_m: 1.0,
+            stereo_measured: true,
+            follow_view: false,
+            head_relative: None,
+        });
+        runtime.reader_anchor_ready = true;
+        assert!(!runtime.needs_fast_tick());
+
+        runtime.reading_action(Action::ToggleFollowView);
+        assert!(runtime.reader_anchor.unwrap().follow_view);
+        assert!(runtime.reader_anchor.unwrap().head_relative.is_some());
+        assert!(runtime.needs_fast_tick());
+
+        runtime.reading_action(Action::AnchorWrist);
+        assert!(runtime.reader_forced_wrist);
+        assert!(!runtime.reader_anchor.unwrap().follow_view);
+        assert!(runtime.reader_anchor.unwrap().head_relative.is_none());
+        assert!(!runtime.needs_fast_tick());
+
+        let ctrl = transform::matrix(0., 0., 0., [0.3, 1.2, -0.4]);
+        let panel = transform::matrix(0., 0., 0., [0.0, 1.4, -1.0]);
+        runtime.reader_grab_start(2, ctrl, panel, SpaceId(1), 1, 0.45);
+        assert!(runtime.reader_dragging());
+        assert!(runtime.needs_fast_tick());
+        assert!(!runtime.expired(now, 15.0));
+
+        let moved_ctrl = transform::matrix(0., 0., 0., [0.5, 1.2, -0.4]);
+        runtime.reader_grab_move(2, moved_ctrl);
+        runtime.reader_grab_release(2);
+        assert!(!runtime.reader_dragging());
+        assert!(!runtime.reader_forced_wrist);
+        assert!(runtime.reader_anchor_ready);
+        let anchor = runtime.reader_anchor.unwrap();
+        assert!((anchor.pose[0][3] - 0.2).abs() < 1e-4);
     }
 }

@@ -240,8 +240,13 @@ function selfTest(binary, cwd) {
 }
 function configureLinuxBundles(config, stageLib, { preview: isPreview = false } = {}) {
   const mapped = Object.fromEntries(readdirSync(stageLib).map((name) => [`/usr/lib/vrcs/${name}`, join(stageLib, name)]));
+  const licenseFiles = {
+    "/usr/share/licenses/vrcs/LICENSE": resolve("LICENSE"),
+    "/usr/share/licenses/vrcs/THIRD_PARTY_NOTICES.md": resolve("docs/THIRD_PARTY_NOTICES.md"),
+  };
   const systemFiles = {
     ...mapped,
+    ...licenseFiles,
     "/usr/share/polkit-1/actions/app.vrcs.network-capture.policy": resolve("packaging/linux/app.vrcs.network-capture.policy"),
   };
   config.bundle.linux.deb = {
@@ -259,7 +264,11 @@ function configureLinuxBundles(config, stageLib, { preview: isPreview = false } 
   };
   config.bundle.linux.appimage = {
     ...config.bundle.linux.appimage,
-    files: Object.fromEntries(readdirSync(stageLib).map((name) => [`usr/lib/vrcs/${name}`, join(stageLib, name)])),
+    files: {
+      ...Object.fromEntries(readdirSync(stageLib).map((name) => [`usr/lib/vrcs/${name}`, join(stageLib, name)])),
+      "usr/share/licenses/vrcs/LICENSE": resolve("LICENSE"),
+      "usr/share/licenses/vrcs/THIRD_PARTY_NOTICES.md": resolve("docs/THIRD_PARTY_NOTICES.md"),
+    },
   };
 }
 function verifyRpmMetadata(rpmPath) {
@@ -419,7 +428,7 @@ try {
         const extracted = join(verifyRoot, `extracted-${pkgChannel}`);
         mkdirSync(extracted, { recursive: true });
         await bundleAndCollectAsync({ config, sourceBin: verifyBin, channel: pkgChannel, outputPath: pkgPath, debug: true });
-        verifyBundledPackage({ channel: pkgChannel, pkgPath, extracted, runSelfTest: false, alreadyValidated: false, alreadyExtracted: false });
+        verifyBundledPackage({ channel: pkgChannel, pkgPath, extracted, runSelfTest: pkgChannel === "deb", alreadyValidated: false, alreadyExtracted: false });
       }));
     }
   } else {

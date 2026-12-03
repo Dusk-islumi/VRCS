@@ -49,6 +49,12 @@ impl BusinessClock {
     }
 }
 
+pub(super) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(any(windows, linux_vr))]
 pub(super) fn dispatch_control(
     app: &AppHandle,
@@ -56,15 +62,11 @@ pub(super) fn dispatch_control(
     source: ControlSource,
     action: ControlAction,
 ) {
-    let request = controls
-        .lock()
-        .ok()
-        .and_then(|mut hub| hub.begin(source, action));
+    let request = lock_unpoisoned(controls).begin(source, action);
     if let Some(request) = request
         && let Err(error) = app.emit_to("main", super::control_protocol::REQUEST_EVENT, &request)
-        && let Ok(mut hub) = controls.lock()
     {
-        hub.finish(&request, Some(error.to_string()));
+        lock_unpoisoned(controls).finish(&request, Some(error.to_string()));
     }
 }
 
@@ -76,15 +78,11 @@ pub(super) fn dispatch_player_display(
     expected: (u32, u32),
     action: super::player_display::Action,
 ) {
-    let request = controls
-        .lock()
-        .ok()
-        .and_then(|mut hub| hub.begin_player_display(source, expected, action));
+    let request = lock_unpoisoned(controls).begin_player_display(source, expected, action);
     if let Some(request) = request
         && let Err(error) = app.emit_to("main", super::player_display::REQUEST_EVENT, &request)
-        && let Ok(mut hub) = controls.lock()
     {
-        hub.finish_player_display(&request, Some(error.to_string()));
+        lock_unpoisoned(controls).finish_player_display(&request, Some(error.to_string()));
     }
 }
 
@@ -218,12 +216,13 @@ pub struct Manager {
     app: AppHandle,
     pub(super) controls: Arc<Mutex<ControlHub>>,
     pub(super) placement: Arc<Mutex<Placement>>,
+    pub(super) layout_edit: Arc<Mutex<super::layout_edit::LayoutEditSession>>,
     status: Arc<Mutex<VrOverlayStatus>>,
     event_sender: Mutex<Option<SyncSender<PresentationEvent>>>,
     pending_control: Arc<Mutex<PendingControl>>,
     latest_config: Arc<Mutex<Option<(VrOverlayConfig, VrOcrConfig)>>>,
     latest_dashboard: Arc<Mutex<Option<Arc<DashboardViewModel>>>>,
-    stopping: Arc<AtomicBool>,
+    stopping: Mutex<Option<Arc<AtomicBool>>>,
     wakeup: Arc<AtomicBool>,
     worker_thread: Arc<Mutex<Option<std::thread::Thread>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -233,27 +232,25 @@ pub struct Manager {
 impl Manager {
     #[cfg(all(windows, debug_assertions, feature = "vr-preview"))]
     pub(super) fn preview_view(&self) -> Option<DashboardViewModel> {
-        self.latest_dashboard.lock().ok()?.as_deref().cloned()
+        lock_unpoisoned(&self.latest_dashboard).as_deref().cloned()
     }
     pub fn revoke_controls(&self) {
-        if let Ok(mut hub) = self.controls.lock() {
-            hub.revoke();
-        }
-        if let Ok(mut placement) = self.placement.lock() {
-            placement.cancel();
-        }
+        lock_unpoisoned(&self.controls).revoke();
+        lock_unpoisoned(&self.placement).cancel();
+        lock_unpoisoned(&self.layout_edit).cancel();
     }
     pub fn new(app: AppHandle) -> Self {
         Self {
             app,
             controls: Arc::new(Mutex::new(ControlHub::default())),
             placement: Arc::new(Mutex::new(Placement::default())),
+            layout_edit: Arc::new(Mutex::new(super::layout_edit::LayoutEditSession::default())),
             status: Arc::new(Mutex::new(VrOverlayStatus::initial())),
             event_sender: Mutex::new(None),
             pending_control: Arc::new(Mutex::new(PendingControl::default())),
             latest_config: Arc::new(Mutex::new(None)),
             latest_dashboard: Arc::new(Mutex::new(None)),
-            stopping: Arc::new(AtomicBool::new(false)),
+            stopping: Mutex::new(None),
             wakeup: Arc::new(AtomicBool::new(false)),
             worker_thread: Arc::new(Mutex::new(None)),
             worker: Mutex::new(None),
@@ -266,10 +263,7 @@ impl Manager {
     }
 
     pub fn status(&self) -> Result<VrOverlayStatus, String> {
-        self.status
-            .lock()
-            .map(|status| status.clone())
-            .map_err(|error| error.to_string())
+        Ok(lock_unpoisoned(&self.status).clone())
     }
 
     pub fn open_ocr_bindings(&self) -> Result<(), String> {
@@ -281,10 +275,7 @@ impl Manager {
     }
 
     pub fn update_dashboard(&self, view: DashboardViewModel) -> Result<(), String> {
-        *self
-            .latest_dashboard
-            .lock()
-            .map_err(|error| error.to_string())? = Some(Arc::new(view));
+        *lock_unpoisoned(&self.latest_dashboard) = Some(Arc::new(view));
         Ok(())
     }
 
@@ -304,7 +295,8 @@ impl Manager {
         self.stop();
         let initial_config = config.borrow().clone();
         let (event_sender, event_receiver) = mpsc::sync_channel(EVENT_QUEUE_CAPACITY);
-        self.stopping.store(false, Ordering::Release);
+        let stopping = Arc::new(AtomicBool::new(false));
+        *lock_unpoisoned(&self.stopping) = Some(stopping.clone());
 
         let app = self.app.clone();
         let status = self.status.clone();
@@ -313,7 +305,7 @@ impl Manager {
         let latest_dashboard = self.latest_dashboard.clone();
         let controls = self.controls.clone();
         let placement = self.placement.clone();
-        let stopping = self.stopping.clone();
+        let layout_edit = self.layout_edit.clone();
         let wakeup = self.wakeup.clone();
         self.wakeup.store(false, Ordering::Release);
         let worker = std::thread::Builder::new()
@@ -328,6 +320,7 @@ impl Manager {
                     latest_dashboard,
                     controls,
                     placement,
+                    layout_edit,
                     stopping,
                     wakeup,
                     initial_config,
@@ -337,15 +330,9 @@ impl Manager {
                 )
             })
             .map_err(|error| format!("Failed to start VR Overlay thread: {error}"))?;
-        *self
-            .worker_thread
-            .lock()
-            .map_err(|error| error.to_string())? = Some(worker.thread().clone());
-        *self
-            .event_sender
-            .lock()
-            .map_err(|error| error.to_string())? = Some(event_sender.clone());
-        *self.worker.lock().map_err(|error| error.to_string())? = Some(worker);
+        *lock_unpoisoned(&self.worker_thread) = Some(worker.thread().clone());
+        *lock_unpoisoned(&self.event_sender) = Some(event_sender.clone());
+        *lock_unpoisoned(&self.worker) = Some(worker);
 
         let event_bridge = tauri::async_runtime::spawn(async move {
             let mut dropped = 0_u64;
@@ -382,20 +369,11 @@ impl Manager {
         let config_bridge = tauri::async_runtime::spawn(async move {
             while config.changed().await.is_ok() {
                 let next = config.borrow().clone();
-                match latest_config.lock() {
-                    Ok(mut pending) => {
-                        *pending = Some(next);
-                        wake_worker_thread(&wakeup, &worker_thread);
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "VR Overlay config lock poisoned");
-                        break;
-                    }
-                }
+                *lock_unpoisoned(&latest_config) = Some(next);
+                wake_worker_thread(&wakeup, &worker_thread);
             }
         });
-        *self.bridges.lock().map_err(|error| error.to_string())? =
-            vec![event_bridge, config_bridge];
+        *lock_unpoisoned(&self.bridges) = vec![event_bridge, config_bridge];
         Ok(())
     }
 
@@ -414,29 +392,25 @@ impl Manager {
         })
     }
 
-    pub fn stop(&self) {
-        if let Ok(mut bridges) = self.bridges.lock() {
-            for task in bridges.drain(..) {
-                task.abort();
-            }
+    pub fn stop(&self) -> bool {
+        for task in lock_unpoisoned(&self.bridges).drain(..) {
+            task.abort();
         }
-        self.stopping.store(true, Ordering::Release);
+        if let Some(stopping) = lock_unpoisoned(&self.stopping).take() {
+            stopping.store(true, Ordering::Release);
+        }
         self.wake_worker();
-        if let Ok(mut sender) = self.event_sender.lock() {
-            sender.take();
-        }
-        if let Ok(mut control) = self.pending_control.lock() {
-            *control = PendingControl::default();
-        }
-        if let Ok(mut config) = self.latest_config.lock() {
-            config.take();
-        }
-        let worker = self.worker.lock().ok().and_then(|mut worker| worker.take());
+        lock_unpoisoned(&self.event_sender).take();
+        *lock_unpoisoned(&self.pending_control) = PendingControl::default();
+        lock_unpoisoned(&self.latest_config).take();
+        let worker = lock_unpoisoned(&self.worker).take();
+        let mut stopped_cleanly = true;
         if let Some(worker) = worker {
             // A running OpenXR session can block the worker in `xrWaitFrame`
-            // when the headset stops delivering frames. Do not hold the caller
-            // (and the window close) hostage; the thread still tears itself
-            // down once the wait returns.
+            // when the headset stops delivering frames. Give shutdown a brief
+            // grace window so native host teardown runs after the worker exits,
+            // without holding the caller hostage if the runtime stays hung.
+            let timeout = Duration::from_secs(if cfg!(linux_vr) { 2 } else { 5 });
             let (done, wait) = mpsc::channel();
             let reaper = std::thread::Builder::new()
                 .name("vrcs-vr-overlay-join".into())
@@ -447,30 +421,27 @@ impl Manager {
                     let _ = done.send(());
                 });
             match reaper {
-                Ok(_) if wait.recv_timeout(Duration::from_secs(1)).is_err() => {
+                Ok(_) if wait.recv_timeout(timeout).is_err() => {
                     tracing::warn!("VR Overlay worker is blocked; detaching it");
+                    stopped_cleanly = false;
                 }
                 Ok(_) => {}
-                Err(error) => tracing::warn!(%error, "VR Overlay join thread failed"),
+                Err(error) => {
+                    tracing::warn!(%error, "VR Overlay join thread failed");
+                    stopped_cleanly = false;
+                }
             }
         }
-        if let Ok(mut thread) = self.worker_thread.lock() {
-            thread.take();
-        }
+        lock_unpoisoned(&self.worker_thread).take();
+        stopped_cleanly
     }
 
     fn update_control(&self, update: impl FnOnce(&mut PendingControl)) -> Result<(), String> {
-        let sender = self
-            .event_sender
-            .lock()
-            .map_err(|error| error.to_string())?;
+        let sender = lock_unpoisoned(&self.event_sender);
         if sender.is_none() {
             return Err("VR Overlay is waiting for Core startup".into());
         }
-        let mut control = self
-            .pending_control
-            .lock()
-            .map_err(|error| error.to_string())?;
+        let mut control = lock_unpoisoned(&self.pending_control);
         update(&mut control);
         drop(control);
         drop(sender);
@@ -481,9 +452,7 @@ impl Manager {
 
 fn wake_worker_thread(wakeup: &AtomicBool, worker_thread: &Mutex<Option<std::thread::Thread>>) {
     wakeup.store(true, Ordering::Release);
-    if let Ok(guard) = worker_thread.lock()
-        && let Some(thread) = guard.as_ref()
-    {
+    if let Some(thread) = lock_unpoisoned(worker_thread).as_ref() {
         thread.unpark();
     }
 }
@@ -505,9 +474,11 @@ struct HeadsetPublishCache {
     headset_revision: u64,
     config_revision: u64,
     dashboard_revision: u64,
+    edit_revision: u64,
+    edit_active: bool,
     sample: bool,
     dark: bool,
-    draft: Option<String>,
+    draft: Option<(String, String)>,
     notice: Option<String>,
     notice_error: bool,
     frame_opacity: Option<f32>,
@@ -519,6 +490,8 @@ struct DialoguePublishCache {
     wrist_revision: u64,
     config_revision: u64,
     dashboard_revision: u64,
+    edit_revision: u64,
+    edit_active: bool,
     controls_version: u64,
     sample: bool,
     notice: Option<String>,
@@ -544,6 +517,9 @@ struct WorkerState {
     controls: Arc<Mutex<ControlHub>>,
     #[cfg(any(windows, linux_vr))]
     ui: super::ui_runtime::UiRuntime,
+    layout_edit: Arc<Mutex<super::layout_edit::LayoutEditSession>>,
+    #[cfg(any(windows, linux_vr))]
+    edit_toolbar_surface: super::surface::SurfaceRenderer,
     #[cfg(any(windows, linux_vr))]
     dialogue_policy: u64,
     #[cfg(any(windows, linux_vr))]
@@ -601,6 +577,8 @@ impl WorkerState {
     #[cfg(any(windows, linux_vr))]
     fn reset_ui(&mut self) {
         self.ui.reset();
+        #[cfg(any(windows, linux_vr))]
+        self.edit_toolbar_surface.reset();
         #[cfg(any(windows, linux_vr))]
         self.player_audio.reset();
         self.dialogue_cache = None;
@@ -823,6 +801,7 @@ fn evaluate_probe(
 }
 
 fn reset_detached_state(state: &mut WorkerState) {
+    lock_unpoisoned(&state.layout_edit).cancel_grab();
     if let Some(mut backend) = state.backend.take() {
         backend.hide_all();
         if state.config.backend == "auto" {
@@ -918,6 +897,7 @@ fn worker_loop(
     latest_dashboard: Arc<Mutex<Option<Arc<DashboardViewModel>>>>,
     controls: Arc<Mutex<ControlHub>>,
     placement: Arc<Mutex<Placement>>,
+    layout_edit: Arc<Mutex<super::layout_edit::LayoutEditSession>>,
     stopping: Arc<AtomicBool>,
     wakeup: Arc<AtomicBool>,
     config: (VrOverlayConfig, VrOcrConfig),
@@ -943,7 +923,7 @@ fn worker_loop(
     };
     let (config, ocr_config) = config;
     let (mut headset, mut wrist) = (HeadsetPresentation::default(), WristPresentation::default());
-    // Send uncapped candidates: the WebViews share the desktop visibility
+    // Send uncapped candidates: the overlay UI views share the desktop visibility
     // policy and apply player/history limits after filtering original text.
     headset.set_player_limit(Some(0));
     wrist.set_player_limit(Some(0));
@@ -951,7 +931,12 @@ fn worker_loop(
         caption_status: Default::default(),
         controls,
         #[cfg(any(windows, linux_vr))]
-        ui: super::ui_runtime::UiRuntime::new(placement),
+        ui: super::ui_runtime::UiRuntime::new(placement, layout_edit.clone()),
+        layout_edit,
+        #[cfg(any(windows, linux_vr))]
+        edit_toolbar_surface: super::surface::SurfaceRenderer::new(
+            super::surface_protocol::SurfaceId::EditToolbar,
+        ),
         #[cfg(any(windows, linux_vr))]
         dialogue_policy: 1,
         #[cfg(any(windows, linux_vr))]
@@ -1032,6 +1017,10 @@ fn worker_loop(
                 .stop(&app, state.backend.as_mut(), OverlayKind::Dashboard);
             #[cfg(any(windows, linux_vr))]
             state.ui.stop_surfaces(&app, state.backend.as_mut());
+            #[cfg(any(windows, linux_vr))]
+            state
+                .edit_toolbar_surface
+                .stop(&app, state.backend.as_mut(), OverlayKind::EditToolbar);
             #[cfg(any(windows, linux_vr))]
             state
                 .player_audio
@@ -1159,9 +1148,8 @@ fn worker_loop(
         #[cfg(any(windows, linux_vr))]
         let mut placement_mode = None;
         if business {
-            if let Ok(mut pending) = latest_config.lock()
-                && let Some((config, ocr_config)) = pending.take()
-            {
+            let pending_config = lock_unpoisoned(&latest_config).take();
+            if let Some((config, ocr_config)) = pending_config {
                 #[cfg(any(windows, linux_vr))]
                 if state.config != config {
                     state.config_revision = state.config_revision.wrapping_add(1);
@@ -1173,7 +1161,10 @@ fn worker_loop(
                     state.dialogue_policy += 1;
                 }
                 #[cfg(windows)]
-                if state.ocr_config != ocr_config && !state.ocr.vision.visible() {
+                if state.ocr_config != ocr_config
+                    && !state.ocr.vision.visible()
+                    && !state.ocr.vision.busy()
+                {
                     state.ocr.clear();
                 }
                 state.wrist.set_max_entries(config.wrist.max_entries);
@@ -1213,8 +1204,8 @@ fn worker_loop(
                 }
                 state.ocr_config = ocr_config;
             }
-            if let Ok(mut pending) = latest_dashboard.lock()
-                && let Some(view) = pending.take()
+            let pending_dashboard = lock_unpoisoned(&latest_dashboard).take();
+            if let Some(view) = pending_dashboard
                 && state.dashboard_view.as_ref() != Some(&view)
             {
                 #[cfg(any(windows, linux_vr))]
@@ -1229,6 +1220,7 @@ fn worker_loop(
                     previous.caption_visibility != view.caption_visibility
                         || previous.max_visible_players != view.max_visible_players
                         || previous.labels.captions != view.labels.captions
+                        || previous.labels.wrist_reader != view.labels.wrist_reader
                 }) {
                     state.dashboard_caption_revision =
                         state.dashboard_caption_revision.wrapping_add(1);
@@ -1243,11 +1235,14 @@ fn worker_loop(
                 state
                     .caption_status
                     .update(view.caption_notice.clone(), Instant::now());
+                #[cfg(any(windows, linux_vr))]
+                app.state::<super::surface::SurfaceHub>()
+                    .set_locale(&view.locale);
                 state.dashboard.update_view(&view);
                 state.dashboard_view = Some(view);
             }
-            if let Ok(mut pending) = pending_control.lock() {
-                let control = std::mem::take(&mut *pending);
+            let control = std::mem::take(&mut *lock_unpoisoned(&pending_control));
+            {
                 #[cfg(any(windows, linux_vr))]
                 {
                     placement_mode = control.placement_mode;
@@ -1270,8 +1265,6 @@ fn worker_loop(
                     state.reset_ui();
                     state.reset_headset();
                     state.reset_dashboard();
-                    #[cfg(any(windows, linux_vr))]
-                    app.state::<super::surface::SurfaceHub>().retry(&app);
                     state.next_reconnect = Instant::now();
                     state.next_probe = Instant::now();
                     state.probe_ready = false;
@@ -1342,6 +1335,11 @@ fn worker_loop(
             state
                 .headset_surface
                 .finish_tick(&app, state.backend.as_mut(), OverlayKind::Headset);
+            state.edit_toolbar_surface.finish_tick(
+                &app,
+                state.backend.as_mut(),
+                OverlayKind::EditToolbar,
+            );
             state.ui.finish_surfaces(&app, state.backend.as_mut());
             state.dashboard_surface.finish_tick(
                 &app,
@@ -1353,14 +1351,7 @@ fn worker_loop(
                 .finish_surfaces(&app, state.backend.as_mut());
             #[cfg(windows)]
             state.ocr.finish_surfaces(&app, state.backend.as_mut());
-            if state.backend.is_some() {
-                state.surfaces_dormant = false;
-            } else if !app
-                .state::<super::surface::SurfaceHub>()
-                .needs_surface_maintenance()
-            {
-                state.surfaces_dormant = true;
-            }
+            state.surfaces_dormant = state.backend.is_none();
         }
         if business {
             #[cfg(windows)]
@@ -1368,18 +1359,16 @@ fn worker_loop(
                 status.ocr = state.ocr.status.clone();
             }
             update_status(&app, &shared_status, &status);
-            if let Ok(mut hub) = state.controls.lock() {
-                let ready = |resource: &ResourceState| {
-                    matches!(
-                        resource,
-                        ResourceState::ReadyHidden | ResourceState::Visible | ResourceState::Fading
-                    )
-                };
-                hub.set_overlay_effective(
-                    status.state == RuntimeState::Ready && ready(&status.wrist.state),
-                    status.state == RuntimeState::Ready && ready(&status.headset.state),
-                );
-            }
+            let ready = |resource: &ResourceState| {
+                matches!(
+                    resource,
+                    ResourceState::ReadyHidden | ResourceState::Visible | ResourceState::Fading
+                )
+            };
+            lock_unpoisoned(&state.controls).set_overlay_effective(
+                status.state == RuntimeState::Ready && ready(&status.wrist.state),
+                status.state == RuntimeState::Ready && ready(&status.headset.state),
+            );
         }
         #[cfg(any(windows, linux_vr))]
         let ui_active = state.backend.is_some()
@@ -1442,6 +1431,7 @@ fn worker_loop(
             #[cfg(any(windows, linux_vr))]
             {
                 state.headset_surface.confirm_frame(&app, accepted);
+                state.edit_toolbar_surface.confirm_frame(&app, accepted);
                 state.dashboard_surface.confirm_frame(&app, accepted);
                 state.ui.confirm_frames(&app, accepted);
                 state.player_audio.confirm_frames(&app, accepted);
@@ -1460,6 +1450,7 @@ fn recover_from_panic(state: &mut WorkerState, status: &mut VrOverlayStatus) {
     }
     #[cfg(linux_vr)]
     state.reset_ui();
+    lock_unpoisoned(&state.layout_edit).cancel_grab();
     state.backend = None;
     if state.config.backend == "auto" {
         state.selected_backend = None;
@@ -1640,6 +1631,10 @@ fn tick(
                 }
                 let kind = backend.kind();
                 state.selected_backend = Some(kind);
+                #[cfg(windows)]
+                if let Ok(idx) = backend.surface_adapter_index() {
+                    super::surface::warm_gpu(idx);
+                }
                 state.backend = Some(backend);
                 state.last_connect_error = None;
                 state.probe_incompatibility = None;
@@ -1765,6 +1760,30 @@ fn tick(
     let modal = state
         .player_audio
         .tick(app, &mut backend, &state.controls, business);
+    #[cfg(any(windows, linux_vr))]
+    let (edit_active, menu_edit_overlay) = {
+        let head = backend.ocr_tracking().ok().map(|t| t.0);
+        let dash_open = backend.system_dashboard_visible();
+        let mut edit = lock_unpoisoned(&state.layout_edit);
+        edit.on_dashboard_visibility(dash_open, head);
+        state.dashboard.ui.edit_active = edit.is_active();
+        state.dashboard.ui.edit_waiting_close = matches!(
+            edit.phase,
+            super::layout_edit::EditPhase::WaitingForDashboardClose
+        );
+        state.dashboard.ui.edit_dirty = edit.is_dirty();
+        state.dashboard.ui.edit_saving = edit.is_saving();
+        state.dashboard.ui.edit_error = edit.error.clone();
+        let labels = state
+            .dashboard_view
+            .as_ref()
+            .map(|view| view.labels.clone())
+            .unwrap_or_default();
+        (
+            edit.is_active(),
+            edit.surface_overlay(super::layout_edit::EditTarget::WristMenu, &labels),
+        )
+    };
     #[cfg(windows)]
     {
         if let Err(error) = state.ocr.prepare_input(&mut backend) {
@@ -1776,7 +1795,7 @@ fn tick(
         }
         let tick = super::ui_runtime::UiTick {
             reader_revision: state.ocr.input_revision(),
-            content_owns_input: state.ocr.owns_input() || modal,
+            content_owns_input: !edit_active && (state.ocr.owns_input() || modal),
             business,
             dialogue_sample: state.wrist_sample,
             dialogue_content_active: state.wrist_sample
@@ -1786,33 +1805,51 @@ fn tick(
                         .idle_expired(Instant::now(), &state.config.wrist)
                 || active_caption_notice(state, Instant::now()).0.is_some(),
             dialogue_retention: dialogue_retention(state),
+            menu_edit_overlay,
         };
         let (events, focused) =
             state
                 .ui
                 .tick_with_cadence(app, &mut backend, &state.config, &state.controls, tick);
-        state.ocr.pointer_input(events, focused || modal);
-        if business {
-            state.player_progress = state
-                .controls
-                .lock()
-                .ok()
-                .and_then(|hub| hub.player_audio().progress.clone());
+        if edit_active {
+            let ocr_active = state.ocr.owns_input()
+                || state.ocr.vision.visible()
+                || state.ocr.needs_fast_tick()
+                || [
+                    OverlayKind::OcrWrist,
+                    OverlayKind::OcrProgress,
+                    OverlayKind::OcrFrame,
+                ]
+                .into_iter()
+                .any(|kind| backend.visible(kind))
+                || backend.any_ocr_result_visible();
+            if ocr_active {
+                state.ocr.clear();
+                backend.hide_ocr();
+            }
+        } else {
+            state.ocr.pointer_input(events, focused || modal);
+            if business {
+                state.player_progress = lock_unpoisoned(&state.controls)
+                    .player_audio()
+                    .progress
+                    .clone();
+            }
+            state.ocr.tick_with_cadence(
+                app,
+                &mut backend,
+                &state.ocr_config,
+                &state.config.wrist,
+                state.player_progress.as_ref(),
+                business,
+            );
         }
-        state.ocr.tick_with_cadence(
-            app,
-            &mut backend,
-            &state.ocr_config,
-            &state.config.wrist,
-            state.player_progress.as_ref(),
-            business,
-        );
     }
     #[cfg(linux_vr)]
     {
         let tick = super::ui_runtime::UiTick {
             reader_revision: 0,
-            content_owns_input: modal,
+            content_owns_input: !edit_active && modal,
             business,
             dialogue_sample: state.wrist_sample,
             dialogue_content_active: state.wrist_sample
@@ -1822,12 +1859,17 @@ fn tick(
                         .idle_expired(Instant::now(), &state.config.wrist)
                 || active_caption_notice(state, Instant::now()).0.is_some(),
             dialogue_retention: dialogue_retention(state),
+            menu_edit_overlay,
         };
         let _ = state
             .ui
             .tick_with_cadence(app, &mut backend, &state.config, &state.controls, tick);
     }
-    if business {
+    #[cfg(any(windows, linux_vr))]
+    let edit_active = lock_unpoisoned(&state.layout_edit).is_active();
+    #[cfg(not(any(windows, linux_vr)))]
+    let edit_active = false;
+    if business || edit_active {
         update_headset(app, state, status, &mut backend);
         update_wrist(app, state, status, &mut backend);
     } else {
@@ -1871,20 +1913,12 @@ fn tick(
             refresh_wrist(app, state, status, &mut backend);
         }
     }
+    #[cfg(any(windows, linux_vr))]
+    update_edit_toolbar(app, state, &mut backend);
     update_dashboard(app, state, status, &mut backend, business);
     let headset_failed =
         state.config.headset.enabled && status.headset.state == ResourceState::Error;
     let wrist_failed = state.config.wrist.enabled && status.wrist.state == ResourceState::Error;
-    #[cfg(any(windows, linux_vr))]
-    let (headset_failed, wrist_failed) = {
-        let hub = app.state::<super::surface::SurfaceHub>();
-        // Wrist captions render through Dialogue; the wrist menu is a separate surface.
-        (
-            headset_failed && !hub.recovery_failed(super::surface_protocol::SurfaceId::Headset),
-            wrist_failed && !hub.recovery_failed(super::surface_protocol::SurfaceId::Dialogue),
-        )
-    };
-    // A terminal Surface failure stays in Entry until business hide or explicit retry.
     if any_enabled
         && !ocr_enabled
         && !vision_enabled
@@ -1925,11 +1959,10 @@ fn update_dashboard(
         return;
     };
     if business {
-        let notice = state
-            .controls
-            .lock()
-            .ok()
-            .and_then(|hub| hub.player_audio().notice.clone());
+        let notice = lock_unpoisoned(&state.controls)
+            .player_audio()
+            .notice
+            .clone();
         if view.player_audio_notice != notice {
             Arc::make_mut(view).player_audio_notice = notice;
         }
@@ -1956,7 +1989,7 @@ fn update_dashboard(
             state.dashboard_surface.request(app)?;
         }
         let hub = app.state::<SurfaceHub>();
-        // Keep the tab registered, but never wake its WebView before it is opened.
+        // Keep the tab registered, but avoid rendering the dashboard surface while hidden.
         if !backend.dashboard_visible() {
             let _ = backend.poll_dashboard_events()?;
             state.dashboard.clear_pointer();
@@ -1964,7 +1997,7 @@ fn update_dashboard(
             state.dashboard_repeat = None;
             return Ok(false);
         }
-        let dark = state.controls.lock().map(|hub| hub.dark()).unwrap_or(false);
+        let dark = lock_unpoisoned(&state.controls).dark();
         // Revoke stale input before polling; only the renderer owns recovery decisions.
         if business {
             hub.publish(
@@ -2220,23 +2253,67 @@ fn update_dashboard(
 fn dispatch_dashboard_action(
     app: &AppHandle,
     state: &mut WorkerState,
-    backend: &Backend,
+    backend: &mut Backend,
     action: super::dashboard::DashboardAction,
 ) {
     use super::dashboard::DashboardAction;
-    if matches!(
-        action,
-        DashboardAction::RecenterDialogue | DashboardAction::AttachDialogue
-    ) {
-        let mode = if action == DashboardAction::RecenterDialogue {
-            Mode::World
-        } else {
-            Mode::Wrist
-        };
-        state.ui.place(app, backend, &state.controls, mode);
-        return;
+    match action {
+        DashboardAction::EnterLayoutEdit => {
+            let head = backend.ocr_tracking().ok().map(|t| t.0);
+            {
+                let mut edit = lock_unpoisoned(&state.layout_edit);
+                edit.enter(&state.config, backend.system_dashboard_visible(), head);
+            }
+            backend.close_dashboard();
+            {
+                let mut edit = lock_unpoisoned(&state.layout_edit);
+                edit.on_dashboard_visibility(backend.system_dashboard_visible(), head);
+            }
+            state.dashboard.ui.display_editor = None;
+            state.dashboard.ui.picker = None;
+            return;
+        }
+        DashboardAction::CommitLayoutEdit => {
+            let owner_epoch = lock_unpoisoned(&state.controls).snapshot().owner_epoch;
+            let req = lock_unpoisoned(&state.layout_edit).begin_commit(owner_epoch);
+            match req {
+                Ok(Some(payload)) => {
+                    let req_id = payload.id;
+                    if let Err(error) = app.emit_to(
+                        "main",
+                        super::layout_edit::EDIT_TOOLBAR_COMMIT_EVENT,
+                        payload,
+                    ) {
+                        lock_unpoisoned(&state.layout_edit)
+                            .resolve_commit(req_id, Some(error.to_string()));
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, "Layout edit commit unavailable"),
+            }
+            return;
+        }
+        DashboardAction::CancelLayoutEdit => {
+            lock_unpoisoned(&state.layout_edit).cancel();
+            return;
+        }
+        DashboardAction::ResetLayoutEdit => {
+            lock_unpoisoned(&state.layout_edit).reset_all();
+            return;
+        }
+        DashboardAction::RecenterDialogue | DashboardAction::AttachDialogue => {
+            let mode = if action == DashboardAction::RecenterDialogue {
+                Mode::World
+            } else {
+                Mode::Wrist
+            };
+            state.ui.place(app, backend, &state.controls, mode);
+            return;
+        }
+        _ => {}
     }
-    let control = state.controls.lock().ok().and_then(|hub| {
+    let control = {
+        let hub = lock_unpoisoned(&state.controls);
         let view = hub.snapshot();
         match &action {
             DashboardAction::ToggleWrist => {
@@ -2251,9 +2328,12 @@ fn dispatch_dashboard_action(
             DashboardAction::ToggleCapture => {
                 Some(ControlAction::SetCaptureRunning(!view.items[3].requested))
             }
+            DashboardAction::ToggleNetworkCapture => Some(ControlAction::SetNetworkCaptureRunning(
+                !view.items[5].requested,
+            )),
             _ => None,
         }
-    });
+    };
     if let Some(control) = control {
         dispatch_control(app, &state.controls, ControlSource::Dashboard, control);
     } else if let Err(error) = app.emit_to("main", "vr-dashboard-action", action) {
@@ -2273,18 +2353,6 @@ fn update_dashboard(
     status.dashboard.visible = false;
 }
 
-#[cfg(any(windows, linux_vr, test))]
-fn question_draft_frame(draft: &str) -> PresentationFrame {
-    PresentationFrame::headset(
-        if draft.trim().is_empty() {
-            "Listening · release trigger to ask"
-        } else {
-            draft
-        },
-        1.0,
-    )
-}
-
 fn update_headset(
     app: &AppHandle,
     state: &mut WorkerState,
@@ -2294,12 +2362,49 @@ fn update_headset(
     #[cfg(all(not(windows), not(linux_vr)))]
     let _ = app;
     #[cfg(windows)]
-    let question_draft = state.ocr.vision.draft();
+    let question_draft = state
+        .ocr
+        .vision
+        .draft()
+        .map(|text| (text, state.ocr.vision.listening_label().to_owned()));
     #[cfg(not(windows))]
-    let question_draft: Option<String> = None;
+    let question_draft: Option<(String, String)> = None;
+    #[cfg(any(windows, linux_vr))]
+    let (edit_active, edit_revision, edit_visible, headset_cfg, world_override, edit_overlay) = {
+        let edit = lock_unpoisoned(&state.layout_edit);
+        let active = edit.is_active();
+        let labels = state
+            .dashboard_view
+            .as_ref()
+            .map(|view| view.labels.clone())
+            .unwrap_or_default();
+        (
+            active,
+            edit.revision,
+            edit.component_visible(super::layout_edit::EditTarget::Headset),
+            edit.draft
+                .as_ref()
+                .map(|draft| draft.headset.clone())
+                .unwrap_or_else(|| state.config.headset.clone()),
+            edit.headset_world_override,
+            edit.surface_overlay(super::layout_edit::EditTarget::Headset, &labels),
+        )
+    };
+    #[cfg(not(any(windows, linux_vr)))]
+    let (edit_active, edit_visible, headset_cfg) = (false, true, state.config.headset.clone());
     // A held visual question temporarily owns the subtitle surface, without
     // changing subtitle history or requiring the subtitle display to be enabled.
-    if question_draft.is_none() && (!state.config.enabled || !state.config.headset.enabled) {
+    if edit_active && !edit_visible {
+        backend.hide(OverlayKind::Headset);
+        #[cfg(any(windows, linux_vr))]
+        {
+            state.headset_cache = None;
+        }
+        status.headset.state = ResourceState::ReadyHidden;
+        status.headset.last_error_code = None;
+        return;
+    }
+    if !edit_active && question_draft.is_none() && (!state.config.enabled || !headset_cfg.enabled) {
         backend.reset(OverlayKind::Headset);
         state.reset_headset();
         status.headset.state = ResourceState::Disabled;
@@ -2307,7 +2412,15 @@ fn update_headset(
         return;
     }
     status.headset.state = ResourceState::Creating;
-    if let Err(error) = backend.ensure_headset(&state.config.headset) {
+    #[cfg(any(windows, linux_vr))]
+    let absolute_override = if edit_active {
+        world_override.and_then(|pose| backend.ocr_tracking().ok().map(|t| (pose, t.2)))
+    } else {
+        None
+    };
+    #[cfg(not(any(windows, linux_vr)))]
+    let absolute_override = None;
+    if let Err(error) = backend.ensure_headset(&headset_cfg, absolute_override) {
         backend.reset(OverlayKind::Headset);
         state.reset_headset();
         resource_error(
@@ -2323,17 +2436,23 @@ fn update_headset(
     let presented = (|| {
         use super::surface_protocol::SurfaceView;
         let now = Instant::now();
-        let draft = question_draft.as_deref();
-        let (notice, notice_error) = active_caption_notice(state, now);
-        let dark = state.controls.lock().map(|hub| hub.dark()).unwrap_or(false);
+        let active_draft = (!edit_active).then_some(question_draft).flatten();
+        let (notice, notice_error) = if active_draft.is_some() {
+            (None, false)
+        } else {
+            active_caption_notice(state, now)
+        };
+        let dark = lock_unpoisoned(&state.controls).dark();
         let headset_revision = state.headset.revision();
         if let Some(cache) = state.headset_cache.as_ref().filter(|cache| {
             cache.headset_revision == headset_revision
                 && cache.config_revision == state.config_revision
                 && cache.dashboard_revision == state.dashboard_caption_revision
+                && cache.edit_active == edit_active
+                && (!edit_active || cache.edit_revision == edit_revision)
                 && cache.sample == state.headset_sample
                 && cache.dark == dark
-                && cache.draft.as_deref() == draft
+                && cache.draft == active_draft
                 && cache.notice.as_deref() == notice.as_deref()
                 && cache.notice_error == notice_error
                 && cache.next_change.is_none_or(|at| now < at)
@@ -2345,15 +2464,21 @@ fn update_headset(
                 status.headset.last_error_code = None;
                 return Ok(None);
             };
+            let feedback =
+                edit_active.then_some((state.ui.headset_hover, state.ui.headset_pressed, None));
             let visible =
                 state
                     .headset_surface
-                    .refresh(app, backend, OverlayKind::Headset, None)?;
+                    .refresh(app, backend, OverlayKind::Headset, feedback)?;
             let shown = backend
                 .set_opacity(
                     OverlayKind::Headset,
-                    state.config.headset.opacity
-                        * if notice.is_some() { 1.0 } else { frame_opacity },
+                    headset_cfg.opacity
+                        * if edit_active || notice.is_some() {
+                            1.0
+                        } else {
+                            frame_opacity
+                        },
                 )
                 .and_then(|()| {
                     if visible {
@@ -2370,59 +2495,80 @@ fn update_headset(
             return Ok(Some((visible, frame_opacity)));
         }
 
-        let frame = if let Some(ref draft) = question_draft {
-            Some(question_draft_frame(draft))
-        } else if state.headset_sample {
-            Some(PresentationFrame::headset(
-                "VRCS Headset Overlay Sample / 视野字幕预览",
-                1.0,
-            ))
-        } else {
-            state.headset.frame_with_translation_display(
-                now,
-                &state.config.headset,
-                &state.config.translation_display,
-            )
-        };
-        let frame = frame.or_else(|| {
-            notice.as_ref().map(|_| PresentationFrame {
-                content: PresentationContent::Headset(Vec::new()),
-                opacity: 1.0,
-            })
-        });
-        let next_change = if draft.is_some() || state.headset_sample {
-            None
-        } else {
-            state.headset.next_change(now, &state.config.headset)
-        };
-        let Some(frame) = frame else {
-            state.headset_cache = Some(HeadsetPublishCache {
-                headset_revision,
-                config_revision: state.config_revision,
-                dashboard_revision: state.dashboard_caption_revision,
-                sample: state.headset_sample,
-                dark,
-                draft: None,
-                notice,
-                notice_error,
-                frame_opacity: None,
-                next_change,
-            });
-            backend.hide(OverlayKind::Headset);
-            status.headset.state = ResourceState::ReadyHidden;
-            status.headset.last_error_code = None;
-            return Ok(None);
-        };
+        #[cfg(windows)]
+        let vision_view =
+            active_draft
+                .as_ref()
+                .map(|(text, placeholder)| SurfaceView::VisionDraft {
+                    dark,
+                    text: text.clone(),
+                    placeholder: placeholder.clone(),
+                    font_size: headset_cfg.font_size_px,
+                    opacity: headset_cfg.background_opacity,
+                });
+        #[cfg(not(windows))]
+        let vision_view: Option<SurfaceView> = None;
 
-        let PresentationContent::Headset(messages) = frame.content else {
-            return Err("Invalid headset content".into());
-        };
-        let frame_opacity = frame.opacity;
-        let visible = state.headset_surface.present(
-            app,
-            backend,
-            OverlayKind::Headset,
-            SurfaceView::Headset {
+        let (view, frame_opacity, next_change) = if let Some(view) = vision_view {
+            (view, 1.0_f32, None)
+        } else {
+            let frame = if state.headset_sample {
+                Some(PresentationFrame::headset(
+                    "VRCS Headset Overlay Sample / 视野字幕预览",
+                    1.0,
+                ))
+            } else {
+                state.headset.frame_with_translation_display(
+                    now,
+                    &headset_cfg,
+                    &state.config.translation_display,
+                )
+            };
+            let frame = frame
+                .or_else(|| {
+                    notice.as_ref().map(|_| PresentationFrame {
+                        content: PresentationContent::Headset(Vec::new()),
+                        opacity: 1.0,
+                    })
+                })
+                .or_else(|| {
+                    edit_active.then(|| {
+                        PresentationFrame::headset(
+                            "VRCS Headset Overlay Sample / 视野字幕预览",
+                            1.0,
+                        )
+                    })
+                });
+            let next_change = if edit_active || state.headset_sample {
+                None
+            } else {
+                state.headset.next_change(now, &headset_cfg)
+            };
+            let Some(frame) = frame else {
+                state.headset_cache = Some(HeadsetPublishCache {
+                    headset_revision,
+                    config_revision: state.config_revision,
+                    dashboard_revision: state.dashboard_caption_revision,
+                    edit_revision,
+                    edit_active,
+                    sample: state.headset_sample,
+                    dark,
+                    draft: None,
+                    notice,
+                    notice_error,
+                    frame_opacity: None,
+                    next_change,
+                });
+                backend.hide(OverlayKind::Headset);
+                status.headset.state = ResourceState::ReadyHidden;
+                status.headset.last_error_code = None;
+                return Ok(None);
+            };
+
+            let PresentationContent::Headset(messages) = frame.content else {
+                return Err("Invalid headset content".into());
+            };
+            let view = SurfaceView::Headset {
                 visibility: state
                     .dashboard_view
                     .as_ref()
@@ -2441,17 +2587,30 @@ fn update_headset(
                     .as_ref()
                     .map(|view| view.labels.captions.clone())
                     .unwrap_or_default(),
-                lines_per_language: state.config.headset.lines_per_language,
-                font_size: state.config.headset.font_size_px,
-                opacity: state.config.headset.background_opacity,
-            },
-            None,
-            None,
+                lines_per_language: headset_cfg.lines_per_language,
+                font_size: headset_cfg.font_size_px,
+                opacity: headset_cfg.background_opacity,
+                edit_mode: edit_overlay,
+            };
+            (view, frame.opacity, next_change)
+        };
+        let visible = state.headset_surface.present(
+            app,
+            backend,
+            OverlayKind::Headset,
+            view,
+            state.ui.headset_hover,
+            state.ui.headset_pressed,
         )?;
         let shown = backend
             .set_opacity(
                 OverlayKind::Headset,
-                state.config.headset.opacity * if notice.is_some() { 1.0 } else { frame_opacity },
+                headset_cfg.opacity
+                    * if edit_active || notice.is_some() {
+                        1.0
+                    } else {
+                        frame_opacity
+                    },
             )
             .and_then(|()| {
                 if visible {
@@ -2473,9 +2632,11 @@ fn update_headset(
                     headset_revision,
                     config_revision: state.config_revision,
                     dashboard_revision: state.dashboard_caption_revision,
+                    edit_revision,
+                    edit_active,
                     sample: state.headset_sample,
                     dark,
-                    draft: question_draft,
+                    draft: active_draft,
                     notice,
                     notice_error,
                     frame_opacity: Some(frame_opacity),
@@ -2543,6 +2704,52 @@ fn update_wrist(
 }
 
 #[cfg(any(windows, linux_vr))]
+fn update_edit_toolbar(app: &AppHandle, state: &mut WorkerState, backend: &mut Backend) {
+    use super::surface_protocol::SurfaceView;
+    let labels = state
+        .dashboard_view
+        .as_ref()
+        .map(|view| view.labels.clone())
+        .unwrap_or_default();
+    let (pose, view) = {
+        let edit = lock_unpoisoned(&state.layout_edit);
+        (edit.toolbar_pose, edit.toolbar_view(&labels))
+    };
+    let origin = backend.ocr_tracking().ok().map(|t| t.2);
+    let (Some(pose), Some(toolbar), Some(origin)) = (pose, view, origin) else {
+        backend.hide(OverlayKind::EditToolbar);
+        state
+            .edit_toolbar_surface
+            .stop(app, Some(backend), OverlayKind::EditToolbar);
+        return;
+    };
+    let dark = lock_unpoisoned(&state.controls).dark();
+    let result = (|| -> Result<(), String> {
+        backend.ensure_edit_toolbar(pose, origin)?;
+        let ready = state.edit_toolbar_surface.present(
+            app,
+            backend,
+            OverlayKind::EditToolbar,
+            SurfaceView::EditToolbar { dark, toolbar },
+            state.ui.toolbar_hover,
+            state.ui.toolbar_pressed,
+        )?;
+        if ready {
+            backend.set_opacity(OverlayKind::EditToolbar, 1.0)?;
+            backend.show(OverlayKind::EditToolbar)?;
+        } else {
+            backend.hide(OverlayKind::EditToolbar);
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        tracing::warn!(%error, "VR layout edit toolbar unavailable");
+        backend.reset(OverlayKind::EditToolbar);
+        state.edit_toolbar_surface.reset();
+    }
+}
+
+#[cfg(any(windows, linux_vr))]
 fn render_wrist(
     app: &AppHandle,
     state: &mut WorkerState,
@@ -2552,7 +2759,33 @@ fn render_wrist(
 ) {
     use super::surface_protocol::SurfaceView;
     let now = Instant::now();
-    if !state.config.enabled || !state.config.wrist.enabled {
+    let (edit_active, edit_revision, edit_visible, wrist_cfg, edit_overlay) = {
+        let edit = lock_unpoisoned(&state.layout_edit);
+        let labels = state
+            .dashboard_view
+            .as_ref()
+            .map(|view| view.labels.clone())
+            .unwrap_or_default();
+        (
+            edit.is_active(),
+            edit.revision,
+            edit.component_visible(super::layout_edit::EditTarget::Wrist),
+            edit.draft
+                .as_ref()
+                .map(|draft| draft.wrist.clone())
+                .unwrap_or_else(|| state.config.wrist.clone()),
+            edit.surface_overlay(super::layout_edit::EditTarget::Wrist, &labels),
+        )
+    };
+    if edit_active && !edit_visible {
+        backend.hide(OverlayKind::Wrist);
+        state.dialogue_cache = None;
+        state.ui.reset_dialogue_visibility();
+        status.wrist.state = ResourceState::ReadyHidden;
+        status.wrist.last_error_code = None;
+        return;
+    }
+    if !edit_active && (!state.config.enabled || !wrist_cfg.enabled) {
         backend.reset(OverlayKind::Wrist);
         state.dialogue_cache = None;
         state.ui.reset_dialogue_visibility();
@@ -2571,9 +2804,13 @@ fn render_wrist(
         state.ui.reset_dialogue_visibility();
     }
     let (mode, pose, relative, follow_view, busy, error, revision) = {
-        let placement = state.ui.placement.lock().expect("vr placement lock");
+        let placement = lock_unpoisoned(&state.ui.placement);
         (
-            placement.display_mode(),
+            if edit_active {
+                Mode::Wrist
+            } else {
+                placement.display_mode()
+            },
             placement.absolute_pose(),
             placement.head_relative_pose(),
             placement.follow_view(),
@@ -2586,7 +2823,7 @@ fn render_wrist(
         status.wrist.bound_role = None;
         match (pose, state.ui.current_origin()) {
             (Some(pose), Some(origin)) => {
-                backend.ensure_world_wrist(&state.config.wrist, pose, origin, relative)
+                backend.ensure_world_wrist(&wrist_cfg, pose, origin, relative)
             }
             _ => {
                 backend.hide(OverlayKind::Wrist);
@@ -2597,17 +2834,15 @@ fn render_wrist(
                 return;
             }
         }
-    } else if business {
-        backend
-            .ensure_wrist(&state.config.wrist)
-            .and_then(|binding| {
-                status.wrist.bound_role = binding.role;
-                if binding.available {
-                    Ok(())
-                } else {
-                    Err("Controller tracking unavailable".into())
-                }
-            })
+    } else if business || edit_active {
+        backend.ensure_wrist(&wrist_cfg).and_then(|binding| {
+            status.wrist.bound_role = binding.role;
+            if binding.available {
+                Ok(())
+            } else {
+                Err("Controller tracking unavailable".into())
+            }
+        })
     } else {
         Ok(())
     };
@@ -2638,7 +2873,7 @@ fn render_wrist(
         return;
     }
     let target = state.ui.dialogue_visible;
-    if !business && target && state.ui.dialogue_pending.is_none() {
+    if !business && !edit_active && target && state.ui.dialogue_pending.is_none() {
         backend.hide(OverlayKind::Wrist);
         return;
     }
@@ -2652,7 +2887,7 @@ fn render_wrist(
                         .ui
                         .dialogue_surface
                         .hold_for_fade(app, backend, OverlayKind::Wrist)
-            } else if !business {
+            } else if !business && !edit_active {
                 state.ui.dialogue_surface.refresh(
                     app,
                     backend,
@@ -2662,15 +2897,13 @@ fn render_wrist(
             } else {
                 let (notice, notice_error) = active_caption_notice(state, now);
                 let wrist_revision = state.wrist.revision();
-                let controls_version = state
-                    .controls
-                    .lock()
-                    .map(|hub| hub.ui_version())
-                    .unwrap_or(0);
+                let controls_version = lock_unpoisoned(&state.controls).ui_version();
                 if let Some(cache) = state.dialogue_cache.as_ref().filter(|cache| {
                     cache.wrist_revision == wrist_revision
                         && cache.config_revision == state.config_revision
                         && cache.dashboard_revision == state.dashboard_caption_revision
+                        && cache.edit_active == edit_active
+                        && (!edit_active || cache.edit_revision == edit_revision)
                         && cache.controls_version == controls_version
                         && cache.sample == state.wrist_sample
                         && cache.notice.as_deref() == notice.as_deref()
@@ -2698,8 +2931,8 @@ fn render_wrist(
                         Some((state.ui.dialogue_hover, None, None)),
                     )?
                 } else {
-                    let frame = if state.wrist_sample {
-                        Some(PresentationFrame::wrist(vec![
+                    let sample_frame = || {
+                        PresentationFrame::wrist(vec![
                             WristMessage {
                                 original: None,
                                 speaker: None,
@@ -2712,29 +2945,36 @@ fn render_wrist(
                                 text: "Conversation stays on your wrist or in front of you.".into(),
                                 side: MessageSide::Right,
                             },
-                        ]))
+                        ])
+                    };
+                    let frame = if state.wrist_sample {
+                        Some(sample_frame())
                     } else {
                         state.wrist.frame_with_translation_display(
                             now,
-                            &state.config.wrist,
+                            &wrist_cfg,
                             &state.config.translation_display,
                         )
                     };
-                    let frame = frame.or_else(|| {
-                        notice
-                            .as_ref()
-                            .map(|_| PresentationFrame::wrist(Vec::new()))
-                    });
-                    let idle_expires_at = if state.wrist_sample {
+                    let frame = frame
+                        .or_else(|| {
+                            notice
+                                .as_ref()
+                                .map(|_| PresentationFrame::wrist(Vec::new()))
+                        })
+                        .or_else(|| edit_active.then(sample_frame));
+                    let idle_expires_at = if edit_active || state.wrist_sample {
                         None
                     } else {
-                        state.wrist.idle_expires_at(&state.config.wrist)
+                        state.wrist.idle_expires_at(&wrist_cfg)
                     };
                     let Some(frame) = frame else {
                         state.dialogue_cache = Some(DialoguePublishCache {
                             wrist_revision,
                             config_revision: state.config_revision,
                             dashboard_revision: state.dashboard_caption_revision,
+                            edit_revision,
+                            edit_active,
                             controls_version,
                             sample: state.wrist_sample,
                             notice,
@@ -2752,11 +2992,7 @@ fn render_wrist(
                         status.wrist.last_error_code = None;
                         return Ok(());
                     };
-                    let controls = state
-                        .controls
-                        .lock()
-                        .map(|hub| hub.snapshot())
-                        .unwrap_or_default();
+                    let controls = lock_unpoisoned(&state.controls).snapshot();
                     let messages = match frame.content {
                         PresentationContent::Wrist(messages) => messages,
                         _ => Vec::new(),
@@ -2775,7 +3011,7 @@ fn render_wrist(
                                 .dashboard_view
                                 .as_ref()
                                 .and_then(|view| view.max_visible_players),
-                            max_entries: state.config.wrist.max_entries.clamp(3, 10) as usize,
+                            max_entries: wrist_cfg.max_entries.clamp(3, 10) as usize,
                             controls,
                             messages,
                             notice: notice.clone(),
@@ -2789,8 +3025,9 @@ fn render_wrist(
                             follow_view,
                             busy,
                             error: error.clone(),
-                            font_size: state.config.wrist.font_size_px,
-                            opacity: state.config.wrist.background_opacity,
+                            font_size: wrist_cfg.font_size_px,
+                            opacity: wrist_cfg.background_opacity,
+                            edit_mode: edit_overlay,
                         },
                         state.ui.dialogue_hover,
                         None,
@@ -2801,6 +3038,8 @@ fn render_wrist(
                             wrist_revision,
                             config_revision: state.config_revision,
                             dashboard_revision: state.dashboard_caption_revision,
+                            edit_revision,
+                            edit_active,
                             controls_version,
                             sample: state.wrist_sample,
                             notice,
@@ -2825,9 +3064,10 @@ fn render_wrist(
                 || state.ui.dialogue_retention == Some(retention));
         let fade = state.ui.dialogue_fade.advance(target, ready, now);
         state.ui.dialogue_active = target || fade.animating;
-        state.ui.dialogue_revision = ready.then_some(revision);
-        if ready && (fade.factor > 0.0 || fade.animating) {
-            backend.set_opacity(OverlayKind::Wrist, state.config.wrist.opacity * fade.factor)?;
+        state.ui.dialogue_revision = ready.then_some(if edit_active { 1 } else { revision });
+        if ready && (edit_active || fade.factor > 0.0 || fade.animating) {
+            let alpha = if edit_active { 1.0 } else { fade.factor };
+            backend.set_opacity(OverlayKind::Wrist, wrist_cfg.opacity * alpha)?;
             backend.show(OverlayKind::Wrist)?;
         } else {
             backend.hide(OverlayKind::Wrist);
@@ -2887,14 +3127,12 @@ fn wrist_error(status: &mut VrOverlayStatus, code: &str, detail: String) {
 }
 
 fn update_status(app: &AppHandle, shared: &Arc<Mutex<VrOverlayStatus>>, next: &VrOverlayStatus) {
-    let changed = match shared.lock() {
-        Ok(mut current) if *current != *next => {
+    let changed = {
+        let mut current = lock_unpoisoned(shared);
+        if *current != *next {
             *current = next.clone();
             true
-        }
-        Ok(_) => false,
-        Err(error) => {
-            tracing::warn!(%error, "VR Overlay status lock poisoned");
+        } else {
             false
         }
     };
@@ -2930,15 +3168,23 @@ mod tests {
     }
 
     #[test]
-    fn question_draft_uses_the_headset_subtitle_frame() {
+    fn vision_draft_normalizes_whitespace_and_uses_localized_listening_label() {
         assert_eq!(
-            question_draft_frame("updated question"),
-            PresentationFrame::headset("updated question", 1.0)
+            crate::vr_overlay::gpu_ui::views::passive::normalize_vision_draft(
+                "  hello\n  world\t "
+            ),
+            "hello world"
         );
         assert_eq!(
-            question_draft_frame("  "),
-            PresentationFrame::headset("Listening · release trigger to ask", 1.0)
+            crate::vr_overlay::gpu_ui::views::passive::normalize_vision_draft("  \n\t "),
+            ""
         );
+        #[cfg(windows)]
+        {
+            let vision = crate::vr_overlay::vision_runtime::VisionRuntime::new();
+            assert!(!vision.listening_label().is_empty());
+            assert_ne!(vision.listening_label(), "listening");
+        }
     }
 
     #[test]

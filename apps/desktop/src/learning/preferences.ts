@@ -1,14 +1,32 @@
 import { canonicalLanguageTag } from "../translation/translation-languages.ts";
-import type { LearningLevel } from "./types";
+import {
+  BUILTIN_CARD_TYPES,
+  DEFAULT_CARD_TEMPLATES,
+  cloneCardTemplateMap,
+  normalizeCardTemplateLayout,
+  normalizeCustomCardBlocks,
+  normalizeCustomCardTemplates,
+} from "./analysis-format.ts";
+import { normalizeLanguageList, normalizeLearningLanguage } from "./language-control.ts";
+import type { CardTemplateMap, CustomCardBlock, CustomCardTemplate, LearningLevel } from "./types";
 import type { ReasoningSetting } from "../translation/translation-thinking";
 import type { LearningAiSettings } from "../settings/types";
 
 const LEARNING_PREFERENCES_KEY = "vrcs.learning.preferences.v1";
 const PREFERENCES_CHANGED = "vrcs:learning-preferences-changed";
 
+export interface CardTemplatePreferences {
+  cardTemplates: CardTemplateMap;
+  customCardTemplates: CustomCardTemplate[];
+  customCardBlocks: CustomCardBlock[];
+}
+
 export interface LearningPreferences {
   profileId: string;
   model: string;
+  speakingLanguages: string[];
+  defaultSpeakingLanguage: string;
+  explainInLanguages: string[];
   explanationLanguage: string;
   explanationLevel: LearningLevel;
   thinkingEnabled: boolean;
@@ -18,6 +36,9 @@ export interface LearningPreferences {
 const DEFAULT_PREFERENCES: LearningPreferences = {
   profileId: "",
   model: "",
+  speakingLanguages: [],
+  defaultSpeakingLanguage: "auto",
+  explainInLanguages: [],
   explanationLanguage: "ui",
   explanationLevel: "beginner",
   thinkingEnabled: false,
@@ -36,13 +57,39 @@ export function readLearningPreferences(serialized: string | null): LearningPref
   try {
     const parsed = JSON.parse(serialized ?? "null") as Partial<LearningPreferences> | null;
     if (!parsed) return { ...DEFAULT_PREFERENCES };
+    const speakingLanguages = normalizeLanguageList(parsed.speakingLanguages);
+    const parsedDefaultSpeaking = typeof parsed.defaultSpeakingLanguage === "string"
+      && parsed.defaultSpeakingLanguage !== "auto"
+      ? normalizeLearningLanguage(parsed.defaultSpeakingLanguage)
+      : null;
+    if (parsedDefaultSpeaking && !speakingLanguages.includes(parsedDefaultSpeaking)) {
+      speakingLanguages.unshift(parsedDefaultSpeaking);
+    }
+
+    const explainInLanguages = normalizeLanguageList(parsed.explainInLanguages);
+    const rawExplainIn = typeof parsed.explanationLanguage === "string"
+      && parsed.explanationLanguage !== "ui"
+      ? parsed.explanationLanguage
+      : null;
+    const explanationLanguage = rawExplainIn
+      ? (Array.isArray(parsed.explainInLanguages)
+        ? normalizeLearningLanguage(rawExplainIn)
+        : canonicalLanguageTag(rawExplainIn)) ?? "ui"
+      : "ui";
+    const normalizedExplainIn = explanationLanguage !== "ui"
+      ? normalizeLearningLanguage(explanationLanguage)
+      : null;
+    if (normalizedExplainIn && !explainInLanguages.includes(normalizedExplainIn)) {
+      explainInLanguages.unshift(normalizedExplainIn);
+    }
+
     return {
       profileId: typeof parsed.profileId === "string" ? parsed.profileId : "",
       model: typeof parsed.model === "string" ? parsed.model : "",
-      explanationLanguage: typeof parsed.explanationLanguage === "string"
-        && parsed.explanationLanguage !== "ui"
-        ? canonicalLanguageTag(parsed.explanationLanguage) ?? "ui"
-        : "ui",
+      speakingLanguages,
+      defaultSpeakingLanguage: parsedDefaultSpeaking ?? "auto",
+      explainInLanguages,
+      explanationLanguage,
       explanationLevel: normalizeLearningLevel(parsed.explanationLevel),
       thinkingEnabled: parsed.thinkingEnabled === true,
       reasoningControl: readReasoningControl(parsed.reasoningControl),
@@ -82,7 +129,97 @@ export function updateLearningPreferences(
   const updated = update(readLearningPreferences(serialized));
   let stored: Record<string, unknown> = {};
   try { stored = JSON.parse(serialized ?? "{}") ?? {}; } catch { /* Replace invalid preferences. */ }
-  const next = JSON.stringify({ ...stored, explanationLanguage: updated.explanationLanguage, explanationLevel: updated.explanationLevel });
+  const speakingLanguages = normalizeLanguageList(updated.speakingLanguages);
+  const defaultSpeakingLanguage = updated.defaultSpeakingLanguage === "auto"
+    ? "auto"
+    : normalizeLearningLanguage(updated.defaultSpeakingLanguage) ?? "auto";
+  if (defaultSpeakingLanguage !== "auto" && !speakingLanguages.includes(defaultSpeakingLanguage)) {
+    speakingLanguages.unshift(defaultSpeakingLanguage);
+  }
+  const explainInLanguages = normalizeLanguageList(updated.explainInLanguages);
+  const explanationLanguage = updated.explanationLanguage === "ui"
+    ? "ui"
+    : normalizeLearningLanguage(updated.explanationLanguage) ?? "ui";
+  if (explanationLanguage !== "ui" && !explainInLanguages.includes(explanationLanguage)) {
+    explainInLanguages.unshift(explanationLanguage);
+  }
+  const next = JSON.stringify({
+    ...stored,
+    speakingLanguages,
+    defaultSpeakingLanguage,
+    explainInLanguages,
+    explanationLanguage,
+    explanationLevel: updated.explanationLevel,
+  });
+  if (next === serialized) return;
+  window.localStorage.setItem(LEARNING_PREFERENCES_KEY, next);
+  window.dispatchEvent(new Event(PREFERENCES_CHANGED));
+}
+
+export function readCardTemplatePreferences(serialized: string | null): CardTemplatePreferences {
+  const cardTemplates = cloneCardTemplateMap();
+  let customCardTemplates: CustomCardTemplate[] = [];
+  let customCardBlocks: CustomCardBlock[] = [];
+  try {
+    const parsed = JSON.parse(serialized ?? "null") as {
+      cardTemplates?: Partial<Record<string, unknown>>;
+      customCardTemplates?: unknown;
+      customCardBlocks?: unknown;
+    } | null;
+    if (parsed && typeof parsed === "object") {
+      customCardBlocks = normalizeCustomCardBlocks(parsed.customCardBlocks);
+      const validCustomBlockIds = new Set(customCardBlocks.map((block) => block.id));
+      if (parsed.cardTemplates && typeof parsed.cardTemplates === "object") {
+        for (const cardType of BUILTIN_CARD_TYPES) {
+          if (cardType in parsed.cardTemplates) {
+            cardTemplates[cardType] = normalizeCardTemplateLayout(
+              parsed.cardTemplates[cardType],
+              DEFAULT_CARD_TEMPLATES[cardType],
+              validCustomBlockIds,
+            );
+          }
+        }
+      }
+      customCardTemplates = normalizeCustomCardTemplates(parsed.customCardTemplates, validCustomBlockIds);
+    }
+  } catch { /* Fall back to default templates. */ }
+  return { cardTemplates, customCardTemplates, customCardBlocks };
+}
+
+export function updateCardTemplatePreferences(
+  update: (current: CardTemplatePreferences) => CardTemplatePreferences,
+): void {
+  const serialized = learningPreferencesSnapshot();
+  const updated = update(readCardTemplatePreferences(serialized));
+  let stored: Record<string, unknown> = {};
+  try { stored = JSON.parse(serialized ?? "{}") ?? {}; } catch { /* Replace invalid preferences. */ }
+  const customCardBlocks = normalizeCustomCardBlocks(updated.customCardBlocks);
+  const validCustomBlockIds = new Set(customCardBlocks.map((block) => block.id));
+  const cardTemplates = cloneCardTemplateMap();
+  for (const cardType of BUILTIN_CARD_TYPES) {
+    cardTemplates[cardType] = normalizeCardTemplateLayout(
+      updated.cardTemplates[cardType],
+      DEFAULT_CARD_TEMPLATES[cardType],
+      validCustomBlockIds,
+    );
+  }
+  const customCardTemplates = normalizeCustomCardTemplates(updated.customCardTemplates, validCustomBlockIds);
+  const nextObj: Record<string, unknown> = {
+    ...stored,
+    cardTemplates,
+    customCardTemplates,
+    customCardBlocks,
+  };
+  if (JSON.stringify(cardTemplates) === JSON.stringify(DEFAULT_CARD_TEMPLATES)) {
+    delete nextObj.cardTemplates;
+  }
+  if (customCardTemplates.length === 0) {
+    delete nextObj.customCardTemplates;
+  }
+  if (customCardBlocks.length === 0) {
+    delete nextObj.customCardBlocks;
+  }
+  const next = JSON.stringify(nextObj);
   if (next === serialized) return;
   window.localStorage.setItem(LEARNING_PREFERENCES_KEY, next);
   window.dispatchEvent(new Event(PREFERENCES_CHANGED));

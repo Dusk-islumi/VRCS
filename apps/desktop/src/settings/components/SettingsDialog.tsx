@@ -3,6 +3,10 @@ import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
+import { useAnimatedPresence } from "../../shared/hooks/use-animated-presence";
+
+export const DIALOG_CLOSE_MS = 160;
+
 const FOCUSABLE_SELECTOR = [
   "button:not(:disabled)",
   "input:not(:disabled):not([type=\"hidden\"])",
@@ -17,6 +21,7 @@ let openDialogCount = 0;
 let previousBodyOverflow = "";
 
 export function SettingsDialog({
+  open = true,
   label,
   saving,
   returnFocusRef,
@@ -25,6 +30,7 @@ export function SettingsDialog({
   onClose,
   children,
 }: {
+  open?: boolean;
   label: string;
   saving: boolean;
   returnFocusRef: RefObject<HTMLButtonElement | null>;
@@ -36,22 +42,46 @@ export function SettingsDialog({
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLElement>(null);
   const closeRef = useRef(onClose);
-  const savingRef = useRef(saving);
+  const presence = useAnimatedPresence(open, DIALOG_CLOSE_MS);
+  const isClosing = presence.closing;
+  const isActive = open && !isClosing;
+  const busy = saving || isClosing;
+  const savingRef = useRef(busy);
+
+  const retainedChildrenRef = useRef<ReactNode>(null);
+  const retainedLabelRef = useRef(label);
+  const retainedClassNameRef = useRef(className);
+  if (open) {
+    retainedChildrenRef.current = children;
+    retainedLabelRef.current = label;
+    retainedClassNameRef.current = className;
+  } else if (!presence.mounted) {
+    retainedChildrenRef.current = null;
+  }
 
   useEffect(() => {
     closeRef.current = onClose;
   }, [onClose]);
 
   useEffect(() => {
-    savingRef.current = saving;
-  }, [saving]);
+    savingRef.current = busy;
+  }, [busy]);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog) dialogStack.push(dialog);
+    if (!presence.mounted) return;
     if (openDialogCount === 0) previousBodyOverflow = document.body.style.overflow;
     openDialogCount += 1;
     document.body.style.overflow = "hidden";
+    return () => {
+      openDialogCount -= 1;
+      if (openDialogCount === 0) document.body.style.overflow = previousBodyOverflow;
+    };
+  }, [presence.mounted]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    const dialog = dialogRef.current;
+    if (dialog) dialogStack.push(dialog);
     const frame = autoFocus
       ? window.requestAnimationFrame(() => {
           dialogRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)?.focus();
@@ -95,36 +125,45 @@ export function SettingsDialog({
       document.removeEventListener("keydown", handleKeyDown);
       const index = dialog ? dialogStack.lastIndexOf(dialog) : -1;
       if (index !== -1) dialogStack.splice(index, 1);
-      openDialogCount -= 1;
-      if (openDialogCount === 0) document.body.style.overflow = previousBodyOverflow;
-      returnFocusRef.current?.focus();
+      const activeElement = document.activeElement;
+      if (!activeElement || activeElement === document.body || Boolean(dialog?.contains(activeElement))) {
+        returnFocusRef.current?.focus();
+      }
     };
-  }, [autoFocus, returnFocusRef]);
+  }, [autoFocus, isActive, returnFocusRef]);
+
+  if (!presence.mounted) return null;
+
+  const renderedLabel = open ? label : retainedLabelRef.current;
+  const renderedClassName = open ? className : retainedClassNameRef.current;
+  const renderedChildren = open ? children : retainedChildrenRef.current;
 
   return createPortal(
     <div
-      className="api-profile-dialog-backdrop"
+      className={["api-profile-dialog-backdrop", isClosing ? "closing" : ""].filter(Boolean).join(" ")}
+      aria-hidden={isClosing || undefined}
+      inert={isClosing || undefined}
       onMouseDown={(event) => {
-        if (!saving && event.target === event.currentTarget) onClose();
+        if (!busy && event.target === event.currentTarget) onClose();
       }}
     >
       <section
-        className={["api-profile-dialog", className].filter(Boolean).join(" ")}
+        className={["api-profile-dialog", renderedClassName].filter(Boolean).join(" ")}
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label={label}
+        aria-label={renderedLabel}
       >
         <button
           className="api-profile-dialog-close"
           type="button"
           aria-label={t("common.close")}
-          disabled={saving}
+          disabled={busy}
           onClick={onClose}
         >
           <X size={18} aria-hidden="true" />
         </button>
-        {children}
+        {renderedChildren}
       </section>
     </div>,
     document.body,

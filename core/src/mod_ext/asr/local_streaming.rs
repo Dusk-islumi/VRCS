@@ -34,7 +34,8 @@ impl LocalStreamingSession {
     ) -> Result<Self, String> {
         let ep = runtime.ensure_started().await?;
         let engine = config.local_streaming.engine.trim().to_owned();
-        let language = effective_local_language(&engine, &config.language);
+        let language =
+            effective_local_language(&engine, config.primary_language().unwrap_or("auto"));
         let url = format!(
             "{}/ws/asr?engine={}&language={}&token={}",
             ep.ws_base_url, engine, language, ep.token

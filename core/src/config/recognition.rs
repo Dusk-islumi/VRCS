@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::providers::{
     SERVICE_ELEVENLABS_REALTIME, SERVICE_FUN_ASR_REALTIME, SERVICE_GEMINI_TRANSCRIBE,
-    SERVICE_GROQ_TRANSCRIPTION, SERVICE_MIMO_TRANSCRIPTION, SERVICE_OPENAI_REALTIME,
+    SERVICE_GROQ_TRANSCRIPTION, SERVICE_MIMO_TRANSCRIPTION, SERVICE_OPENAI_COMPATIBLE_TRANSCRIPTION,
+    SERVICE_OPENAI_REALTIME,
     SERVICE_OPENROUTER_TRANSCRIPTION, SERVICE_QWEN_LOCAL_TRANSCRIPTION, SERVICE_QWEN_REALTIME,
     SERVICE_TOKEN_PLAN_REALTIME,
 };
@@ -18,8 +19,10 @@ pub const QWEN_MANAGED_BACKEND: &str = "qwen_local_managed";
 pub struct AsrConfig {
     #[serde(default = "default_asr_backend")]
     pub backend: String,
-    #[serde(default = "default_language")]
-    pub language: String,
+    #[serde(default)]
+    pub speaker_languages: Vec<String>,
+    #[serde(default)]
+    pub microphone_languages: Vec<String>,
     #[serde(default)]
     pub managed_qwen: ManagedQwenConfig,
     #[serde(default)]
@@ -30,6 +33,9 @@ pub struct AsrConfig {
     pub active_profile_id: Option<String>,
     #[serde(default = "default_service_settings")]
     pub service_settings: BTreeMap<String, RecognitionServiceSettings>,
+    /// Resolved per audio source; never persisted.
+    #[serde(skip)]
+    pub preferred_languages: Vec<String>,
     /// Resolved per audio source; never persisted.
     #[serde(skip)]
     pub live_translation_target: Option<String>,
@@ -70,6 +76,50 @@ fn default_asr_backend() -> String {
 
 pub(super) fn default_language() -> String {
     "auto".into()
+}
+
+impl AsrConfig {
+    pub fn languages_for_source(&self, source: &str) -> &[String] {
+        if source == "microphone" {
+            &self.microphone_languages
+        } else {
+            &self.speaker_languages
+        }
+    }
+
+    pub fn for_source(&self, source: &str) -> Self {
+        let mut scoped = self.clone();
+        scoped.preferred_languages = self.languages_for_source(source).to_vec();
+        scoped
+    }
+
+    pub fn resolved_test_languages(&self) -> &[String] {
+        if !self.preferred_languages.is_empty() {
+            &self.preferred_languages
+        } else if !self.speaker_languages.is_empty() {
+            &self.speaker_languages
+        } else {
+            &self.microphone_languages
+        }
+    }
+
+    pub fn primary_language(&self) -> Option<&str> {
+        self.preferred_languages.first().map(String::as_str)
+    }
+
+    pub fn single_fallback_language(&self) -> Option<&str> {
+        if self.backend == QWEN_MANAGED_BACKEND {
+            return self.primary_language();
+        }
+        let (_, service) = crate::providers::recognition_service(&self.backend)?;
+        match service.recognition_language_mode {
+            crate::providers::RecognitionLanguageSupport::AutoOnly => None,
+            crate::providers::RecognitionLanguageSupport::Single => self.primary_language(),
+            crate::providers::RecognitionLanguageSupport::PreferredList => {
+                (self.preferred_languages.len() == 1).then(|| self.preferred_languages[0].as_str())
+            }
+        }
+    }
 }
 
 pub(super) fn default_device() -> String {
@@ -149,6 +199,13 @@ pub fn default_service_settings() -> BTreeMap<String, RecognitionServiceSettings
             },
         ),
         (
+            SERVICE_OPENAI_COMPATIBLE_TRANSCRIPTION,
+            RecognitionServiceSettings {
+                model: "whisper-1".into(),
+                context: String::new(),
+            },
+        ),
+        (
             SERVICE_QWEN_LOCAL_TRANSCRIPTION,
             RecognitionServiceSettings {
                 model: "Qwen/Qwen3-ASR-0.6B".into(),
@@ -179,12 +236,14 @@ impl Default for AsrConfig {
     fn default() -> Self {
         Self {
             backend: default_asr_backend(),
-            language: default_language(),
+            speaker_languages: Vec::new(),
+            microphone_languages: Vec::new(),
             managed_qwen: ManagedQwenConfig::default(),
             local_streaming: LocalStreamingAsrConfig::default(),
             api_profiles: Vec::new(),
             active_profile_id: None,
             service_settings: default_service_settings(),
+            preferred_languages: Vec::new(),
             live_translation_target: None,
             live_translation_phrases: BTreeMap::new(),
             single_speaker: false,

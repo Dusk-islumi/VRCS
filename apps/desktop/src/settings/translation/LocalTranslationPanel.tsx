@@ -10,12 +10,21 @@ import { localTranslationApi } from "../local-translation-api";
 import { formatBytes } from "../settings-derived";
 import type { LocalTranslationStatus } from "../types";
 
+function isLocalTranslationBusy(status: LocalTranslationStatus | null): boolean {
+  if (!status) return false;
+  return status.model.status === "downloading"
+    || status.model.status === "verifying"
+    || status.runtime.status === "loading";
+}
+
 export function LocalTranslationPanel({
   locale,
   disabled,
+  runtimeUpdateAvailable = false,
 }: {
   locale: string;
   disabled: boolean;
+  runtimeUpdateAvailable?: boolean;
 }) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<LocalTranslationStatus | null>(null);
@@ -25,30 +34,71 @@ export function LocalTranslationPanel({
   const [accepted, setAccepted] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const deleteButton = useRef<HTMLButtonElement>(null);
+  const mountedRef = useRef(true);
+  const requestIdRef = useRef(0);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const load = useCallback(async (): Promise<LocalTranslationStatus | null> => {
+    const requestId = ++requestIdRef.current;
     try {
       const next = await localTranslationApi.status();
+      if (!mountedRef.current || requestId !== requestIdRef.current) return next;
       setStatus(next);
       setStatusError("");
+      return next;
     } catch (reason) {
-      setStatusError(localizedError(reason, t, "errors.translation.failed"));
+      if (mountedRef.current && requestId === requestIdRef.current) {
+        setStatusError(localizedError(reason, t, "errors.translation.failed"));
+      }
+      return null;
     }
   }, [t]);
 
+  const transferBusy = isLocalTranslationBusy(status);
+
   useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!transferBusy) return;
     let cancelled = false;
     let timer: number | null = null;
-    const poll = async () => {
-      if (!cancelled) await load();
-      if (!cancelled) timer = window.setTimeout(() => void poll(), 1_000);
+    const schedule = (delay = 1_000) => {
+      if (cancelled || document.hidden || timer !== null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        void tick();
+      }, delay);
     };
-    void poll();
+    const tick = async () => {
+      if (cancelled || document.hidden) return;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      const next = await load();
+      if (cancelled) return;
+      if (next === null) schedule(3_000);
+      else if (isLocalTranslationBusy(next)) schedule(1_000);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) void tick();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    schedule();
     return () => {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [load]);
+  }, [load, transferBusy]);
 
   useEffect(() => setAccepted(status?.model.license_accepted ?? false), [status?.model.license_accepted]);
 
@@ -91,7 +141,9 @@ export function LocalTranslationPanel({
             </div>
             <p role="status">{runtime.runtime_available
               ? t(`settings.translation.localStatus.${runtime.status}`)
-              : t("settings.translation.localRuntimeMissing")}</p>
+              : runtimeUpdateAvailable
+                ? t("settings.translation.localRuntimeUpdate")
+                : t("settings.translation.localRuntimeMissing")}</p>
             {runtime.error && <p className="model-error" role="alert">{localizedError({
               code: "translation.local_runtime_unavailable",
               detail: runtime.error,
@@ -101,7 +153,11 @@ export function LocalTranslationPanel({
             {!runtime.runtime_available
               && <button className="model-download-button" type="button" disabled={disabled || busy}
                 onClick={() => void run(providersApi.downloadQwenRuntime)}>
-                <Download size={16} />{t("settings.translation.localDownloadRuntime")}
+                <Download size={16} />{t(
+                  runtimeUpdateAvailable
+                    ? "settings.translation.localUpdateRuntime"
+                    : "settings.translation.localDownloadRuntime",
+                )}
               </button>}
           </div>
         </article>}
@@ -168,12 +224,12 @@ export function LocalTranslationPanel({
     {(statusError || actionMessage) && <p className="model-manager-feedback" role="alert">
       {statusError || actionMessage}
     </p>}
-    {confirmDelete && <ConfirmDialog title={t("settings.translation.deleteLocalModel")}
+    <ConfirmDialog open={confirmDelete} title={t("settings.translation.deleteLocalModel")}
       message={t("settings.translation.confirmDeleteLocalModel")} confirmLabel={t("common.delete")}
       busy={busy} returnFocusRef={deleteButton} onClose={() => setConfirmDelete(false)}
       onConfirm={() => {
         setConfirmDelete(false);
         if (model) void run(() => localTranslationApi.delete(model.id));
-      }} />}
+      }} />
   </section>;
 }

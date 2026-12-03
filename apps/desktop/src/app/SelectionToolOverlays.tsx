@@ -1,6 +1,18 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Lookup, SelectionTarget } from "./app-types";
 import { DictionaryPopover } from "../dictionary/DictionaryPopover";
+import { learningItemCaptureKeys, lookupLearningKey } from "../learning/learning";
+import type { LearningItem } from "../learning/types";
 import { SelectionAiPopover } from "../selection/SelectionAiPopover";
+import { useSelectionAiQuery } from "../selection/useSelectionAiQuery";
+import { useAnimatedPresence } from "../shared/hooks/use-animated-presence";
 import type { AppWorkspace } from "./useAppWorkspace";
+
+const POPOVER_CLOSE_MS = 140;
+
+type ActiveSelectionOverlay =
+  | { kind: "dictionary"; lookup: Lookup; loading: boolean }
+  | { kind: "ai"; target: SelectionTarget; hasLookup: boolean };
 
 export function SelectionToolOverlays({
   selection,
@@ -13,36 +25,98 @@ export function SelectionToolOverlays({
   ankiEnabled: boolean;
   compact?: boolean;
 }) {
+  const aiQuery = useSelectionAiQuery(learning.workspace.preferences);
+  const [collectedItem, setCollectedItem] = useState<LearningItem | null>(null);
+  const lastTargetRef = useRef<SelectionTarget | null>(null);
+
+  const activeOverlay: ActiveSelectionOverlay | null = selection.lookup && selection.tool === "dictionary"
+    ? { kind: "dictionary", lookup: selection.lookup, loading: selection.lookupLoading }
+    : selection.target && selection.tool === "ai"
+      ? { kind: "ai", target: selection.target, hasLookup: Boolean(selection.lookup) }
+      : null;
+  const presence = useAnimatedPresence(activeOverlay, POPOVER_CLOSE_MS);
+
+  useEffect(() => {
+    if (selection.target && selection.target !== lastTargetRef.current) {
+      lastTargetRef.current = selection.target;
+      aiQuery.reset();
+      setCollectedItem(null);
+      return;
+    }
+    if (!presence.mounted && !selection.target && lastTargetRef.current) {
+      lastTargetRef.current = null;
+      aiQuery.reset();
+      setCollectedItem(null);
+    }
+  }, [aiQuery.reset, presence.mounted, selection.target]);
+
+  const currentLookupForTarget = useCallback((target: SelectionTarget): Lookup => (
+    selection.lookup
+    && selection.lookup.selectedText === target.selectedText
+    && selection.lookup.context === target.context
+      ? selection.lookup
+      : { ...target, term: target.selectedText, entries: [] }
+  ), [selection.lookup]);
+
+  const collectForLookup = useCallback(async (lookup: Lookup) => {
+    const item = await learning.workspace.collectLookup(lookup);
+    if (item) setCollectedItem(item);
+    return item;
+  }, [learning.workspace]);
+
+  const openLearningForLookup = useCallback(async (lookup: Lookup) => {
+    const key = lookupLearningKey(lookup);
+    const existing = collectedItem && learningItemCaptureKeys(collectedItem).includes(key)
+      ? collectedItem
+      : learning.workspace.items.find((candidate) => learningItemCaptureKeys(candidate).includes(key));
+    if (existing) {
+      learning.actions.openLearningItem(existing.id, existing);
+      return;
+    }
+    const item = await learning.workspace.collectLookup(lookup);
+    if (item) {
+      learning.actions.openLearningItem(item.id, item);
+      return;
+    }
+    selection.close();
+    learning.actions.openLearningPage();
+  }, [collectedItem, learning.actions, learning.workspace, selection]);
+
+  if (!presence.mounted || !presence.value) return null;
+
+  const active = presence.value;
+  const activeLookup = active.kind === "dictionary"
+    ? active.lookup
+    : currentLookupForTarget(active.target);
+  const captured = learning.workspace.isCaptured(lookupLearningKey(activeLookup));
+
   return (
     <>
-      {selection.lookup && selection.tool === "dictionary" && (
+      {active.kind === "dictionary" && (
         <DictionaryPopover
-          lookup={selection.lookup}
-          loading={selection.lookupLoading}
+          lookup={active.lookup}
+          loading={active.loading}
           ankiEnabled={ankiEnabled}
+          captured={captured}
           compact={compact || undefined}
+          closing={presence.closing}
           onAskAi={() => void selection.openAi()}
-          onAddLearning={learning.workspace.collectLookup}
+          onAddLearning={collectForLookup}
+          onOpenLearning={!compact ? () => void openLearningForLookup(active.lookup) : undefined}
           onClose={selection.close}
         />
       )}
-      {selection.target && selection.tool === "ai" && (
+      {active.kind === "ai" && (
         <SelectionAiPopover
-          target={selection.target}
+          target={active.target}
           preferences={learning.workspace.preferences}
+          query={aiQuery}
+          captured={captured}
           compact={compact || undefined}
-          onBack={selection.lookup ? selection.returnToDictionary : undefined}
-          onAddLearning={async () => {
-            // 在点击时捕获当前 target，并且只复用属于同一选区的查词结果。
-            const target = selection.target;
-            if (!target) return null;
-            const lookup = selection.lookup
-              && selection.lookup.selectedText === target.selectedText
-              && selection.lookup.context === target.context
-              ? selection.lookup
-              : null;
-            return learning.workspace.collectLookup(lookup ?? { ...target, term: target.selectedText, entries: [] });
-          }}
+          closing={presence.closing}
+          onBack={active.hasLookup ? selection.returnToDictionary : undefined}
+          onAddLearning={() => collectForLookup(currentLookupForTarget(selection.target ?? active.target))}
+          onOpenLearning={!compact ? () => void openLearningForLookup(currentLookupForTarget(selection.target ?? active.target)) : undefined}
           onConfigure={() => void selection.openAiSettings()}
           onClose={selection.close}
         />

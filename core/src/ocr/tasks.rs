@@ -105,6 +105,9 @@ fn group_context(
 }
 
 pub fn source_view(config: &crate::config::VrOcrConfig) -> bool {
+    if config.use_vision_model {
+        return config.targets.is_empty();
+    }
     config
         .targets
         .iter()
@@ -168,6 +171,22 @@ impl ScanSummary {
     }
 }
 
+async fn wait_config_change(rx: &mut Option<tokio::sync::watch::Receiver<u64>>) -> bool {
+    match rx {
+        Some(rx) => rx.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+async fn wait_fallback_tick(interval: &mut Option<tokio::time::Interval>) {
+    match interval {
+        Some(interval) => {
+            interval.tick().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
 impl VrOcrService {
     pub fn configuration(&self) -> Result<ScanConfiguration, String> {
         self.config
@@ -188,22 +207,37 @@ impl VrOcrService {
                 && current.ocr.master_enabled;
             let desktop_enabled =
                 current.ocr.desktop_enabled && current.features.ocr && current.ocr.master_enabled;
-            if enabled != snapshot.ocr.enabled || desktop_enabled != snapshot.ocr.desktop_enabled {
-                return false;
-            }
-            let ocr_matches = if enabled == current.ocr.enabled
-                && desktop_enabled == current.ocr.desktop_enabled
-            {
-                current.ocr == snapshot.ocr
-            } else {
-                let mut ocr = current.ocr.clone();
-                ocr.enabled = enabled;
-                ocr.desktop_enabled = desktop_enabled;
-                ocr == snapshot.ocr
-            };
+            let ocr_matches = enabled == snapshot.ocr.enabled
+                && desktop_enabled == snapshot.ocr.desktop_enabled
+                && current.ocr.master_enabled == snapshot.ocr.master_enabled
+                && current.ocr.device == snapshot.ocr.device
+                && current.ocr.display_mode == snapshot.ocr.display_mode
+                && current.ocr.timeout_seconds == snapshot.ocr.timeout_seconds
+                && current.ocr.minimum_confidence == snapshot.ocr.minimum_confidence
+                && current.ocr.region_fraction == snapshot.ocr.region_fraction
+                && current.ocr.targets == snapshot.ocr.targets
+                && current.ocr.model_selection == snapshot.ocr.model_selection
+                && current.ocr.use_vision_model == snapshot.ocr.use_vision_model
+                && current.ocr.vision_model == snapshot.ocr.vision_model;
+            let profiles_match = snapshot.ocr.targets.iter().all(|target| {
+                let Some(id) = target.profile_id.as_deref() else {
+                    return true;
+                };
+                current.asr.api_profiles.iter().find(|p| p.id == id)
+                    == snapshot.asr.api_profiles.iter().find(|p| p.id == id)
+            }) && (!snapshot.ocr.use_vision_model
+                || snapshot
+                    .ocr
+                    .vision_model
+                    .profile_id
+                    .as_deref()
+                    .is_none_or(|id| {
+                        current.asr.api_profiles.iter().find(|p| p.id == id)
+                            == snapshot.asr.api_profiles.iter().find(|p| p.id == id)
+                    }));
             ocr_matches
+                && profiles_match
                 && current.translation.prompt == snapshot.translation.prompt
-                && current.asr.api_profiles == snapshot.asr.api_profiles
         })
     }
 
@@ -270,6 +304,32 @@ impl VrOcrService {
         let glossary = self
             .translation
             .ocr_glossary_fingerprint(&config.translation.prompt);
+        let target_hashers: Vec<Option<Sha256>> = ocr
+            .targets
+            .iter()
+            .map(|target| {
+                target_configured(target).then(|| {
+                    let profile = config
+                        .asr
+                        .api_profiles
+                        .iter()
+                        .find(|profile| Some(&profile.id) == target.profile_id.as_ref());
+                    let mut hasher = Sha256::new();
+                    hasher.update(
+                        serde_json::to_vec(&(
+                            target,
+                            profile,
+                            &config.translation.prompt,
+                            glossary,
+                            crate::translation::MODEL_REVISION,
+                            crate::translation::PROMPT_VERSION,
+                        ))
+                        .expect("OCR translation cache key is serializable"),
+                    );
+                    hasher
+                })
+            })
+            .collect();
         let mut blocks: [Vec<TranslatedBlock>; 2] = Default::default();
         let mut requests: Vec<TranslationRequest> = Vec::new();
         let mut seen = HashMap::new();
@@ -280,47 +340,77 @@ impl VrOcrService {
         let mut translating = false;
         let mut timed_out = false;
         let mut cache_hits = 0usize;
+        let mut dispatched = 0usize;
         let mut first_translation_ms = None;
-        let mut config_check = tokio::time::interval(std::time::Duration::from_millis(200));
+        let mut config_rx = self.config_changed.clone();
+        let mut fallback_config_check = config_rx
+            .is_none()
+            .then(|| tokio::time::interval(std::time::Duration::from_millis(200)));
         futures_util::pin_mut!(images);
         loop {
             if !self.matches_config(config) {
                 return Err("OCR configuration changed".into());
             }
             while pending.len() < 4 {
-                let Some(index) = queued.pop_front() else {
+                let Some(first) = queued.pop_front() else {
                     break;
                 };
-                let request = requests[index].clone();
-                pending.push(async move {
-                    let (translation, cached) =
-                        self.translate_request(config, glossary, request).await;
-                    (index, translation, cached)
-                });
+                let mut batch = vec![(first, requests[first].clone())];
+                let can_batch = dispatched >= 4
+                    && requests[first].context.is_empty()
+                    && requests[first].text.chars().count() <= 160
+                    && crate::translation::TranslationService::supports_ocr_batch(
+                        &requests[first].target,
+                        &config.asr.api_profiles,
+                    );
+                if can_batch {
+                    let target_index = requests[first].target_index;
+                    let matching: Vec<usize> = queued
+                        .iter()
+                        .copied()
+                        .filter(|&idx| {
+                            requests[idx].target_index == target_index
+                                && requests[idx].context.is_empty()
+                                && requests[idx].text.chars().count() <= 160
+                        })
+                        .take(5)
+                        .collect();
+                    if matching.len() >= 2 {
+                        queued.retain(|idx| !matching.contains(idx));
+                        for idx in matching {
+                            batch.push((idx, requests[idx].clone()));
+                        }
+                    }
+                }
+                dispatched += batch.len();
+                pending.push(self.translate_dispatch(config, glossary, batch));
             }
             if images_done && pending.is_empty() {
                 break;
             }
             tokio::select! {
                 biased;
-                Some((request_index, translation, cached)) = pending.next(), if !pending.is_empty() => {
+                Some(results) = pending.next(), if !pending.is_empty() => {
                     if !self.matches_config(config) {
                         return Err("OCR configuration changed".into());
                     }
-                    cache_hits += usize::from(cached);
-                    if first_translation_ms.is_none() && translation.text.is_some() {
-                        first_translation_ms = Some(started.elapsed().as_millis() as u64);
-                    }
-                    let request = &mut requests[request_index];
-                    request.translation = Some(translation.clone());
-                    pipeline(TranslationProgress::Finished(translation.text.as_ref().is_none_or(|text| text.trim().is_empty())));
-                    for &(eye, index) in &request.subscribers {
-                        let block = &mut blocks[eye][index];
-                        block.translations[request.target_index] = translation.clone();
-                        completed(BlockUpdate {
-                            scan_id, eye, target_language: Some(translation.target_language.clone()),
-                            block: block.clone(),
-                        });
+                    for (request_index, translation) in results {
+                        if first_translation_ms.is_none() && translation.text.is_some() {
+                            first_translation_ms = Some(started.elapsed().as_millis() as u64);
+                        }
+                        let request = &mut requests[request_index];
+                        request.translation = Some(translation.clone());
+                        pipeline(TranslationProgress::Finished(
+                            translation.text.as_ref().is_none_or(|text| text.trim().is_empty()),
+                        ));
+                        for &(eye, index) in &request.subscribers {
+                            let block = &mut blocks[eye][index];
+                            block.translations[request.target_index] = translation.clone();
+                            completed(BlockUpdate {
+                                scan_id, eye, target_language: Some(translation.target_language.clone()),
+                                block: block.clone(),
+                            });
+                        }
                     }
                 }
                 _ = tokio::time::sleep_until(deadline) => {
@@ -362,14 +452,15 @@ impl VrOcrService {
                             let context = &contexts[index];
                             let context_key: Vec<_> = context.iter()
                                 .map(|entry| (&entry.source, &entry.text)).collect();
-                            let profile = config.asr.api_profiles.iter()
-                                .find(|profile| Some(&profile.id) == target.profile_id.as_ref());
-                            let key: [u8; 32] = Sha256::digest(serde_json::to_vec(&(
-                                &block.source.text, target, profile, &config.translation.prompt,
-                                context_key, glossary,
-                                crate::translation::MODEL_REVISION,
-                                crate::translation::PROMPT_VERSION,
-                            )).expect("OCR translation cache key is serializable")).into();
+                            let mut hasher = target_hashers[target_index]
+                                .as_ref()
+                                .expect("configured OCR target has precomputed hasher")
+                                .clone();
+                            hasher.update(
+                                serde_json::to_vec(&(&block.source.text, context_key))
+                                    .expect("OCR translation cache key is serializable"),
+                            );
+                            let key: [u8; 32] = hasher.finalize().into();
                             // Pending and completed requests share subscribers; target slots stay separate.
                             if let Some(&request_index) = seen.get(&(key, target_index)) {
                                 let request: &mut TranslationRequest = &mut requests[request_index];
@@ -381,6 +472,34 @@ impl VrOcrService {
                                         block: block.clone(),
                                     });
                                 }
+                            } else if let Some(cached) = self
+                                .cache
+                                .lock()
+                                .expect("OCR translation cache lock")
+                                .get(&key)
+                            {
+                                cache_hits += 1;
+                                first_translation_ms
+                                    .get_or_insert_with(|| started.elapsed().as_millis() as u64);
+                                let translation = BlockTranslation {
+                                    target_language: target.target_language.clone(),
+                                    text: Some(cached),
+                                    error_code: None,
+                                };
+                                seen.insert((key, target_index), requests.len());
+                                requests.push(TranslationRequest {
+                                    key, text: block.source.text.clone(), context: context.clone(),
+                                    target_index, target: target.clone(),
+                                    subscribers: vec![(eye, index)],
+                                    translation: Some(translation.clone()),
+                                });
+                                pipeline(TranslationProgress::Registered);
+                                pipeline(TranslationProgress::Finished(false));
+                                block.translations[target_index] = translation.clone();
+                                completed(BlockUpdate {
+                                    scan_id, eye, target_language: Some(translation.target_language.clone()),
+                                    block: block.clone(),
+                                });
                             } else {
                                 seen.insert((key, target_index), requests.len());
                                 queued.push_back(requests.len());
@@ -395,7 +514,13 @@ impl VrOcrService {
                     }
                     pipeline(TranslationProgress::ImageDone(eye));
                 }
-                _ = config_check.tick() => {}
+                keep_watching = wait_config_change(&mut config_rx), if config_rx.is_some() => {
+                    if !keep_watching {
+                        config_rx = None;
+                    }
+                }
+                _ = wait_fallback_tick(&mut fallback_config_check),
+                    if fallback_config_check.is_some() => {}
             }
         }
         drop(pending);
@@ -416,27 +541,83 @@ impl VrOcrService {
         Ok(ScanResult { blocks, summary })
     }
 
+    async fn translate_dispatch(
+        &self,
+        config: &crate::config::AppConfig,
+        glossary: [u8; 32],
+        mut batch: Vec<(usize, TranslationRequest)>,
+    ) -> Vec<(usize, BlockTranslation)> {
+        if batch.len() == 1 {
+            let (index, request) = batch.pop().unwrap();
+            return vec![(
+                index,
+                self.translate_request(config, glossary, request).await,
+            )];
+        }
+        let target = &batch[0].1.target;
+        let texts: Vec<&str> = batch.iter().map(|(_, req)| req.text.as_str()).collect();
+        if let Ok(translated) = self
+            .translation
+            .translate_ocr_batch(
+                target,
+                &config.translation.prompt,
+                &config.asr.api_profiles,
+                &texts,
+            )
+            .await
+            && translated.len() == batch.len()
+        {
+            return batch
+                .into_iter()
+                .zip(translated)
+                .map(|((index, request), text)| {
+                    self.cache_translation(config, glossary, request.key, &text);
+                    (
+                        index,
+                        BlockTranslation {
+                            target_language: request.target.target_language,
+                            text: Some(text),
+                            error_code: None,
+                        },
+                    )
+                })
+                .collect();
+        }
+        futures_util::future::join_all(batch.into_iter().map(|(index, request)| async move {
+            (
+                index,
+                self.translate_request(config, glossary, request).await,
+            )
+        }))
+        .await
+    }
+
+    fn cache_translation(
+        &self,
+        config: &crate::config::AppConfig,
+        glossary: [u8; 32],
+        key: [u8; 32],
+        text: &str,
+    ) {
+        if self.matches_config(config)
+            && glossary
+                == self
+                    .translation
+                    .ocr_glossary_fingerprint(&config.translation.prompt)
+        {
+            self.cache
+                .lock()
+                .expect("OCR translation cache lock")
+                .insert(key, text.to_owned());
+        }
+    }
+
     async fn translate_request(
         &self,
         config: &crate::config::AppConfig,
         glossary: [u8; 32],
         request: TranslationRequest,
-    ) -> (BlockTranslation, bool) {
-        let cached = self
-            .cache
-            .lock()
-            .expect("OCR translation cache lock")
-            .get(&request.key);
-        if let Some(cached) = cached {
-            return (
-                BlockTranslation {
-                    target_language: request.target.target_language,
-                    text: Some(cached),
-                    error_code: None,
-                },
-                true,
-            );
-        }
+    ) -> BlockTranslation {
         let result = self
             .translation
             .translate(
@@ -465,19 +646,10 @@ impl VrOcrService {
                 error_code: Some(error.code.into()),
             },
         };
-        if self.matches_config(config)
-            && glossary
-                == self
-                    .translation
-                    .ocr_glossary_fingerprint(&config.translation.prompt)
-            && let Some(text) = &translation.text
-        {
-            self.cache
-                .lock()
-                .expect("OCR translation cache lock")
-                .insert(request.key, text.clone());
+        if let Some(text) = &translation.text {
+            self.cache_translation(config, glossary, request.key, text);
         }
-        (translation, false)
+        translation
     }
 }
 

@@ -1,5 +1,5 @@
-//! Yomitan 词典包（zip + term_bank_*.json）解析。
-//! 与 Python 版 `app/dictionary.py` 的校验规则和文本抽取逻辑保持一致。
+//! Parser for Yomitan dictionary packages (`zip` + `term_bank_*.json`).
+//! Handles archive validation, metadata parsing, and glossary text extraction.
 
 use std::io::{Cursor, Read};
 
@@ -79,7 +79,7 @@ impl<'a> YomitanImporter<'a> {
             .map_err(|_| "Dictionary file is not a valid ZIP archive".to_string())
     }
 
-    /// 扫描压缩包：定位 index.json 与 term_bank_*.json，并解析元数据。
+    /// Scans the archive to locate `index.json` and `term_bank_*.json`, then parses metadata.
     fn inspect(&mut self) -> Result<(), String> {
         let mut zip = Self::zip_archive(self.archive)?;
         if zip.len() > MAX_FILES {
@@ -116,7 +116,7 @@ impl<'a> YomitanImporter<'a> {
         if indexes.is_empty() {
             return Err("Invalid Yomitan dictionary: index.json is missing".into());
         }
-        // 取路径最浅的 index.json
+        // Pick the shallowest `index.json` path.
         let index_name = indexes
             .into_iter()
             .min_by_key(|name| (name.matches('/').count(), name.len()))
@@ -163,7 +163,7 @@ impl<'a> YomitanImporter<'a> {
         Ok(())
     }
 
-    /// 逐条处理词条，只在内存中保留当前 term bank。
+    /// Processes entries one by one, keeping only the current term bank in memory.
     #[cfg(test)]
     pub fn for_each_entry(
         &self,
@@ -345,14 +345,14 @@ fn read_json(
     if bytes.len() as u64 > max_bytes {
         return Err(format!("{name} exceeds the size limit"));
     }
-    // 容忍 UTF-8 BOM（Python 侧用 utf-8-sig 解码）
+    // Strip a leading UTF-8 BOM if present.
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         bytes.drain(..3);
     }
     serde_json::from_slice(&bytes).map_err(|_| format!("Failed to read {name}"))
 }
 
-/// 词条字段的字符串化（Yomitan 词条首两项恒为字符串，容忍数字兜底）。
+/// Stringifies a term field (the first two Yomitan fields are normally strings, with a fallback for numbers).
 fn json_text(value: &Value) -> String {
     match value {
         Value::String(text) => text.trim().to_owned(),
@@ -369,18 +369,18 @@ fn glossary_text(glossary: &[Value]) -> String {
         }
         let before_content = output.len();
         append_text_content(value, &mut output);
-        if output.len() == before_content {
+        if output[before_content..].trim().is_empty() {
             output.truncate(before_separator);
         }
     }
-    trim_in_place(&mut output);
+    normalize_glossary_whitespace(&mut output);
     output
 }
 
-/// 从 Yomitan 结构化内容中抽取纯文本（图片使用替代文本，br 转换为换行）。
+/// Extracts plain text from Yomitan structured content (uses alt text for images and converts `br` tags to newlines).
 fn append_text_content(value: &Value, output: &mut String) {
     match value {
-        Value::String(text) => output.push_str(text.trim()),
+        Value::String(text) => push_normalized_text(text, output),
         Value::Array(items) => {
             for item in items {
                 append_text_content(item, output);
@@ -390,7 +390,10 @@ fn append_text_content(value: &Value, output: &mut String) {
             let entry_type = map.get("type").and_then(Value::as_str);
             let tag = map.get("tag").and_then(Value::as_str);
             if entry_type == Some("text") {
-                output.push_str(map.get("text").and_then(Value::as_str).unwrap_or("").trim());
+                push_normalized_text(
+                    map.get("text").and_then(Value::as_str).unwrap_or(""),
+                    output,
+                );
             } else if entry_type == Some("image") || tag == Some("img") {
                 output.push_str(
                     map.get("alt")
@@ -417,15 +420,32 @@ fn append_text_content(value: &Value, output: &mut String) {
     }
 }
 
-fn trim_in_place(value: &mut String) {
-    let start = value.len() - value.trim_start().len();
-    let end = value.trim_end().len();
-    if start >= end {
-        value.clear();
-        return;
+fn push_normalized_text(text: &str, output: &mut String) {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    output.push_str(&normalized);
+}
+
+fn normalize_glossary_whitespace(value: &mut String) {
+    let mut out = String::with_capacity(value.len());
+    let mut empty_run = 0usize;
+    for line in value.split('\n') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if !out.is_empty() {
+                empty_run += 1;
+            }
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+            if empty_run > 0 {
+                out.push('\n');
+            }
+        }
+        empty_run = 0;
+        out.push_str(trimmed);
     }
-    value.truncate(end);
-    value.drain(..start);
+    *value = out;
 }
 
 fn truncate_chars(value: &mut String, max_chars: usize) -> usize {
@@ -449,7 +469,7 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    /// 构造一个最小合法的 Yomitan 词典包
+    /// Builds a minimal valid Yomitan dictionary archive.
     fn sample_archive() -> Vec<u8> {
         let buffer = Cursor::new(Vec::new());
         let mut writer = zip::ZipWriter::new(buffer);
@@ -482,8 +502,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].term, "食べる");
         assert_eq!(records[0].reading, "たべる");
-        // 与 Python 版一致：text_content(br) 产生 "\n"，join 后再叠加换行，strip 只去首尾
-        assert_eq!(records[0].definition, "吃\n\n\n食用");
+        assert_eq!(records[0].definition, "吃\n食用");
         assert_eq!(records[0].score, 5.0);
     }
 
@@ -500,6 +519,12 @@ mod tests {
             ]
         })];
         assert_eq!(glossary_text(&glossary), "第一义项\n例句一\n例句二");
+
+        let inline = vec![serde_json::json!({
+            "type": "structured-content",
+            "content": ["to ", {"tag": "span", "content": "eat"}]
+        })];
+        assert_eq!(glossary_text(&inline), "to eat");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! 字幕翻译编排。专业翻译 API 在这里适配；通用 LLM 调用委托给 `llm` 模块。
+//! Subtitle translation orchestration. Dedicated translation APIs are adapted here; general LLM calls are delegated to the `llm` module.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +11,7 @@ use crate::config::{
 use crate::credentials;
 use crate::llm::{LlmClient, LlmProgress, LlmRequest};
 use crate::models::{SubtitleTranslation, now_iso8601};
-use crate::providers::{self, CAPABILITY_TEXT_TRANSLATION, OPENAI_PROVIDER, ServiceAdapter};
+use crate::providers::{self, CAPABILITY_TEXT_TRANSLATION, ServiceAdapter};
 
 pub(crate) mod context;
 mod deepl;
@@ -99,18 +99,16 @@ impl TranslationService {
         crate::mod_ext::translation::stop_capture_runtime(self.mod_backends.as_ref()).await
     }
 
+    pub(crate) fn ocr_glossary_text(&self, prompt: &TranslationPromptConfig) -> String {
+        match self.glossary.as_ref().map(|store| store.llm_snapshot()) {
+            Some(snapshot) => snapshot.formatted().to_owned(),
+            None => crate::glossary::format_llm_glossary(&prompt.glossary),
+        }
+    }
+
     pub(crate) fn ocr_glossary_fingerprint(&self, prompt: &TranslationPromptConfig) -> [u8; 32] {
         use sha2::{Digest, Sha256};
-        let formatted = self.glossary.as_ref().map(|store| store.llm_snapshot());
-        let legacy;
-        let text = match &formatted {
-            Some(snapshot) => snapshot.formatted(),
-            None => {
-                legacy = crate::glossary::format_llm_glossary(&prompt.glossary);
-                &legacy
-            }
-        };
-        Sha256::digest(text.as_bytes()).into()
+        Sha256::digest(self.ocr_glossary_text(prompt).as_bytes()).into()
     }
 
     #[cfg(test)]
@@ -270,50 +268,9 @@ impl TranslationService {
         {
             return result;
         }
-        let profile_id = target_config.profile_id.as_deref().ok_or_else(|| {
-            error(
-                "translation.not_configured",
-                "No translation API profile is selected",
-                false,
-            )
-        })?;
-        let profile = profiles
-            .iter()
-            .find(|profile| profile.id == profile_id)
-            .ok_or_else(|| {
-                error(
-                    "translation.not_configured",
-                    "The selected translation API profile does not exist",
-                    false,
-                )
-            })?;
-        if !providers::supports_translation_language(profile, target) {
-            return Err(error(
-                "translation.invalid_target_language",
-                format!(
-                    "The selected translation provider does not support target language: {target}"
-                ),
-                false,
-            ));
-        }
-        let api_key = if profile.requires_api_key() {
-            credentials::read_credential_async(&profile.id, &profile.provider)
-                .await
-                .map_err(|detail| error("translation.credential_failed", detail, false))?
-                .ok_or_else(|| {
-                    error(
-                        "translation.credential_missing",
-                        "The selected translation API profile has no API key",
-                        false,
-                    )
-                })?
-        } else {
-            String::new()
-        };
-
-        let resolved = providers::resolve_profile_capability(profile, CAPABILITY_TEXT_TRANSLATION)
-            .map_err(|detail| error("translation.unsupported_provider", detail, false))?;
-        match resolved.service.adapter {
+        let (profile, api_key, adapter) =
+            self.resolve_remote_profile(target_config, profiles).await?;
+        match adapter {
             ServiceAdapter::DeepLTextTranslation => {
                 deepl::translate(&self.http, profile, &api_key, text, source_language, target).await
             }
@@ -367,6 +324,181 @@ impl TranslationService {
                 false,
             )),
         }
+    }
+
+    pub(crate) fn supports_ocr_batch(
+        target_config: &TranslationTargetConfig,
+        profiles: &[ApiProfile],
+    ) -> bool {
+        if matches!(
+            target_config.backend,
+            TranslationBackend::PlamoLocal
+                | TranslationBackend::OpusMtLocal
+                | TranslationBackend::HyMtLocal
+        ) {
+            return false;
+        }
+        let Some(profile_id) = target_config.profile_id.as_deref() else {
+            return false;
+        };
+        let Some(profile) = profiles.iter().find(|profile| profile.id == profile_id) else {
+            return false;
+        };
+        let Ok(resolved) =
+            providers::resolve_profile_capability(profile, CAPABILITY_TEXT_TRANSLATION)
+        else {
+            return false;
+        };
+        matches!(
+            resolved.service.adapter,
+            ServiceAdapter::OpenAiResponses
+                | ServiceAdapter::OpenAiChatCompletions { .. }
+                | ServiceAdapter::AlibabaChatCompletions
+                | ServiceAdapter::GeminiGenerateContent
+        )
+    }
+
+    pub(crate) async fn translate_ocr_batch(
+        &self,
+        target_config: &TranslationTargetConfig,
+        prompt_config: &TranslationPromptConfig,
+        profiles: &[ApiProfile],
+        texts: &[&str],
+    ) -> Result<Vec<String>, TranslationError> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let target = &target_config.target_language;
+        if !providers::is_valid_translation_language(target) {
+            return Err(error(
+                "translation.invalid_target_language",
+                format!("Invalid translation target language: {target}"),
+                false,
+            ));
+        }
+        let (profile, api_key, adapter) =
+            self.resolve_remote_profile(target_config, profiles).await?;
+        if !matches!(
+            adapter,
+            ServiceAdapter::OpenAiResponses
+                | ServiceAdapter::OpenAiChatCompletions { .. }
+                | ServiceAdapter::AlibabaChatCompletions
+                | ServiceAdapter::GeminiGenerateContent
+        ) {
+            return Err(error(
+                "translation.unsupported_provider",
+                "OCR batch translation requires an LLM provider",
+                false,
+            ));
+        }
+        let glossary = self
+            .glossary
+            .as_ref()
+            .map(|glossary| glossary.llm_snapshot());
+        let builder = TranslationPromptBuilder::new(prompt_config);
+        let builder = match glossary.as_ref() {
+            Some(glossary) => builder.with_formatted_glossary(glossary.formatted()),
+            None => builder,
+        };
+        let mut prompt = builder.build(None, target, &[], "");
+        let target_label = providers::translation_language_name(target)
+            .map(|name| format!("{name} [{target}]"))
+            .unwrap_or_else(|| target.to_owned());
+        prompt.instructions = format!(
+            "{}\n\nTranslate each string in the input JSON array into {target_label}. \
+Return ONLY a valid JSON array of translated strings in the exact same order and length ({} items), with no markdown fences or extra text.",
+            prompt.instructions,
+            texts.len()
+        );
+        let input = serde_json::to_string(texts).map_err(|detail| {
+            error(
+                "translation.invalid_text",
+                format!("Could not serialize batch texts: {detail}"),
+                false,
+            )
+        })?;
+        let model = target_config.model.as_str();
+        let raw = self
+            .llm
+            .generate_for_capability(
+                profile,
+                &api_key,
+                CAPABILITY_TEXT_TRANSLATION,
+                LlmRequest {
+                    model,
+                    instructions: &prompt.instructions,
+                    input: &input,
+                    max_output_tokens: None,
+                    thinking_enabled: target_config.thinking_enabled,
+                    reasoning_control: target_config.reasoning_control.clone(),
+                },
+                None,
+            )
+            .await
+            .map_err(|err| TranslationError {
+                code: err.code,
+                detail: err.detail,
+                retryable: err.retryable,
+                retry_after: err.retry_after,
+            })?;
+        parse_batch_translations(&raw, texts.len()).ok_or_else(|| {
+            error(
+                "translation.batch_parse_failed",
+                "Batch LLM output did not match requested JSON array length",
+                false,
+            )
+        })
+    }
+
+    async fn resolve_remote_profile<'a>(
+        &self,
+        target_config: &TranslationTargetConfig,
+        profiles: &'a [ApiProfile],
+    ) -> Result<(&'a ApiProfile, String, ServiceAdapter), TranslationError> {
+        let target = &target_config.target_language;
+        let profile_id = target_config.profile_id.as_deref().ok_or_else(|| {
+            error(
+                "translation.not_configured",
+                "No translation API profile is selected",
+                false,
+            )
+        })?;
+        let profile = profiles
+            .iter()
+            .find(|profile| profile.id == profile_id)
+            .ok_or_else(|| {
+                error(
+                    "translation.not_configured",
+                    "The selected translation API profile does not exist",
+                    false,
+                )
+            })?;
+        if !providers::supports_translation_language(profile, target) {
+            return Err(error(
+                "translation.invalid_target_language",
+                format!(
+                    "The selected translation provider does not support target language: {target}"
+                ),
+                false,
+            ));
+        }
+        let api_key = if profile.requires_api_key() {
+            credentials::read_credential_async(&profile.id, &profile.provider)
+                .await
+                .map_err(|detail| error("translation.credential_failed", detail, false))?
+                .ok_or_else(|| {
+                    error(
+                        "translation.credential_missing",
+                        "The selected translation API profile has no API key",
+                        false,
+                    )
+                })?
+        } else {
+            String::new()
+        };
+        let resolved = providers::resolve_profile_capability(profile, CAPABILITY_TEXT_TRANSLATION)
+            .map_err(|detail| error("translation.unsupported_provider", detail, false))?;
+        Ok((profile, api_key, resolved.service.adapter))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -491,16 +623,6 @@ impl TranslationService {
             None => builder,
         };
         let prompt = builder.build(source, target, context, text);
-        let details = self
-            .llm
-            .openrouter_model_details(profile, api_key, model)
-            .await;
-        let needs_reasoning = profile.provider == providers::OPENROUTER_PROVIDER
-            && crate::llm::openrouter::needs_reasoning_budget(
-                details.as_ref(),
-                thinking_enabled,
-                model,
-            );
         let translated = self
             .llm
             .generate_for_capability(
@@ -511,11 +633,7 @@ impl TranslationService {
                     model,
                     instructions: &prompt.instructions,
                     input: &prompt.input,
-                    max_output_tokens: translation_output_token_limit(
-                        text,
-                        &profile.provider,
-                        thinking_enabled || needs_reasoning,
-                    ),
+                    max_output_tokens: None,
                     thinking_enabled,
                     reasoning_control: reasoning_control.cloned(),
                 },
@@ -556,6 +674,9 @@ pub(crate) fn capture_requires_backend(config: &AppConfig, backend: TranslationB
         || (config.audio.microphone.mode != "disabled"
             && uses_local(&config.translation.microphone_targets, true))
         || (config.vrchat_chatbox.enabled && uses_local(&config.translation.speaker_targets, false))
+        || (config.vrchat_chatbox.enabled
+            && !config.vrchat_player_id.trim().is_empty()
+            && uses_local(&config.translation.microphone_targets, false))
 }
 
 #[cfg(test)]
@@ -564,30 +685,24 @@ pub(crate) fn capture_requires_local_runtime(config: &AppConfig) -> bool {
         || capture_requires_backend(config, TranslationBackend::HyMtLocal)
 }
 
-fn translation_output_token_limit(text: &str, provider: &str, thinking_enabled: bool) -> u32 {
-    let estimated = text.chars().count().saturating_mul(2).saturating_add(64);
-    let visible = estimated.clamp(128, 8_192) as u32;
-    let openai = provider == OPENAI_PROVIDER;
-    let alibaba = matches!(
-        provider,
-        providers::ALIBABA_PROVIDER
-            | providers::QWEN_AI_PROVIDER
-            | providers::QWEN_CLOUD_PROVIDER
-            | providers::ALIBABA_TOKEN_PLAN_PROVIDER
-    );
-    let openrouter = provider == providers::OPENROUTER_PROVIDER;
-    if !(openai || (alibaba || openrouter) && thinking_enabled) {
-        return visible;
+fn parse_batch_translations(raw: &str, expected: usize) -> Option<Vec<String>> {
+    let trimmed = raw.trim();
+    let candidate = trimmed
+        .strip_prefix("```")
+        .and_then(|rest| {
+            let body = rest
+                .strip_prefix("json")
+                .or_else(|| rest.strip_prefix("JSON"))
+                .unwrap_or(rest);
+            body.trim_start().strip_suffix("```")
+        })
+        .unwrap_or(trimmed)
+        .trim();
+    let items: Vec<String> = serde_json::from_str(candidate).ok()?;
+    if items.len() != expected || items.iter().any(|item| item.trim().is_empty()) {
+        return None;
     }
-    let (minimum, reasoning_reserve) = if thinking_enabled {
-        (4_096, 2_048)
-    } else {
-        (1_024, 512)
-    };
-    visible
-        .saturating_add(reasoning_reserve)
-        .max(minimum)
-        .min(16_384)
+    Some(items)
 }
 
 pub fn same_translation_language(source: &str, target: &str) -> bool {
@@ -702,6 +817,23 @@ mod tests {
     }
 
     #[test]
+    fn self_chatbox_uses_local_runtime_when_player_id_and_mic_local_target_configured() {
+        let mut config = AppConfig::default();
+        config.translation.mode = "automatic".into();
+        config.audio.output.mode = "disabled".into();
+        config.audio.microphone.mode = "disabled".into();
+        config.vrchat_chatbox.enabled = true;
+        config.translation.speaker_targets = vec![TranslationTargetConfig::new("ja")];
+        config.translation.microphone_targets = vec![local_target()];
+
+        config.vrchat_player_id = "   ".into();
+        assert!(!capture_requires_local_runtime(&config));
+
+        config.vrchat_player_id = "Dreaminko".into();
+        assert!(capture_requires_local_runtime(&config));
+    }
+
+    #[test]
     fn native_live_translation_skips_its_first_local_target() {
         let mut config = AppConfig::default();
         config.translation.mode = "automatic".into();
@@ -789,72 +921,5 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error.code, "translation.not_configured");
-    }
-
-    #[test]
-    fn translation_output_limit_scales_without_unbounded_generation() {
-        assert_eq!(
-            translation_output_token_limit("こんにちは", providers::OPENROUTER_PROVIDER, true),
-            4096
-        );
-        assert_eq!(
-            translation_output_token_limit("こんにちは", providers::OPENROUTER_PROVIDER, false),
-            128
-        );
-        assert_eq!(
-            translation_output_token_limit("hello", providers::DEEPSEEK_PROVIDER, false),
-            128
-        );
-        assert_eq!(
-            translation_output_token_limit(&"あ".repeat(200), providers::DEEPSEEK_PROVIDER, false),
-            464
-        );
-        assert_eq!(
-            translation_output_token_limit(
-                &"あ".repeat(5_000),
-                providers::DEEPSEEK_PROVIDER,
-                false
-            ),
-            8_192
-        );
-        assert_eq!(
-            translation_output_token_limit("hello", OPENAI_PROVIDER, false),
-            1_024
-        );
-        assert_eq!(
-            translation_output_token_limit("hello", OPENAI_PROVIDER, true),
-            4_096
-        );
-        assert_eq!(
-            translation_output_token_limit(&"あ".repeat(5_000), OPENAI_PROVIDER, true),
-            10_240
-        );
-    }
-
-    #[test]
-    fn alibaba_thinking_translation_has_a_bounded_reasoning_reserve() {
-        for provider in [
-            providers::ALIBABA_PROVIDER,
-            providers::QWEN_AI_PROVIDER,
-            providers::QWEN_CLOUD_PROVIDER,
-            providers::ALIBABA_TOKEN_PLAN_PROVIDER,
-        ] {
-            assert_eq!(
-                translation_output_token_limit("hello", provider, true),
-                4_096
-            );
-            assert_eq!(
-                translation_output_token_limit(&"a".repeat(5_000), provider, true),
-                10_240
-            );
-            assert_eq!(
-                translation_output_token_limit("hello", provider, false),
-                128
-            );
-        }
-        assert_eq!(
-            translation_output_token_limit("hello", providers::GROQ_PROVIDER, true),
-            128
-        );
     }
 }

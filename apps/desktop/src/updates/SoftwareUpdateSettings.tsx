@@ -1,11 +1,12 @@
-import { ExternalLink, RefreshCw } from "lucide-react";
+import { ExternalLink, FileText, RefreshCw } from "lucide-react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { PreferenceToggle } from "../settings/SettingsControls";
 import { openReleasePage } from "./app-updater";
+import { ChangelogDialog } from "./ChangelogDialog";
 import { UpdateDownloadProgress } from "./UpdateDownloadProgress";
 import {
-  extractNotesPreview,
   formatLastCheckedTime,
   isNightlyVersion,
   resolveUpdateErrorKey,
@@ -31,6 +32,8 @@ export function SoftwareUpdateSettings({
   transcriptionRunning?: boolean;
 }) {
   const { t, i18n } = useTranslation();
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const changelogButtonRef = useRef<HTMLButtonElement | null>(null);
   const busy = updater.preferenceSaving || updater.phase === "checking"
     || updater.phase === "downloading"
     || updater.phase === "installing";
@@ -39,7 +42,6 @@ export function SoftwareUpdateSettings({
   const currentIsNightly = isNightlyVersion(updater.buildInfo?.version);
   const lastCheckedText = formatLastCheckedTime(updater.lastCheckedAt, i18n.language);
   const available = updater.update;
-  const previewItems = available ? extractNotesPreview(updater.liveNotes ?? available.notes, 2) : [];
   const isSkipped = Boolean(available && updater.skippedVersion === available.version);
 
   return (
@@ -68,15 +70,26 @@ export function SoftwareUpdateSettings({
             <p role="status">{t("platform.manual_updates")}</p>
           )}
         </div>
-        <button
-          className="secondary-button"
-          type="button"
-          disabled={busy || !updater.buildInfo?.updaterAvailable}
-          onClick={() => void updater.check(true)}
-        >
-          <RefreshCw className={updater.phase === "checking" ? "spin" : ""} size={15} />
-          {t("updates.checkNow")}
-        </button>
+        <div className="software-update-summary-actions">
+          <button
+            ref={changelogButtonRef}
+            className="secondary-button"
+            type="button"
+            onClick={() => setChangelogOpen(true)}
+          >
+            <FileText size={15} />
+            {t("updates.changelog")}
+          </button>
+          <button
+            className="secondary-button"
+            type="button"
+            disabled={busy || !updater.buildInfo?.updaterAvailable}
+            onClick={() => void updater.check(true)}
+          >
+            <RefreshCw className={updater.phase === "checking" ? "spin" : ""} size={15} />
+            {t("updates.checkNow")}
+          </button>
+        </div>
       </div>
 
       {available && (
@@ -97,14 +110,6 @@ export function SoftwareUpdateSettings({
               )}
             </div>
           </div>
-
-          {previewItems.length > 0 && (
-            <ul className="update-notice-preview">
-              {previewItems.map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-          )}
 
           <UpdateDownloadProgress updater={updater} />
 
@@ -170,6 +175,17 @@ export function SoftwareUpdateSettings({
           )}
         </>
       )}
+      {updater.preferenceError && (
+        <p className="error" role="alert">
+          {t(`updates.errors.${resolveUpdateErrorKey(updater.preferenceError)}`)}
+        </p>
+      )}
+      <ChangelogDialog
+        open={changelogOpen}
+        updater={updater}
+        returnFocusRef={changelogButtonRef}
+        onClose={() => setChangelogOpen(false)}
+      />
     </section>
   );
 }

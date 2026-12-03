@@ -63,7 +63,8 @@ pub(super) struct SubtitleContextQuery {
 }
 
 pub(super) async fn catalog(State(state): State<ContentState>) -> ApiResult<Json<Value>> {
-    let catalog = db_call(Arc::clone(&state.db), |db| db.conversation_catalog())
+    let catalog = state
+        .db_read_call(|db| db.conversation_catalog())
         .await
         .map_err(conversation_error("conversations.catalog_failed"))?;
     Ok(Json(json!(catalog)))
@@ -73,6 +74,15 @@ pub(super) async fn create(
     State(state): State<ServiceContext>,
     Json(_input): Json<EmptyRequest>,
 ) -> ApiResult<Json<Value>> {
+    let catalog = archive_active_conversation(state)
+        .await
+        .map_err(conversation_error("conversations.create_failed"))?;
+    Ok(Json(json!(catalog)))
+}
+
+pub(crate) async fn archive_active_conversation(
+    state: ServiceContext,
+) -> crate::error::AppResult<crate::db::conversations::ConversationCatalog> {
     let auto_generate = {
         let config = state.config.config.read().expect("config lock");
         config.conversation_titles.auto_generate
@@ -84,12 +94,11 @@ pub(super) async fn create(
         publish_catalog(&conversation_catalog, &catalog);
         Ok((catalog, job))
     })
-    .await
-    .map_err(conversation_error("conversations.create_failed"))?;
+    .await?;
     if let Some(job) = job {
         conversation_titles::spawn(state, job, true);
     }
-    Ok(Json(json!(catalog)))
+    Ok(catalog)
 }
 
 pub(super) async fn generate_title(
@@ -203,13 +212,22 @@ pub(super) async fn subtitles(
     validate_path_id(&id)?;
     let limit = parse_limit(query.limit.as_deref())?;
     let before_id = parse_before_id(query.before_id.as_deref())?;
-    let page = db_call(Arc::clone(&state.db), move |db| {
-        db.conversation_subtitles(&id, limit, before_id)
-    })
-    .await
-    .map_err(conversation_error("conversations.subtitles_failed"))?
-    .ok_or_else(conversation_not_found)?;
-    Ok(Json(json!(page)))
+    let page = state
+        .db_read_call(move |db| db.conversation_subtitles(&id, limit, before_id))
+        .await
+        .map_err(conversation_error("conversations.subtitles_failed"))?
+        .ok_or_else(conversation_not_found)?;
+    let mut value = json!(page);
+    if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items {
+            if item.get("source").and_then(Value::as_str) != Some("world")
+                && let Some(text) = item.get("text").and_then(Value::as_str).map(str::to_owned)
+            {
+                crate::attach_detected_language_json(item, &text);
+            }
+        }
+    }
+    Ok(Json(value))
 }
 
 pub(super) async fn subtitle_context(
@@ -221,13 +239,22 @@ pub(super) async fn subtitle_context(
     let subtitle_id =
         parse_positive_id(Some(&subtitle_id), "subtitle_id")?.expect("subtitle_id is present");
     let radius = parse_radius(query.radius.as_deref())?;
-    let context = db_call(Arc::clone(&state.db), move |db| {
-        db.conversation_subtitle_context(&id, subtitle_id, radius)
-    })
-    .await
-    .map_err(conversation_error("conversations.subtitle_context_failed"))?
-    .ok_or_else(conversation_not_found)?;
-    Ok(Json(json!(context)))
+    let context = state
+        .db_read_call(move |db| db.conversation_subtitle_context(&id, subtitle_id, radius))
+        .await
+        .map_err(conversation_error("conversations.subtitle_context_failed"))?
+        .ok_or_else(conversation_not_found)?;
+    let mut value = json!(context);
+    if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items {
+            if item.get("source").and_then(Value::as_str) != Some("world")
+                && let Some(text) = item.get("text").and_then(Value::as_str).map(str::to_owned)
+            {
+                crate::attach_detected_language_json(item, &text);
+            }
+        }
+    }
+    Ok(Json(value))
 }
 
 fn patch_value_as_deref(value: &Option<Option<String>>) -> Option<Option<&str>> {

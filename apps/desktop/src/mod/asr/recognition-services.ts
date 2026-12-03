@@ -46,3 +46,25 @@ export function modRecognitionEngineLabel(asr: AsrSettings): string | null {
     ? localStreamingEngineLabel(asr.local_streaming?.engine)
     : null;
 }
+
+const NON_CHINESE_LOCAL_ENGINES = new Set([
+  "parakeet_tdt_en",
+  "parakeet_tdt_v3_eu",
+  "moonshine_v2_small_en",
+  "moonshine_v2_small_ja",
+]);
+
+export function isNonChineseMicrophoneAsr(asr: AsrSettings): boolean {
+  const langs = asr.microphone_languages ?? [];
+  const hasChinese = langs.some((lang) => lang.trim().toLowerCase().startsWith("zh"));
+  if (asr.backend === LOCAL_STREAMING_RECOGNITION_SOURCE) {
+    const engine = asr.local_streaming?.engine ?? "sensevoice_small";
+    return NON_CHINESE_LOCAL_ENGINES.has(engine)
+      || (engine === "moonshine_v2_medium" && !hasChinese);
+  }
+  if (langs.length === 0) return false;
+  return !langs.some((lang) => {
+    const lower = lang.trim().toLowerCase();
+    return lower === "" || lower === "auto" || lower.startsWith("zh");
+  });
+}

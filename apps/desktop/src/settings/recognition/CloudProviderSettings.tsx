@@ -17,7 +17,6 @@ import type {
 } from "../../providers/types";
 import type { Settings } from "../types";
 import { Select } from "../SettingsControls";
-import { RecognitionLanguageSelect } from "./RecognitionLanguageSelect";
 
 function AsrContextField({
   value,
@@ -146,12 +145,6 @@ export function CloudProviderSettings({
             onCommit={(context) => updateServiceSettings({ context })}
           />
         )}
-        <RecognitionLanguageSelect
-          value={Boolean(liveTranslationServiceName(service?.id)) ? "auto" : draft.asr.language}
-          disabled={disabled || Boolean(liveTranslationServiceName(service?.id))}
-          supportedLanguages={service?.recognition_languages}
-          onChange={(value) => onUpdateAsr("language", value)}
-        />
         {Boolean(liveTranslationServiceName(service?.id)) && <div className="cloud-transport-hint" role="note"><strong>{liveTranslationServiceName(service?.id)}</strong><small>{t("settings.translation.liveTranslateHint")}</small><small>{t("settings.translation.liveTranslatePreview")}</small></div>}
       </div>
     </div>

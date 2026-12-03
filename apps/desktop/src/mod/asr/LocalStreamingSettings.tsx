@@ -6,7 +6,6 @@ import { localEngineApi, type LocalEngineModel } from "../local-engine-api";
 import { formatBytes } from "../../settings/settings-derived";
 import { Select } from "../../settings/SettingsControls";
 import type { Settings } from "../../settings/types";
-import { RecognitionLanguageSelect } from "../../settings/recognition/RecognitionLanguageSelect";
 
 const FALLBACK_ASR_MODELS: Pick<
   LocalEngineModel,
@@ -143,17 +142,19 @@ export function LocalStreamingSettings({
     return { value: item.id, label: `${item.name}${suffix}` };
   });
 
+  const primarySpeakerLang = draft.asr.speaker_languages[0] ?? "auto";
+
   const handleEngineChange = (nextEngine: string) => {
     updateLocalStreaming({ engine: nextEngine });
     const meta = models.find((m) => m.id === nextEngine)
       ?? FALLBACK_ASR_MODELS.find((m) => m.id === nextEngine);
     if (!meta) return;
     if (meta.languages.length === 1) {
-      onUpdateAsr("language", meta.languages[0] as Settings["asr"]["language"]);
-    } else if (meta.manual_language_required && !meta.languages.includes(draft.asr.language)) {
-      onUpdateAsr("language", meta.default_language as Settings["asr"]["language"]);
-    } else if (!meta.manual_language_required && !meta.languages.includes(draft.asr.language)) {
-      onUpdateAsr("language", "auto");
+      onUpdateAsr("speaker_languages", [meta.languages[0]]);
+    } else if (meta.manual_language_required && !meta.languages.includes(primarySpeakerLang)) {
+      onUpdateAsr("speaker_languages", [meta.default_language]);
+    } else if (!meta.manual_language_required && primarySpeakerLang !== "auto" && !meta.languages.includes(primarySpeakerLang)) {
+      onUpdateAsr("speaker_languages", []);
     }
   };
 
@@ -163,7 +164,7 @@ export function LocalStreamingSettings({
     try {
       await localEngineApi.download(
         liveRecord.id,
-        liveRecord.manual_language_required ? draft.asr.language : undefined,
+        liveRecord.manual_language_required ? (draft.asr.speaker_languages[0] ?? activeMeta.default_language) : undefined,
       );
       await loadModels();
     } catch (reason) {
@@ -176,7 +177,6 @@ export function LocalStreamingSettings({
   const supportedLangs = activeMeta.languages.filter((l) =>
     ["auto", "en", "ja", "zh", "ko", "es", "fr", "de"].includes(l),
   );
-  const lockedLanguage = supportedLangs.length === 1;
   const isDownloading = liveRecord?.status === "downloading" || liveRecord?.status === "verifying";
 
   return <>
@@ -192,12 +192,6 @@ export function LocalStreamingSettings({
           options={options}
           disabled={disabled}
           onChange={handleEngineChange}
-        />
-        <RecognitionLanguageSelect
-          value={lockedLanguage ? (supportedLangs[0] as Settings["asr"]["language"]) : draft.asr.language}
-          supportedLanguages={supportedLangs}
-          disabled={disabled || lockedLanguage}
-          onChange={(value) => onUpdateAsr("language", value)}
         />
       </div>
     </div>

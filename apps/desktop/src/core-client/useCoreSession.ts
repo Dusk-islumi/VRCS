@@ -1,7 +1,9 @@
+import { useEffect, useRef } from "react";
 import { useSubtitleStream } from "../subtitles/hooks/useSubtitleStream";
 import { useCaptureRuntime } from "../capture/useCaptureRuntime";
 import { useDictionaryRuntime } from "../dictionary/useDictionaryRuntime";
 import { useSettingsRuntime } from "../settings/hooks/useSettingsRuntime";
+import { subscribeCoreStreamResync } from "./useCoreEventStream";
 import { useCoreRuntime } from "./useCoreRuntime";
 import { useRuntimeErrors } from "./useRuntimeErrors";
 import { usePlayerAudioStart } from "../capture/usePlayerAudioStart";
@@ -22,7 +24,12 @@ export function useCoreSession(resourcesActive: boolean) {
   });
   const playerAudioStart = usePlayerAudioStart({
     os: runtime.capabilities.desktop?.os ?? runtime.capabilities.core?.os,
-    beforeMemoryChange: async () => !runtime.health.getCurrent()?.capture_requested || await capture.setRunning(false),
+    beforeMemoryChange: async () => {
+      const current = runtime.health.getCurrent();
+      if (current?.capture_requested && !await capture.setRunning(false)) return false;
+      if (current?.network_capture_requested && !await capture.setNetworkRunning(false)) return false;
+      return true;
+    },
   });
   const settings = useSettingsRuntime({
     active: resourcesActive,
@@ -45,6 +52,22 @@ export function useCoreSession(resourcesActive: boolean) {
     reportError: errors.reportError,
   });
 
+  const resyncRef = useRef({
+    refreshHealth: runtime.health.refreshQuietly,
+    refreshCapabilities: runtime.refreshCapabilities,
+    refreshSettings: settings.refresh,
+  });
+  resyncRef.current = {
+    refreshHealth: runtime.health.refreshQuietly,
+    refreshCapabilities: runtime.refreshCapabilities,
+    refreshSettings: settings.refresh,
+  };
+  useEffect(() => subscribeCoreStreamResync(() => {
+    void resyncRef.current.refreshHealth();
+    void resyncRef.current.refreshCapabilities();
+    void resyncRef.current.refreshSettings().catch(() => undefined);
+  }), []);
+
   return {
     runtime: {
       connection: runtime.startupFailed ? "disconnected" as const : subtitles.connection,
@@ -56,6 +79,8 @@ export function useCoreSession(resourcesActive: boolean) {
         ?? runtime.health.value?.vrchat_mute_sync
         ?? null,
       error: errors.error,
+      errorCode: errors.errorCode,
+      errorDetail: errors.errorDetail,
       retry: runtime.retry,
       reportError: errors.reportError,
       clearError: errors.clearError,
@@ -66,6 +91,8 @@ export function useCoreSession(resourcesActive: boolean) {
     dictionary,
     subtitles: {
       openedConversationId: subtitles.openedConversationId,
+      targetViewKey: subtitles.targetViewKey,
+      committedViewKey: subtitles.committedViewKey,
       items: subtitles.subtitles,
       hasOlder: subtitles.hasOlderSubtitles,
       loadingConversation: subtitles.loadingConversationSubtitles,

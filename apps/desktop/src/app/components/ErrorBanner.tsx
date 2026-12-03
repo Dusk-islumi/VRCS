@@ -1,34 +1,54 @@
-import { X } from "lucide-react";
+import { ArrowRight, X } from "lucide-react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 export function ErrorBanner({
   error,
   retryable,
   onRetry,
+  actionLabel,
+  onAction,
   onClose,
+  children,
 }: {
   error: string;
   retryable: boolean;
   onRetry: () => void;
+  actionLabel?: string;
+  onAction?: () => void;
   onClose: () => void;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
 
   return (
     <div className="error-banner" role="alert">
-      <span>{error}</span>
-      {retryable && (
-        <button type="button" onClick={onRetry}>
-          {t("common.retry")}
+      <div className="error-banner-message">{error}{children}</div>
+      <div className="error-banner-actions">
+        {actionLabel && onAction && (
+          <button
+            className="error-banner-action"
+            type="button"
+            onClick={onAction}
+          >
+            {actionLabel}
+            <ArrowRight size={14} aria-hidden="true" />
+          </button>
+        )}
+        {retryable && (
+          <button className="error-banner-action" type="button" onClick={onRetry}>
+            {t("common.retry")}
+          </button>
+        )}
+        <button
+          className="error-banner-close"
+          type="button"
+          aria-label={t("common.closeError")}
+          onClick={onClose}
+        >
+          <X size={18} />
         </button>
-      )}
-      <button
-        type="button"
-        aria-label={t("common.closeError")}
-        onClick={onClose}
-      >
-        <X size={18} />
-      </button>
+      </div>
     </div>
   );
 }

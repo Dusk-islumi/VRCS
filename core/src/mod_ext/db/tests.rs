@@ -470,3 +470,32 @@ fn reopening_database_is_idempotent_for_both_schema_versions() {
         assert_eq!(history[0].text, "First open");
     }
 }
+
+#[test]
+fn open_read_only_skips_mod_migrations_and_supports_filtered_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("readonly_mod.db");
+
+    {
+        let db = Database::open(&path).unwrap();
+        db.add_subtitle(&make_subtitle("Hello readonly search"))
+            .unwrap();
+        assert_eq!(read_user_version(db.conn()), 11);
+        assert_eq!(
+            current_mod_schema_version(db.conn()).unwrap(),
+            Some(LATEST_MOD_SCHEMA_VERSION)
+        );
+    }
+
+    let ro = Database::open_read_only(&path).unwrap();
+    let filter = crate::mod_ext::db::search::SubtitleSearchFilter {
+        query: Some("readonly".into()),
+        speaker_profile_id: None,
+        speaker_name: None,
+        source: Some("speaker".into()),
+        world_name: None,
+    };
+    let page = ro.search_subtitles_filtered(&filter, 10, 0).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].subtitle.text, "Hello readonly search");
+}

@@ -358,7 +358,8 @@ fn removed_whisper_migrates_to_qwen_without_changing_storage_or_language() {
         let migrated = config_from_value(&raw).unwrap();
         assert_eq!(migrated.asr.backend, QWEN_MANAGED_BACKEND);
         assert_eq!(migrated.asr.active_profile_id, None);
-        assert_eq!(migrated.asr.language, "ja");
+        assert_eq!(migrated.asr.speaker_languages, vec!["ja"]);
+        assert_eq!(migrated.asr.microphone_languages, vec!["ja"]);
         assert_eq!(migrated.storage.model_directory, "custom/models");
         assert_eq!(
             migrated.asr.managed_qwen.device,
@@ -565,8 +566,85 @@ fn migrates_v1_layout() {
     assert_eq!(config.audio.microphone.mode, "device");
     assert_eq!(config.audio.microphone.device_id, Some(7));
     assert_eq!(config.asr.managed_qwen.package_id, "qwen3-asr-0.6b-q8_0");
-    assert_eq!(config.asr.language, "ja");
+    assert_eq!(config.asr.speaker_languages, vec!["ja"]);
+    assert_eq!(config.asr.microphone_languages, vec!["ja"]);
     assert_eq!(config.asr.managed_qwen.device, "auto");
+}
+
+#[test]
+fn v47_recognition_language_and_presets_migrate_to_preferred_languages() {
+    let raw = serde_json::json!({
+        "schema_version": 47,
+        "asr": {"language": "zh"},
+        "language_presets": [
+            {
+                "id": "c7c4556a-dd7a-47d1-85f8-d4ce9bda3a96",
+                "name": "Auto",
+                "recognition_language": "auto",
+                "translation_mode": "disabled",
+                "speaker_targets": [{"target_language": "en"}],
+                "microphone_targets": [{"target_language": "ja"}],
+                "osc_translation_strategy": "preferred_only"
+            },
+            {
+                "id": "d7c4556a-dd7a-47d1-85f8-d4ce9bda3a97",
+                "name": "Japanese",
+                "recognition_language": "ja",
+                "translation_mode": "disabled",
+                "speaker_targets": [{"target_language": "en"}],
+                "microphone_targets": [{"target_language": "ja"}],
+                "osc_translation_strategy": "preferred_only"
+            }
+        ]
+    });
+    let migrated = config_from_value(&raw).unwrap();
+    assert_eq!(migrated.schema_version, SCHEMA_VERSION);
+    assert_eq!(migrated.asr.speaker_languages, vec!["zh"]);
+    assert_eq!(migrated.asr.microphone_languages, vec!["zh"]);
+    assert!(
+        migrated.language_presets[0]
+            .speaker_recognition_languages
+            .is_empty()
+    );
+    assert!(
+        migrated.language_presets[0]
+            .microphone_recognition_languages
+            .is_empty()
+    );
+    assert_eq!(
+        migrated.language_presets[1].speaker_recognition_languages,
+        vec!["ja"]
+    );
+    assert_eq!(
+        migrated.language_presets[1].microphone_recognition_languages,
+        vec!["ja"]
+    );
+
+    let v48_raw = serde_json::json!({
+        "schema_version": 48,
+        "asr": {"preferred_languages": ["zh", "ja"]},
+        "language_presets": [{
+            "id": "e7c4556a-dd7a-47d1-85f8-d4ce9bda3a98",
+            "name": "Bilingual",
+            "recognition_languages": ["en", "ko"],
+            "translation_mode": "disabled",
+            "speaker_targets": [{"target_language": "en"}],
+            "microphone_targets": [{"target_language": "ja"}],
+            "osc_translation_strategy": "preferred_only"
+        }]
+    });
+    let migrated_v48 = config_from_value(&v48_raw).unwrap();
+    assert_eq!(migrated_v48.schema_version, SCHEMA_VERSION);
+    assert_eq!(migrated_v48.asr.speaker_languages, vec!["zh", "ja"]);
+    assert_eq!(migrated_v48.asr.microphone_languages, vec!["zh", "ja"]);
+    assert_eq!(
+        migrated_v48.language_presets[0].speaker_recognition_languages,
+        vec!["en", "ko"]
+    );
+    assert_eq!(
+        migrated_v48.language_presets[0].microphone_recognition_languages,
+        vec!["en", "ko"]
+    );
 }
 
 #[test]
@@ -1280,4 +1358,60 @@ fn strict_brand_detection_leaves_unofficial_urls_custom() {
 fn rejects_non_object_and_invalid_schema_version() {
     assert!(config_from_value(&serde_json::json!([])).is_err());
     assert!(config_from_value(&serde_json::json!({"schema_version": "3"})).is_err());
+}
+
+#[test]
+fn retired_wrist_menu_fields_are_stripped_while_preserving_unknown_field_checks() {
+    let mut raw = serde_json::to_value(AppConfig::default()).unwrap();
+    raw["vr_overlay"]["wrist_menu"] = serde_json::json!({
+        "enabled": true,
+        "hand": "right",
+        "wrap_angle_deg": 0.0,
+        "axial_offset_m": 0.18,
+        "radius_m": 0.06,
+        "width_m": 0.25
+    });
+
+    let config = config_from_value(&raw).unwrap();
+    assert!(config.vr_overlay.wrist_menu.enabled);
+    assert_eq!(config.vr_overlay.wrist_menu.hand, "right");
+    assert_eq!(config.vr_overlay.wrist_menu.width_m, 0.25);
+    assert_eq!(config.vr_overlay.wrist_menu.offset_x_m, 0.0);
+    assert_eq!(config.vr_overlay.wrist_menu.offset_y_m, 0.06);
+    assert_eq!(config.vr_overlay.wrist_menu.offset_z_m, 0.18);
+    assert_eq!(config.vr_overlay.wrist_menu.pitch_deg, -90.0);
+    assert_eq!(config.vr_overlay.wrist_menu.yaw_deg, 0.0);
+    assert_eq!(config.vr_overlay.wrist_menu.roll_deg, 0.0);
+
+    let saved = serde_json::to_value(&config).unwrap();
+    let wrist_menu = saved["vr_overlay"]["wrist_menu"].as_object().unwrap();
+    for field in ["wrap_angle_deg", "axial_offset_m", "radius_m"] {
+        assert!(!wrist_menu.contains_key(field), "{field}");
+    }
+    assert_eq!(config_from_value(&saved).unwrap(), config);
+
+    raw["vr_overlay"]["wrist_menu"]["unrecognized_setting"] = serde_json::json!(true);
+    let error = config_from_value(&raw).unwrap_err();
+    assert!(error.contains("unrecognized_setting"), "{error}");
+}
+
+#[test]
+fn migrates_v49_default_vision_max_output_tokens_to_unlimited_while_preserving_custom_limits() {
+    let mut raw = serde_json::to_value(AppConfig::default()).unwrap();
+    raw["schema_version"] = serde_json::json!(49);
+    raw["vision"]["max_output_tokens"] = serde_json::json!(1024);
+    raw["vision"]["image_max_edge"] = serde_json::json!(512);
+    raw["vision"]["image_max_bytes"] = serde_json::json!(102_400);
+
+    let migrated_default = config_from_value(&raw).unwrap();
+    assert_eq!(migrated_default.schema_version, SCHEMA_VERSION);
+    assert_eq!(migrated_default.vision.max_output_tokens, 0);
+    assert_eq!(migrated_default.vision.image_max_edge, 2048);
+    assert_eq!(migrated_default.vision.image_max_bytes, 4_194_304);
+
+    raw["vision"]["max_output_tokens"] = serde_json::json!(2048);
+    let migrated_custom = config_from_value(&raw).unwrap();
+    assert_eq!(migrated_custom.vision.max_output_tokens, 2048);
+    assert_eq!(migrated_custom.vision.image_max_edge, 2048);
+    assert_eq!(migrated_custom.vision.image_max_bytes, 4_194_304);
 }

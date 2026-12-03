@@ -1,5 +1,6 @@
 //! Recognition sessions and managed local Qwen models and runtime.
 
+pub(crate) mod alibaba_quota;
 mod manager;
 mod migration;
 mod mimo;
@@ -57,6 +58,10 @@ pub(crate) fn llama_server_executable_path(
     runtime_directory: &std::path::Path,
 ) -> Result<std::path::PathBuf, String> {
     qwen_runtime::executable_path_in(&qwen_runtime_download::runtime_directory(runtime_directory))
+}
+
+pub(crate) fn llama_runtime_probe_url() -> &'static str {
+    qwen_runtime_download::assets::probe_url()
 }
 
 #[cfg(test)]

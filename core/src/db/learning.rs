@@ -12,7 +12,7 @@ use crate::models::now_iso8601;
 
 impl Database {
     pub(super) fn initialize_learning_storage(&mut self) -> AppResult<()> {
-        // 单个事务内重建，避免逐条 autocommit 的 fsync 开销，也不会在中断时丢失 keys。
+        // Rebuild in a single transaction to avoid per-row autocommit fsync overhead and prevent losing keys on interruption.
         let transaction = self.conn.transaction()?;
         transaction.execute(
             "UPDATE learning_items
@@ -125,32 +125,70 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    #[cfg(test)]
     pub fn learning_items(
         &self,
         limit: u32,
         before_id: Option<i64>,
         status: Option<LearningStatus>,
     ) -> AppResult<Vec<LearningItem>> {
-        let sql = if status.is_some() {
-            format!(
-                "{} WHERE (?1 IS NULL OR id < ?1) AND status = ?2 ORDER BY id DESC LIMIT ?3",
-                learning_item_select()
-            )
+        self.learning_items_filtered(limit, before_id, status, None, None)
+    }
+
+    pub fn learning_items_filtered(
+        &self,
+        limit: u32,
+        before_id: Option<i64>,
+        status: Option<LearningStatus>,
+        kind: Option<LearningKind>,
+        query: Option<&str>,
+    ) -> AppResult<Vec<LearningItem>> {
+        let mut conditions = Vec::new();
+        let mut owned_params: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(before_id) = before_id {
+            conditions.push("id < ?");
+            owned_params.push(before_id.into());
+        }
+        if let Some(status) = status {
+            conditions.push("status = ?");
+            owned_params.push(status.as_str().to_owned().into());
+        }
+        if let Some(kind) = kind {
+            conditions.push("kind = ?");
+            owned_params.push(kind.as_str().to_owned().into());
+        }
+        if let Some(pattern) = query
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(like_contains)
+        {
+            conditions.push(
+                "(LOWER(source_text) LIKE LOWER(?) ESCAPE '\\'
+                  OR LOWER(working_text) LIKE LOWER(?) ESCAPE '\\'
+                  OR LOWER(COALESCE(selected_text, '')) LIKE LOWER(?) ESCAPE '\\'
+                  OR LOWER(COALESCE(source_translation, '')) LIKE LOWER(?) ESCAPE '\\'
+                  OR LOWER(COALESCE(analysis, '')) LIKE LOWER(?) ESCAPE '\\')",
+            );
+            for _ in 0..5 {
+                owned_params.push(pattern.clone().into());
+            }
+        }
+        let where_clause = if conditions.is_empty() {
+            String::new()
         } else {
-            format!(
-                "{} WHERE (?1 IS NULL OR id < ?1) ORDER BY id DESC LIMIT ?2",
-                learning_item_select()
-            )
+            format!(" WHERE {}", conditions.join(" AND "))
         };
+        let sql = format!(
+            "{}{} ORDER BY id DESC LIMIT ?",
+            learning_item_select(),
+            where_clause
+        );
+        owned_params.push(i64::from(limit).into());
         let mut statement = self.conn.prepare(&sql)?;
-        let rows = if let Some(status) = status {
-            statement.query_map(
-                params![before_id, status.as_str(), limit],
-                learning_item_from_row,
-            )?
-        } else {
-            statement.query_map(params![before_id, limit], learning_item_from_row)?
-        };
+        let rows = statement.query_map(
+            rusqlite::params_from_iter(owned_params),
+            learning_item_from_row,
+        )?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
@@ -363,6 +401,19 @@ impl Database {
     }
 }
 
+fn like_contains(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len() + 2);
+    escaped.push('%');
+    for character in value.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped.push('%');
+    escaped
+}
+
 fn ensure_learning_item_editable(item: &LearningItem) -> AppResult<()> {
     if item.status == LearningStatus::Archived {
         return Err(AppError::Conflict(
@@ -439,6 +490,7 @@ mod tests {
         LearningAnalysis {
             task_type: AnalysisTaskType::SentenceAnalysis,
             summary: "A test analysis".into(),
+            sentence_translation: None,
             current_meaning: None,
             reading: None,
             base_form: None,
@@ -449,6 +501,7 @@ mod tests {
             uncertainties: Vec::new(),
             memory_tip: None,
             examples: Vec::new(),
+            custom_blocks: Vec::new(),
             confidence: AnalysisConfidence::High,
             provider: "test".into(),
             model: "test-model".into(),
@@ -504,6 +557,19 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+        assert_eq!(
+            database
+                .learning_items_filtered(10, None, None, Some(LearningKind::Word), Some("魚"))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            database
+                .learning_items_filtered(10, None, None, Some(LearningKind::Sentence), Some("魚"))
+                .unwrap()
+                .is_empty()
         );
         assert!(database.delete_learning_item(created.id).unwrap());
         assert!(database.learning_item(created.id).unwrap().is_none());

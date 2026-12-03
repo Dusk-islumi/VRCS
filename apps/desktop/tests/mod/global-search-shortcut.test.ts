@@ -4,6 +4,7 @@ import test from "node:test";
 import type { Page } from "../../src/app/app-types.ts";
 import {
   isLocalAsrBackend,
+  isNonChineseMicrophoneAsr,
   LOCAL_STREAMING_RECOGNITION_SOURCE,
   modRecognitionEngineLabel,
   selectModRecognitionProfile,
@@ -105,7 +106,8 @@ test("mod ASR recognition-services and speaker history patch helpers preserve be
 
   const baseAsr: AsrSettings = {
     backend: "openai_realtime",
-    language: "auto",
+    speaker_languages: [],
+    microphone_languages: [],
     managed_qwen: { package_id: "qwen3-asr-0.6b-q8_0", device: "auto" },
     active_profile_id: "p1",
     service_settings: {},
@@ -117,6 +119,15 @@ test("mod ASR recognition-services and speaker history patch helpers preserve be
   assert.deepEqual(selected.local_streaming, { engine: "sensevoice_small", threads: 6 });
   assert.equal(modRecognitionEngineLabel(selected), "SenseVoice-Small (INT8)");
   assert.equal(selectModRecognitionProfile(baseAsr, "managed_qwen"), null);
+
+  // Dual-language microphone override detection mirrors core/src/mod_ext/capture.rs
+  assert.equal(isNonChineseMicrophoneAsr({ ...baseAsr, speaker_languages: ["en"], microphone_languages: [] }), false);
+  assert.equal(isNonChineseMicrophoneAsr({ ...baseAsr, speaker_languages: ["en"], microphone_languages: ["en"] }), true);
+  assert.equal(isNonChineseMicrophoneAsr({ ...baseAsr, speaker_languages: ["en"], microphone_languages: ["ja", "zh"] }), false);
+  assert.equal(isNonChineseMicrophoneAsr({ ...baseAsr, speaker_languages: ["en"], microphone_languages: ["ja", "en"] }), true);
+  assert.equal(isNonChineseMicrophoneAsr({ ...selected, local_streaming: { engine: "parakeet_tdt_en", threads: 6 } }), true);
+  assert.equal(isNonChineseMicrophoneAsr({ ...selected, local_streaming: { engine: "moonshine_v2_medium", threads: 6 }, microphone_languages: ["zh"] }), false);
+  assert.equal(isNonChineseMicrophoneAsr({ ...selected, local_streaming: { engine: "moonshine_v2_medium", threads: 6 }, microphone_languages: ["en"] }), true);
 
   const subtitles: Subtitle[] = [
     { id: 1, text: "a", language: "en", started_at: null, ended_at: null, created_at: "2026-01-01T00:00:00Z", translations: [] },

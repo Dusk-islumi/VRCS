@@ -15,11 +15,17 @@ export function UniTextSettingsCard({
   config,
   runtime,
   saveState,
+  oscInboundEnabled = false,
+  oscInboundPort = 9002,
+  playerAudioEnabled = false,
   onChange,
 }: {
   config: UniTextSettings;
   runtime: UniTextRuntimeStatus | undefined;
   saveState: SaveState;
+  oscInboundEnabled?: boolean;
+  oscInboundPort?: number;
+  playerAudioEnabled?: boolean;
   onChange: (patch: Partial<UniTextSettings>) => void;
 }) {
   const { t } = useTranslation();
@@ -32,7 +38,10 @@ export function UniTextSettingsCard({
   const [busyAction, setBusyAction] = useState<"test" | "clear" | null>(null);
   const [feedback, setFeedback] = useState("");
 
-  useEffect(() => setPortText(String(config.port)), [config.port]);
+  useEffect(() => {
+    setPortText(String(config.port));
+    setPortError("");
+  }, [config.port, oscInboundEnabled, oscInboundPort]);
   useEffect(() => setIntervalText(String(config.interval_ms)), [config.interval_ms]);
   useEffect(() => setClearAfterText(String(config.clear_after_seconds)), [config.clear_after_seconds]);
 
@@ -40,6 +49,10 @@ export function UniTextSettingsCard({
     const port = Number(portText);
     if (!Number.isInteger(port) || port < 1 || port > 65_535) {
       setPortError(t("settings.unitext.invalidPort"));
+      return;
+    }
+    if (oscInboundEnabled && port === oscInboundPort) {
+      setPortError(t("settings.oscInbound.portConflictUniText"));
       return;
     }
     setPortError("");
@@ -164,10 +177,19 @@ export function UniTextSettingsCard({
             hideLabel
             checked={config.enabled}
             disabled={false}
-            onChange={(enabled) => onChange({ enabled })}
+            onChange={(enabled) => {
+              if (enabled && oscInboundEnabled && (config.port === oscInboundPort || oscInboundPort === 9001)) {
+                setPortError(t("settings.oscInbound.portConflictUniText"));
+                return;
+              }
+              setPortError("");
+              onChange({ enabled });
+            }}
           />
         </div>
       </div>
+
+      {!config.enabled && portError && <small className="error">{portError}</small>}
 
       <SettingsDisclosure open={config.enabled}>
         <div className={`osc-connection ${statusClass}`} aria-live="polite">
@@ -180,7 +202,7 @@ export function UniTextSettingsCard({
         </div>
       </SettingsDisclosure>
 
-      <SettingsDisclosure open={config.enabled}>
+      <SettingsDisclosure open={config.enabled || Boolean(portError)}>
         <div className="osc-panel enabled">
           <div className="settings-toggle-list settings-feature-toggle">
             <div className="osc-strategy-setting">
@@ -227,6 +249,15 @@ export function UniTextSettingsCard({
               disabled={false}
               onChange={(preserve_original_text) => onChange({ preserve_original_text })}
             />
+            {playerAudioEnabled && (
+              <PreferenceToggle
+                title={t("settings.unitext.showPlayerId")}
+                description={t("settings.unitext.showPlayerIdDescription")}
+                checked={config.show_player_id ?? true}
+                disabled={false}
+                onChange={(show_player_id) => onChange({ show_player_id })}
+              />
+            )}
           </div>
 
           <div className="osc-endpoint-row">

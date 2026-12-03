@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-import { publishHealth } from "./health-store";
+import { getCurrentHealth as getStoredHealth, publishHealth } from "./health-store";
 import { runtimeApi } from "./runtime-api";
 import {
   coreStartup,
@@ -29,6 +29,8 @@ function shellHealthKey(health: Health | null): string | null {
     config_schema: health.config_schema,
     capture_running: health.capture_running,
     capture_requested: health.capture_requested,
+    network_capture_requested: health.network_capture_requested ?? false,
+    network_capture_running: health.network_capture_running ?? false,
     microphone_capture_state: health.microphone_capture_state,
     audio_device: health.audio_device,
     microphone_device: health.microphone_device,
@@ -39,9 +41,18 @@ function shellHealthKey(health: Health | null): string | null {
     vad_model_version: health.vad_model_version,
     last_error: health.last_error,
     osc: health.osc,
+    unitext: health.unitext ?? null,
     vrchat_mute_sync: health.vrchat_mute_sync,
     language_session: health.language_session,
     room_scope_id: health.room_context?.scope_id ?? null,
+    network_capture: health.network_capture
+      ? {
+          phase: health.network_capture.phase,
+          active_players: health.network_capture.active_players,
+          detail: health.network_capture.detail,
+          key_scan: health.network_capture.key_scan ?? null,
+        }
+      : null,
     player_audio: health.player_audio
       ? {
           phase: health.player_audio.phase,
@@ -87,11 +98,13 @@ export function useCoreRuntime({
   const [coreConfigured, setCoreConfigured] = useState(false);
   const [startupState, setStartupState] = useState<"starting" | "ready" | "failed">("starting");
   const [startupAttempt, setStartupAttempt] = useState(0);
-  const [health, setHealth] = useState<Health | null>(null);
+  const [health, setHealth] = useState<Health | null>(() => getStoredHealth());
   const [capabilities, setCapabilities] = useState<PlatformState>({ core: null, desktop: null });
-  const healthRef = useRef<Health | null>(null);
-  const healthJsonRef = useRef<string | null>(null);
+  const healthRef = useRef<Health | null>(health);
   const shellHealthJsonRef = useRef<string | null>(null);
+  if (shellHealthJsonRef.current === null && health !== null) {
+    shellHealthJsonRef.current = shellHealthKey(health);
+  }
 
   const refreshCoreCapabilities = useCallback(async (isCancelled?: () => boolean): Promise<boolean> => {
     try {
@@ -122,11 +135,9 @@ export function useCoreRuntime({
   }, [refreshCoreCapabilities, refreshDesktopCapabilities]);
 
   const commitHealth = useCallback((next: Health | null) => {
-    const serialized = next ? JSON.stringify(next) : null;
-    if (serialized === healthJsonRef.current) return;
-    healthJsonRef.current = serialized;
+    const published = publishHealth(next);
+    if (!published && healthRef.current === next) return;
     healthRef.current = next;
-    publishHealth(next);
     const shellKey = shellHealthKey(next);
     if (shellKey !== shellHealthJsonRef.current) {
       shellHealthJsonRef.current = shellKey;

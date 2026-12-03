@@ -20,6 +20,7 @@ struct DisplayEntry {
     speaker_color: u8,
     original: String,
     translation: Option<String>,
+    preserve_original_override: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -35,10 +36,24 @@ struct OverflowState {
     revealed_len: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LayoutCacheKey {
+    cols: usize,
+    rows: usize,
+    row_px: usize,
+    preserve_original_text: bool,
+    show_player_id: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct UniTextLayout {
     entries: Vec<DisplayEntry>,
     rendered_rows: Vec<RenderedRow>,
+    cached_rows: Vec<RenderedRow>,
+    cached_last_entry_start: usize,
+    cached_last_entry_seq: Option<u64>,
+    cached_layout_key: Option<LayoutCacheKey>,
+    layout_dirty: bool,
     status: u8,
     next_seq: u64,
     overflow: Option<OverflowState>,
@@ -50,6 +65,11 @@ impl UniTextLayout {
     pub(crate) fn clear(&mut self, screen: &mut VirtualScreen) {
         self.entries.clear();
         self.rendered_rows.clear();
+        self.cached_rows.clear();
+        self.cached_last_entry_start = 0;
+        self.cached_last_entry_seq = None;
+        self.cached_layout_key = None;
+        self.layout_dirty = false;
         self.status = 0;
         self.overflow = None;
         self.pending_overflow_lines = 0;
@@ -58,6 +78,8 @@ impl UniTextLayout {
 
     pub(crate) fn reset_viewport(&mut self) {
         self.rendered_rows.clear();
+        self.cached_layout_key = None;
+        self.layout_dirty = true;
         self.overflow = None;
         self.pending_overflow_lines = 0;
     }
@@ -80,10 +102,11 @@ impl UniTextLayout {
         }
         self.self_player_name = next.clone();
         for entry in &mut self.entries {
-            if entry.source == "microphone" {
+            if is_self_source(&entry.source) {
                 entry.speaker_name = next.clone();
             }
         }
+        self.layout_dirty = true;
         true
     }
 
@@ -128,6 +151,7 @@ impl UniTextLayout {
                 speaker_color,
                 original: text,
                 translation: None,
+                preserve_original_override: None,
             });
             if self.entries.len() > MAX_ENTRIES {
                 let drop_count = self.entries.len() - MAX_ENTRIES;
@@ -135,6 +159,7 @@ impl UniTextLayout {
             }
         }
         self.status = 0;
+        self.layout_dirty = true;
     }
 
     pub(crate) fn update_translation(
@@ -158,6 +183,7 @@ impl UniTextLayout {
         }
         entry.translation = Some(text);
         self.status = 0;
+        self.layout_dirty = true;
         true
     }
 
@@ -210,6 +236,7 @@ impl UniTextLayout {
                 speaker_color,
                 original,
                 translation: translated,
+                preserve_original_override: None,
             });
             if self.entries.len() > MAX_ENTRIES {
                 let drop_count = self.entries.len() - MAX_ENTRIES;
@@ -218,6 +245,38 @@ impl UniTextLayout {
             has_trans
         };
         self.status = if has_translation { 0 } else { 2 };
+        self.layout_dirty = true;
+    }
+
+    pub(crate) fn upsert_manual_chatbox(
+        &mut self,
+        key: String,
+        original: String,
+        translation: Option<String>,
+        preserve_original_override: Option<bool>,
+    ) {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.entries.push(DisplayEntry {
+            seq,
+            key,
+            utterance_id: None,
+            source_utterance_id: None,
+            subtitle_id: None,
+            source: "chatbox".into(),
+            speaker_id: None,
+            speaker_name: self.self_player_name.clone(),
+            speaker_color: speaker_palette_color("chatbox", None),
+            original,
+            translation,
+            preserve_original_override,
+        });
+        if self.entries.len() > MAX_ENTRIES {
+            let drop_count = self.entries.len() - MAX_ENTRIES;
+            self.entries.drain(0..drop_count);
+        }
+        self.status = 0;
+        self.layout_dirty = true;
     }
 
     pub(crate) fn update_speaker(&mut self, speaker: &SpeakerIdentity) -> bool {
@@ -226,6 +285,9 @@ impl UniTextLayout {
             if entry.speaker_id.as_deref() == Some(speaker.id.as_str()) {
                 changed |= apply_speaker(entry, Some(speaker));
             }
+        }
+        if changed {
+            self.layout_dirty = true;
         }
         changed
     }
@@ -238,7 +300,11 @@ impl UniTextLayout {
                     || e.source_utterance_id.as_deref() == Some(utterance_id)))
         });
         self.status = 0;
-        self.entries.len() != before
+        let changed = self.entries.len() != before;
+        if changed {
+            self.layout_dirty = true;
+        }
+        changed
     }
 
     pub(crate) fn advance_overflow(
@@ -257,15 +323,7 @@ impl UniTextLayout {
         true
     }
 
-    pub(crate) fn sync_to_screen(
-        &mut self,
-        screen: &mut VirtualScreen,
-        config: &UniTextConfig,
-        viewport: ViewportConfig,
-    ) {
-        debug_assert_eq!(screen.cols, viewport.cols);
-        debug_assert_eq!(screen.rows, viewport.rows);
-
+    fn rebuild_cached_rows(&mut self, config: &UniTextConfig, viewport: ViewportConfig) {
         let mut all_rows = Vec::new();
         let mut last_entry_start = 0usize;
         let mut last_entry_seq: Option<u64> = None;
@@ -279,7 +337,8 @@ impl UniTextLayout {
                 .map(compact_whitespace)
                 .filter(|t| !t.is_empty() && t != &orig);
 
-            if (trans.is_some() || !orig.is_empty())
+            if config.show_player_id
+                && (trans.is_some() || !orig.is_empty())
                 && let Some(name) = entry.speaker_name.as_deref()
             {
                 all_rows.push(RenderedRow {
@@ -291,7 +350,10 @@ impl UniTextLayout {
 
             match trans {
                 Some(t) => {
-                    if config.preserve_original_text && !orig.is_empty() {
+                    let preserve_original = entry
+                        .preserve_original_override
+                        .unwrap_or(config.preserve_original_text);
+                    if preserve_original && !orig.is_empty() {
                         for line in advance::wrap_text(&orig, viewport.row_px, viewport.cols) {
                             all_rows.push(RenderedRow {
                                 text: line,
@@ -317,7 +379,7 @@ impl UniTextLayout {
                     }
                 }
                 None if !orig.is_empty() => {
-                    let color = if entry.source == "microphone" {
+                    let color = if is_self_source(&entry.source) {
                         0
                     } else {
                         entry.speaker_color
@@ -339,8 +401,37 @@ impl UniTextLayout {
             }
         }
 
+        self.cached_rows = all_rows;
+        self.cached_last_entry_start = last_entry_start;
+        self.cached_last_entry_seq = last_entry_seq;
+    }
+
+    pub(crate) fn sync_to_screen(
+        &mut self,
+        screen: &mut VirtualScreen,
+        config: &UniTextConfig,
+        viewport: ViewportConfig,
+    ) {
+        debug_assert_eq!(screen.cols, viewport.cols);
+        debug_assert_eq!(screen.rows, viewport.rows);
+
+        let layout_key = LayoutCacheKey {
+            cols: viewport.cols,
+            rows: viewport.rows,
+            row_px: viewport.row_px,
+            preserve_original_text: config.preserve_original_text,
+            show_player_id: config.show_player_id,
+        };
+        if self.layout_dirty || self.cached_layout_key != Some(layout_key) {
+            self.rebuild_cached_rows(config, viewport);
+            self.cached_layout_key = Some(layout_key);
+            self.layout_dirty = false;
+        }
+
         let rows = viewport.rows;
-        let total = all_rows.len();
+        let total = self.cached_rows.len();
+        let last_entry_start = self.cached_last_entry_start;
+        let last_entry_seq = self.cached_last_entry_seq;
         let last_entry_len = total.saturating_sub(last_entry_start);
         let new_rows: Vec<RenderedRow> = if last_entry_len > rows
             && let Some(seq) = last_entry_seq
@@ -356,12 +447,12 @@ impl UniTextLayout {
             self.pending_overflow_lines = last_entry_len.saturating_sub(revealed_len);
             let window_end = last_entry_start + revealed_len;
             let window_start = window_end - rows;
-            all_rows[window_start..window_end].to_vec()
+            self.cached_rows[window_start..window_end].to_vec()
         } else {
             self.overflow = None;
             self.pending_overflow_lines = 0;
             let start = total.saturating_sub(rows);
-            all_rows.into_iter().skip(start).collect()
+            self.cached_rows[start..].to_vec()
         };
 
         let mut best_shift = 0usize;
@@ -446,12 +537,16 @@ fn trimmed_display_name(speaker: &SpeakerIdentity) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn is_self_source(source: &str) -> bool {
+    matches!(source, "microphone" | "chatbox")
+}
+
 fn speaker_label(
     source: &str,
     speaker: Option<&SpeakerIdentity>,
     self_player_name: Option<&str>,
 ) -> Option<String> {
-    if source == "microphone" {
+    if is_self_source(source) {
         return self_player_name.map(str::to_owned);
     }
     let speaker = speaker?;
@@ -462,7 +557,7 @@ fn speaker_label(
 }
 
 fn apply_speaker(entry: &mut DisplayEntry, speaker: Option<&SpeakerIdentity>) -> bool {
-    if entry.source == "microphone" {
+    if is_self_source(&entry.source) {
         return false;
     }
     let Some(speaker) = speaker else {
@@ -508,7 +603,7 @@ fn format_speaker_header(name: &str, max_px: usize, max_cells: usize) -> String 
 }
 
 fn speaker_palette_color(source: &str, speaker: Option<&SpeakerIdentity>) -> u8 {
-    if source == "microphone" {
+    if is_self_source(source) {
         return 3;
     }
     match speaker {
@@ -955,5 +1050,115 @@ mod tests {
 
         assert_eq!(screen_row_string(&screen, 0), "My line");
         assert_eq!(screen_row_string(&screen, 1), "");
+    }
+
+    #[test]
+    fn manual_chatbox_respects_send_mode_override_and_self_name() {
+        let mut config = UniTextConfig {
+            preserve_original_text: true,
+            ..UniTextConfig::default()
+        };
+        let viewport = ViewportConfig::default();
+        let mut layout = UniTextLayout::default();
+        let mut screen = VirtualScreen::new(viewport.cols, viewport.rows);
+        layout.set_self_player_name("Alice");
+
+        layout.upsert_manual_chatbox(
+            "cb-1".into(),
+            "Original hidden".into(),
+            Some("Only translation".into()),
+            Some(false),
+        );
+        layout.sync_to_screen(&mut screen, &config, viewport);
+        assert_eq!(screen_row_string(&screen, 0), "Alice：");
+        assert_eq!(screen_row_string(&screen, 1), "Only translation");
+        assert_eq!(screen_row_string(&screen, 2), "");
+
+        config.preserve_original_text = false;
+        layout.upsert_manual_chatbox(
+            "cb-2".into(),
+            "Both shown".into(),
+            Some("Bilingual".into()),
+            Some(true),
+        );
+        layout.sync_to_screen(&mut screen, &config, viewport);
+        assert_eq!(screen_row_string(&screen, 2), "Alice：");
+        assert_eq!(screen_row_string(&screen, 3), "Both shown");
+        assert_eq!(screen_row_string(&screen, 4), "Bilingual");
+    }
+
+    #[test]
+    fn hiding_player_id_skips_speaker_header_rows_and_toggling_restores_them() {
+        let mut config = UniTextConfig {
+            preserve_original_text: true,
+            show_player_id: false,
+            ..UniTextConfig::default()
+        };
+        let viewport = ViewportConfig::default();
+        let mut layout = UniTextLayout::default();
+        let mut screen = VirtualScreen::new(viewport.cols, viewport.rows);
+        layout.set_self_player_name("Dreaminko");
+
+        let unresolved = SpeakerIdentity {
+            id: "track:alice".into(),
+            index: 1,
+            display_name: None,
+            user_id: None,
+        };
+        layout.upsert_final(
+            Some("u1"),
+            Some(1),
+            "speaker",
+            Some(&unresolved),
+            "Hello world".into(),
+        );
+        layout.update_translation(1, "你好世界".into(), true);
+        layout.upsert_final(Some("m1"), Some(2), "microphone", None, "My mic".into());
+        layout.upsert_manual_chatbox("cb-1".into(), "Chat line".into(), None, None);
+
+        layout.sync_to_screen(&mut screen, &config, viewport);
+        assert_eq!(screen_row_string(&screen, 0), "Hello world");
+        assert_eq!(screen_row_string(&screen, 1), "你好世界");
+        assert_eq!(screen_row_string(&screen, 2), "My mic");
+        assert_eq!(screen_row_string(&screen, 3), "Chat line");
+        assert_eq!(screen_row_string(&screen, 4), "");
+        let styles = screen.read_visual_row_styles();
+        assert_eq!(styles[0].0, 1);
+        assert_eq!(styles[1].0, SPEAKER_COLORS[1]);
+
+        let resolved = SpeakerIdentity {
+            id: "track:alice".into(),
+            index: 1,
+            display_name: Some("Alice".into()),
+            user_id: Some("usr_alice".into()),
+        };
+        assert!(layout.update_speaker(&resolved));
+
+        config.show_player_id = true;
+        layout.sync_to_screen(&mut screen, &config, viewport);
+        assert_eq!(screen_row_string(&screen, 0), "Hello world");
+        assert_eq!(screen_row_string(&screen, 1), "你好世界");
+        assert_eq!(screen_row_string(&screen, 2), "Dreaminko：");
+        assert_eq!(screen_row_string(&screen, 3), "My mic");
+        assert_eq!(screen_row_string(&screen, 4), "Dreaminko：");
+        assert_eq!(screen_row_string(&screen, 5), "Chat line");
+
+        // Verify Alice's resolved header is present by testing in a 12-row viewport.
+        let large = ViewportConfig {
+            cols: 64,
+            rows: 12,
+            row_px: 384,
+            send_bank: true,
+            send_row_page: true,
+        };
+        let mut large_screen = VirtualScreen::new(large.cols, large.rows);
+        layout.sync_to_screen(&mut large_screen, &config, large);
+        assert_eq!(screen_row_string(&large_screen, 0), "Alice：");
+        assert_eq!(screen_row_string(&large_screen, 1), "Hello world");
+        assert_eq!(screen_row_string(&large_screen, 2), "你好世界");
+        assert_eq!(screen_row_string(&large_screen, 3), "Dreaminko：");
+        assert_eq!(screen_row_string(&large_screen, 4), "My mic");
+        assert_eq!(screen_row_string(&large_screen, 5), "Dreaminko：");
+        assert_eq!(screen_row_string(&large_screen, 6), "Chat line");
     }
 }
