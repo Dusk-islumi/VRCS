@@ -30,6 +30,14 @@ pub(crate) struct AudioRetentionClip {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExpiredAudioClearPlan {
+    pub(crate) cleared_subtitles: usize,
+    pub(crate) files_to_delete: Vec<String>,
+    pub(crate) retained_shared_files: usize,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct AudioCleanupReport {
     pub(crate) cleared_subtitles: usize,
     pub(crate) deleted_files: usize,
@@ -59,13 +67,99 @@ pub(crate) fn safe_recording_path(recordings_dir: &Path, rel_path: &str) -> Opti
     has_component.then(|| recordings_dir.join(rel))
 }
 
-fn is_older_than_cutoff(created_at: &str, cutoff: DateTime<Utc>, cutoff_iso: &str) -> bool {
+/// Fail-safe cutoff comparison: empty or malformed (non-RFC3339) timestamps return `false` so
+/// retention cleanup never accidentally deletes audio due to an unparseable timestamp.
+fn is_older_than_cutoff(created_at: &str, cutoff: DateTime<Utc>) -> bool {
     let trimmed = created_at.trim();
-    if let Ok(parsed) = DateTime::parse_from_rfc3339(trimmed) {
-        parsed.with_timezone(&Utc) < cutoff
-    } else {
-        trimmed < cutoff_iso
+    if trimmed.is_empty() {
+        return false;
     }
+    DateTime::parse_from_rfc3339(trimmed)
+        .map(|parsed| parsed.with_timezone(&Utc) < cutoff)
+        .unwrap_or(false)
+}
+
+/// Deletes unreferenced recording files outside the SQLite Mutex lock, enforcing both lexical
+/// path validation and canonicalized symlink containment under `recordings_dir`.
+pub(crate) fn delete_unreferenced_audio_files(
+    recordings_dir: &Path,
+    files_to_delete: &[String],
+) -> usize {
+    if files_to_delete.is_empty() {
+        return 0;
+    }
+    let Ok(canonical_root) = std::fs::canonicalize(recordings_dir) else {
+        return 0;
+    };
+
+    let mut deleted_files = 0usize;
+    for rel_path in files_to_delete {
+        let Some(full_path) = safe_recording_path(recordings_dir, rel_path) else {
+            tracing::warn!(
+                audio_path = %rel_path,
+                "Skipping unsafe audio recording path during retention cleanup"
+            );
+            continue;
+        };
+        let meta = match std::fs::symlink_metadata(&full_path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                cleanup_empty_parent_dir(&full_path, &canonical_root);
+                continue;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    path = %full_path.display(),
+                    %error,
+                    "Could not inspect expired audio recording before deletion"
+                );
+                continue;
+            }
+        };
+        if meta.file_type().is_symlink() {
+            tracing::warn!(
+                path = %full_path.display(),
+                "Refusing to delete symlinked audio recording path"
+            );
+            continue;
+        }
+        let Ok(canonical_file) = std::fs::canonicalize(&full_path) else {
+            continue;
+        };
+        let Some(parent) = full_path.parent() else {
+            continue;
+        };
+        let Ok(canonical_parent) = std::fs::canonicalize(parent) else {
+            continue;
+        };
+        if !canonical_file.starts_with(&canonical_root)
+            || !canonical_parent.starts_with(&canonical_root)
+        {
+            tracing::warn!(
+                path = %full_path.display(),
+                "Refusing to delete audio recording escaping recordings root"
+            );
+            continue;
+        }
+
+        match std::fs::remove_file(&canonical_file) {
+            Ok(()) => {
+                deleted_files += 1;
+                cleanup_empty_parent_dir(&full_path, &canonical_root);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                cleanup_empty_parent_dir(&full_path, &canonical_root);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    path = %full_path.display(),
+                    %error,
+                    "Failed to remove expired audio recording"
+                );
+            }
+        }
+    }
+    deleted_files
 }
 
 impl Database {
@@ -144,9 +238,8 @@ impl Database {
             return Ok(Err(AudioKeepError::AudioMissing));
         };
 
-        let mut stmt = transaction.prepare(
-            "SELECT id FROM subtitles WHERE audio_path = ?1 ORDER BY id ASC",
-        )?;
+        let mut stmt = transaction
+            .prepare("SELECT id FROM subtitles WHERE audio_path = ?1 ORDER BY id ASC")?;
         let subtitle_ids = stmt
             .query_map(params![&audio_path], |row| row.get::<_, i64>(0))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -201,142 +294,122 @@ impl Database {
         Ok(Some(clips))
     }
 
-    /// Cleans up expired (`created_at < now - retention_days`), unkept audio recordings.
-    ///
-    /// Guarantees:
-    /// - Never deletes subtitle rows or translations; only sets `audio_path = NULL` on expired,
-    ///   unkept subtitles.
-    /// - Only unlinks a physical `.wav` file when zero remaining subtitle rows reference it
-    ///   (protecting shared WAVs when any sibling row is kept or still within retention).
-    /// - Validates relative paths against directory traversal before touching disk and removes
-    ///   now-empty conversation recording subdirectories.
+    /// Step 1 of D05 audio retention cleanup (DB-only, no disk I/O while holding the DB lock):
+    /// clears `audio_path = NULL` for expired unkept subtitles while preserving all subtitle text
+    /// and translations, and returns unreferenced relative WAV paths to unlink outside the lock.
+    pub(crate) fn clear_expired_audio_references(
+        &mut self,
+        retention_days: i64,
+    ) -> AppResult<ExpiredAudioClearPlan> {
+        let cutoff = Utc::now() - Duration::days(retention_days.max(1));
+
+        let transaction = self
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut stmt = transaction.prepare(
+            "SELECT id, audio_path, created_at
+             FROM subtitles
+             WHERE audio_path IS NOT NULL
+               AND trim(audio_path) <> ''
+               AND COALESCE(audio_kept, 0) = 0",
+        )?;
+        let candidates = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut expired_ids = Vec::new();
+        let mut candidate_paths = HashSet::new();
+        for (id, audio_path, created_at) in candidates {
+            if is_older_than_cutoff(&created_at, cutoff) {
+                expired_ids.push(id);
+                let trimmed = audio_path.trim().to_owned();
+                if !trimmed.is_empty() {
+                    candidate_paths.insert(trimmed);
+                }
+            }
+        }
+
+        if expired_ids.is_empty() {
+            return Ok(ExpiredAudioClearPlan::default());
+        }
+
+        let mut cleared_subtitles = 0usize;
+        {
+            let mut clear_stmt = transaction.prepare(
+                "UPDATE subtitles
+                 SET audio_path = NULL
+                 WHERE id = ?1 AND COALESCE(audio_kept, 0) = 0",
+            )?;
+            for id in &expired_ids {
+                cleared_subtitles += clear_stmt.execute(params![id])?;
+            }
+        }
+
+        let mut files_to_delete = Vec::new();
+        let mut retained_shared_files = 0usize;
+        {
+            let mut ref_stmt = transaction.prepare(
+                "SELECT COUNT(*)
+                 FROM subtitles
+                 WHERE audio_path IS NOT NULL AND trim(audio_path) = ?1",
+            )?;
+            for rel_path in candidate_paths {
+                let remaining_refs: i64 =
+                    ref_stmt.query_row(params![&rel_path], |row| row.get(0))?;
+                if remaining_refs == 0 {
+                    files_to_delete.push(rel_path);
+                } else {
+                    retained_shared_files += 1;
+                }
+            }
+        }
+
+        transaction.commit()?;
+        Ok(ExpiredAudioClearPlan {
+            cleared_subtitles,
+            files_to_delete,
+            retained_shared_files,
+        })
+    }
+
+    /// Convenience helper combining DB reference clearing and physical WAV deletion (used in tests).
+    #[cfg(test)]
     pub(crate) fn cleanup_expired_audio_recordings(
         &mut self,
         recordings_dir: &Path,
         retention_days: i64,
     ) -> AppResult<AudioCleanupReport> {
-        let cutoff = Utc::now() - Duration::days(retention_days.max(1));
-        let cutoff_iso = cutoff.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-
-        let (cleared_subtitles, files_to_delete, retained_shared_files) = {
-            let transaction = self
-                .conn_mut()
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let mut stmt = transaction.prepare(
-                "SELECT id, audio_path, created_at
-                 FROM subtitles
-                 WHERE audio_path IS NOT NULL
-                   AND trim(audio_path) <> ''
-                   AND COALESCE(audio_kept, 0) = 0",
-            )?;
-            let candidates = stmt
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            drop(stmt);
-
-            let mut expired_ids = Vec::new();
-            let mut candidate_paths = HashSet::new();
-            for (id, audio_path, created_at) in candidates {
-                if is_older_than_cutoff(&created_at, cutoff, &cutoff_iso) {
-                    expired_ids.push(id);
-                    let trimmed = audio_path.trim().to_owned();
-                    if !trimmed.is_empty() {
-                        candidate_paths.insert(trimmed);
-                    }
-                }
-            }
-
-            if expired_ids.is_empty() {
-                return Ok(AudioCleanupReport::default());
-            }
-
-            let mut cleared = 0usize;
-            {
-                let mut clear_stmt = transaction.prepare(
-                    "UPDATE subtitles
-                     SET audio_path = NULL
-                     WHERE id = ?1 AND COALESCE(audio_kept, 0) = 0",
-                )?;
-                for id in &expired_ids {
-                    cleared += clear_stmt.execute(params![id])?;
-                }
-            }
-
-            let mut to_delete = Vec::new();
-            let mut retained_shared = 0usize;
-            {
-                let mut ref_stmt = transaction.prepare(
-                    "SELECT COUNT(*)
-                     FROM subtitles
-                     WHERE audio_path IS NOT NULL AND trim(audio_path) = ?1",
-                )?;
-                for rel_path in candidate_paths {
-                    let remaining_refs: i64 =
-                        ref_stmt.query_row(params![&rel_path], |row| row.get(0))?;
-                    if remaining_refs == 0 {
-                        to_delete.push(rel_path);
-                    } else {
-                        retained_shared += 1;
-                    }
-                }
-            }
-
-            transaction.commit()?;
-            (cleared, to_delete, retained_shared)
-        };
-
-        let mut deleted_files = 0usize;
-        for rel_path in &files_to_delete {
-            let Some(full_path) = safe_recording_path(recordings_dir, rel_path) else {
-                tracing::warn!(
-                    audio_path = %rel_path,
-                    "Skipping unsafe audio recording path during retention cleanup"
-                );
-                continue;
-            };
-            match std::fs::remove_file(&full_path) {
-                Ok(()) => {
-                    deleted_files += 1;
-                    cleanup_empty_parent_dir(&full_path, recordings_dir);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    cleanup_empty_parent_dir(&full_path, recordings_dir);
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        path = %full_path.display(),
-                        %error,
-                        "Failed to remove expired audio recording"
-                    );
-                }
-            }
-        }
-
+        let plan = self.clear_expired_audio_references(retention_days)?;
+        let deleted_files = delete_unreferenced_audio_files(recordings_dir, &plan.files_to_delete);
         Ok(AudioCleanupReport {
-            cleared_subtitles,
+            cleared_subtitles: plan.cleared_subtitles,
             deleted_files,
-            retained_shared_files,
+            retained_shared_files: plan.retained_shared_files,
         })
     }
 }
 
-fn cleanup_empty_parent_dir(file_path: &Path, recordings_dir: &Path) {
+fn cleanup_empty_parent_dir(file_path: &Path, canonical_root: &Path) {
     let Some(parent) = file_path.parent() else {
         return;
     };
-    if parent == recordings_dir || !parent.starts_with(recordings_dir) {
+    let Ok(canonical_parent) = std::fs::canonicalize(parent) else {
+        return;
+    };
+    if canonical_parent == canonical_root || !canonical_parent.starts_with(canonical_root) {
         return;
     }
-    let is_empty = std::fs::read_dir(parent)
+    let is_empty = std::fs::read_dir(&canonical_parent)
         .ok()
         .is_some_and(|mut entries| entries.next().is_none());
     if is_empty {
-        let _ = std::fs::remove_dir(parent);
+        let _ = std::fs::remove_dir(&canonical_parent);
     }
 }

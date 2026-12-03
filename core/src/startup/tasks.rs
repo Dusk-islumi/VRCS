@@ -24,8 +24,10 @@ impl RuntimeTasks {
         let mute_coordinator = spawn_mute_coordinator(capture, shutdown.clone());
         let room_context_sync = spawn_room_context_sync(Arc::clone(&state), shutdown.clone());
         let room_markers = spawn_room_marker_recorder(Arc::clone(&state), shutdown.clone());
-        let audio_retention =
-            crate::mod_ext::tasks::spawn_audio_retention_cleanup(Arc::clone(&state), shutdown.clone());
+        let audio_retention = crate::mod_ext::tasks::spawn_audio_retention_cleanup(
+            Arc::clone(&state),
+            shutdown.clone(),
+        );
         let listener = match tokio::net::TcpListener::bind(requested_address).await {
             Ok(listener) => listener,
             Err(error) => {
@@ -233,7 +235,7 @@ fn spawn_room_marker_recorder(
         let mut vrcx_world_rx = state.integrations.vrcx.subscribe_world();
         let mut recording_rx = state.capture.subscribe_capture_requested();
         let mut last_name: Option<String> = None;
-        let mut last_room_key: Option<String> = None;
+        let mut last_room: Option<crate::mod_ext::room_format::DetectedVrchatRoom> = None;
         let mut was_recording = false;
         loop {
             let recording = *recording_rx.borrow_and_update();
@@ -247,11 +249,19 @@ fn spawn_room_marker_recorder(
                 log_snap.world_session_token,
             );
             let name = vrcx_world.or(log_snap.world_name);
-            let room_key = room.as_ref().map(|r| r.effective_instance_key.clone());
             let switched_name = name != last_name;
-            let switched_room = room_key != last_room_key;
-            if switched_room {
-                crate::mod_ext::tasks::maybe_rotate_conversation_for_world(&state, room).await;
+            let switched_room = !crate::mod_ext::room_format::is_same_detected_room(
+                last_room.as_ref(),
+                room.as_ref(),
+            );
+            let enriched_room = !switched_room
+                && crate::mod_ext::room_format::room_has_richer_metadata(
+                    last_room.as_ref(),
+                    room.as_ref(),
+                );
+            if (switched_room || enriched_room) && room.is_some() {
+                crate::mod_ext::tasks::maybe_rotate_conversation_for_world(&state, room.clone())
+                    .await;
             }
             if recording
                 && name.is_some()
@@ -262,7 +272,12 @@ fn spawn_room_marker_recorder(
                 tracing::warn!(%error, "VRChat room marker could not be stored");
             }
             last_name = name;
-            last_room_key = room_key;
+            last_room = match (last_room, room) {
+                (Some(prev), Some(curr)) if !switched_room => Some(
+                    crate::mod_ext::room_format::merge_same_detected_room(&prev, &curr),
+                ),
+                (_, curr) => curr,
+            };
             was_recording = recording;
             tokio::select! {
                 changed = log_rx.changed() => {

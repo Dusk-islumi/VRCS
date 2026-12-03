@@ -17,7 +17,9 @@ use crate::mod_ext::db::conversations::{
 use crate::mod_ext::db::subtitles::{AUDIO_RETENTION_DAYS, AudioKeepError};
 use crate::mod_ext::room_format::detect_current_vrchat_room;
 use crate::mod_ext::summary;
-use crate::server::{ApiResult, CaptureContext, ServiceContext, api_domain_error, api_error, db_call};
+use crate::server::{
+    ApiResult, CaptureContext, ServiceContext, api_domain_error, api_error, db_call,
+};
 
 #[derive(Debug, Deserialize)]
 pub(super) struct AudioKeepRequest {
@@ -186,7 +188,11 @@ pub(super) async fn generate_summary(
             ));
         }
         SummaryPrepareOutcome::AlreadyUpToDateOrBusy => {
-            unreachable!("force=true always queues when conversation exists and is non-empty")
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "mod.summary_busy",
+                "A summary generation is already up to date or in progress",
+            ));
         }
         SummaryPrepareOutcome::Queued(record) => record,
     };
@@ -326,8 +332,8 @@ pub(super) async fn prepare_capture_start(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use axum::{Json, Router, http::StatusCode, routing::post};
@@ -353,7 +359,10 @@ mod tests {
         }
     }
 
-    async fn start_test_core(config: AppConfig, token: &str) -> (tempfile::TempDir, crate::CoreHandle) {
+    async fn start_test_core(
+        config: AppConfig,
+        token: &str,
+    ) -> (tempfile::TempDir, crate::CoreHandle) {
         let directory = tempfile::tempdir().unwrap();
         let config_path = directory.path().join("config.json");
         crate::config::save_config(&config_path, &config).unwrap();
@@ -417,7 +426,9 @@ mod tests {
                 members: Vec::new(),
             }));
         let resp: Value = client
-            .post(format!("{base}/api/mod/conversations/prepare-capture-start"))
+            .post(format!(
+                "{base}/api/mod/conversations/prepare-capture-start"
+            ))
             .bearer_auth(token)
             .json(&json!({ "fallback_behavior": "continue_current" }))
             .send()
@@ -451,7 +462,9 @@ mod tests {
         // 2) auto_new_conversation = true, no VRChat room detected -> delegate_upstream
         handle.state.integrations.vrcx.set_room_for_test(None);
         let resp: Value = client
-            .post(format!("{base}/api/mod/conversations/prepare-capture-start"))
+            .post(format!(
+                "{base}/api/mod/conversations/prepare-capture-start"
+            ))
             .bearer_auth(token)
             .json(&json!({}))
             .send()
@@ -475,7 +488,9 @@ mod tests {
                 members: Vec::new(),
             }));
         let resp: Value = client
-            .post(format!("{base}/api/mod/conversations/prepare-capture-start"))
+            .post(format!(
+                "{base}/api/mod/conversations/prepare-capture-start"
+            ))
             .bearer_auth(token)
             .json(&json!({}))
             .send()
@@ -493,7 +508,9 @@ mod tests {
 
         // 4) Same instance again -> continue without creating a new conversation
         let resp: Value = client
-            .post(format!("{base}/api/mod/conversations/prepare-capture-start"))
+            .post(format!(
+                "{base}/api/mod/conversations/prepare-capture-start"
+            ))
             .bearer_auth(token)
             .json(&json!({}))
             .send()
@@ -505,9 +522,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp["action"], "continue");
-        assert_eq!(resp["catalog"]["conversations"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            resp["catalog"]["conversations"].as_array().unwrap().len(),
+            1
+        );
 
-        // 5) Add real subtitle, switch to a different instance (even same world name -> Public)
+        // 4b) P1-1 regression: add real subtitle, simulate VRCX disconnect falling back to log,
+        // then VRCX reconnect -> MUST continue without splitting conversation!
         let first_conv_id = {
             let db = handle.state.content.db.lock().unwrap();
             db.add_subtitle(&make_subtitle("First room utterance"))
@@ -515,6 +536,78 @@ mod tests {
                 .conversation_id
                 .unwrap()
         };
+        handle
+            .state
+            .capture
+            .vrchat_log
+            .publish_snapshot_for_test(crate::vrchat_log::Snapshot {
+                ready: true,
+                world_session_token: Some(77),
+                world_name: Some("Heart and Mind".into()),
+                instance_location: None,
+                ..crate::vrchat_log::Snapshot::default()
+            });
+        handle.state.integrations.vrcx.set_room_for_test(None);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let resp: Value = client
+            .post(format!(
+                "{base}/api/mod/conversations/prepare-capture-start"
+            ))
+            .bearer_auth(token)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp["action"], "continue");
+        assert_eq!(
+            resp["catalog"]["conversations"].as_array().unwrap().len(),
+            1
+        );
+
+        // VRCX reconnects to the same instance -> still continue!
+        handle
+            .state
+            .integrations
+            .vrcx
+            .set_room_for_test(Some(VrcxRoomContext {
+                world_name: "Heart and Mind".into(),
+                location: "wrld_abc:1001~hidden(usr_1)~region(jp)".into(),
+                members: Vec::new(),
+            }));
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let resp: Value = client
+            .post(format!(
+                "{base}/api/mod/conversations/prepare-capture-start"
+            ))
+            .bearer_auth(token)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp["action"], "continue");
+        assert_eq!(
+            resp["catalog"]["conversations"].as_array().unwrap().len(),
+            1
+        );
+
+        // Clear log snapshot before testing explicit instance switch
+        handle
+            .state
+            .capture
+            .vrchat_log
+            .publish_snapshot_for_test(crate::vrchat_log::Snapshot::default());
+
+        // 5) Switch to a different instance (even same world name -> Public)
         handle
             .state
             .integrations
@@ -525,7 +618,9 @@ mod tests {
                 members: Vec::new(),
             }));
         let resp: Value = client
-            .post(format!("{base}/api/mod/conversations/prepare-capture-start"))
+            .post(format!(
+                "{base}/api/mod/conversations/prepare-capture-start"
+            ))
             .bearer_auth(token)
             .json(&json!({}))
             .send()
@@ -556,7 +651,9 @@ mod tests {
                 members: Vec::new(),
             }));
         let resp: Value = client
-            .post(format!("{base}/api/mod/conversations/prepare-capture-start"))
+            .post(format!(
+                "{base}/api/mod/conversations/prepare-capture-start"
+            ))
             .bearer_auth(token)
             .json(&json!({}))
             .send()
@@ -608,7 +705,10 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        assert!(live_rotated, "expected background room watcher to rotate conversation");
+        assert!(
+            live_rotated,
+            "expected background room watcher to rotate conversation"
+        );
 
         // Check GET /api/speakers/settings
         let got_settings: Value = client
@@ -639,6 +739,11 @@ mod tests {
                 async move {
                     let count = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     let input = body["messages"][1]["content"].as_str().unwrap_or("");
+                    assert!(
+                        input.starts_with("<transcript_data>\n")
+                            && input.ends_with("</transcript_data>"),
+                        "expected sentinel-wrapped transcript data, got: {input}"
+                    );
                     assert!(
                         input.contains("Alice"),
                         "expected speaker name in summary prompt, got: {input}"
@@ -679,7 +784,9 @@ mod tests {
 
         // Validation & error cases for summary generate
         let bad_id = client
-            .post(format!("{base}/api/mod/conversations/bad%20id/summary/generate"))
+            .post(format!(
+                "{base}/api/mod/conversations/bad%20id/summary/generate"
+            ))
             .bearer_auth(token)
             .send()
             .await
@@ -687,7 +794,9 @@ mod tests {
         assert_eq!(bad_id.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
         let missing = client
-            .post(format!("{base}/api/mod/conversations/does_not_exist/summary/generate"))
+            .post(format!(
+                "{base}/api/mod/conversations/does_not_exist/summary/generate"
+            ))
             .bearer_auth(token)
             .send()
             .await
@@ -695,7 +804,9 @@ mod tests {
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
         let empty = client
-            .post(format!("{base}/api/mod/conversations/{active_id}/summary/generate"))
+            .post(format!(
+                "{base}/api/mod/conversations/{active_id}/summary/generate"
+            ))
             .bearer_auth(token)
             .send()
             .await
@@ -707,7 +818,9 @@ mod tests {
         // Add subtitles with voiceprint speakers & shared audio recording
         let (sub1_id, sub2_id) = {
             let db = handle.state.content.db.lock().unwrap();
-            let alice = db.create_speaker_profile("Alice", None, None, None).unwrap();
+            let alice = db
+                .create_speaker_profile("Alice", None, None, None)
+                .unwrap();
             let bob = db.create_speaker_profile("Bob", None, None, None).unwrap();
             let s1 = db
                 .add_subtitle(&make_subtitle("Let us visit the rooftop world tonight"))
@@ -767,7 +880,9 @@ mod tests {
 
         // Unconfigured text model -> 422 mod.summary_not_configured
         let uncfg = client
-            .post(format!("{base}/api/mod/conversations/{active_id}/summary/generate"))
+            .post(format!(
+                "{base}/api/mod/conversations/{active_id}/summary/generate"
+            ))
             .bearer_auth(token)
             .send()
             .await
@@ -795,7 +910,9 @@ mod tests {
 
         // Manual generate -> 202 Accepted, then transitions to ready
         let gen_resp = client
-            .post(format!("{base}/api/mod/conversations/{active_id}/summary/generate"))
+            .post(format!(
+                "{base}/api/mod/conversations/{active_id}/summary/generate"
+            ))
             .bearer_auth(token)
             .send()
             .await
@@ -894,7 +1011,9 @@ mod tests {
 
         // Verify D05 audio retention & manual keep APIs
         let ret_before: Value = client
-            .get(format!("{base}/api/mod/conversations/{active_id}/audio-retention"))
+            .get(format!(
+                "{base}/api/mod/conversations/{active_id}/audio-retention"
+            ))
             .bearer_auth(token)
             .send()
             .await
@@ -930,7 +1049,9 @@ mod tests {
         assert_eq!(keep_resp["subtitle_ids"], json!([sub1_id, sub2_id]));
 
         let ret_after: Value = client
-            .get(format!("{base}/api/mod/conversations/{active_id}/audio-retention"))
+            .get(format!(
+                "{base}/api/mod/conversations/{active_id}/audio-retention"
+            ))
             .bearer_auth(token)
             .send()
             .await

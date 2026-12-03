@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 
 use crate::conversation_titles;
 use crate::mod_ext::db::conversations::VrchatRoomSyncOutcome;
-use crate::mod_ext::db::subtitles::AUDIO_RETENTION_DAYS;
+use crate::mod_ext::db::subtitles::{AUDIO_RETENTION_DAYS, delete_unreferenced_audio_files};
 use crate::mod_ext::room_format::DetectedVrchatRoom;
 use crate::mod_ext::summary;
 use crate::server::{self, AppState, ServiceContext};
@@ -114,25 +114,39 @@ pub(crate) fn spawn_audio_retention_cleanup(
 }
 
 async fn run_audio_cleanup_once(state: &AppState, recordings_dir: &std::path::Path) {
-    let dir = recordings_dir.to_path_buf();
-    match server::db_call(Arc::clone(&state.content.db), move |db| {
-        db.cleanup_expired_audio_recordings(&dir, AUDIO_RETENTION_DAYS)
+    let plan = match server::db_call(Arc::clone(&state.content.db), move |db| {
+        db.clear_expired_audio_references(AUDIO_RETENTION_DAYS)
     })
     .await
     {
-        Ok(report) => {
-            if report.cleared_subtitles > 0 || report.deleted_files > 0 {
-                tracing::info!(
-                    cleared_subtitles = report.cleared_subtitles,
-                    deleted_files = report.deleted_files,
-                    retained_shared_files = report.retained_shared_files,
-                    retention_days = AUDIO_RETENTION_DAYS,
-                    "Cleaned up expired audio recordings"
-                );
-            }
-        }
+        Ok(plan) => plan,
         Err(error) => {
             tracing::warn!(%error, "Expired audio retention cleanup failed");
+            return;
         }
+    };
+    let deleted_files = if plan.files_to_delete.is_empty() {
+        0
+    } else {
+        let dir = recordings_dir.to_path_buf();
+        let files = plan.files_to_delete;
+        match tokio::task::spawn_blocking(move || delete_unreferenced_audio_files(&dir, &files))
+            .await
+        {
+            Ok(count) => count,
+            Err(error) => {
+                tracing::warn!(%error, "Expired audio file deletion task failed");
+                0
+            }
+        }
+    };
+    if plan.cleared_subtitles > 0 || deleted_files > 0 {
+        tracing::info!(
+            cleared_subtitles = plan.cleared_subtitles,
+            deleted_files,
+            retained_shared_files = plan.retained_shared_files,
+            retention_days = AUDIO_RETENTION_DAYS,
+            "Cleaned up expired audio recordings"
+        );
     }
 }

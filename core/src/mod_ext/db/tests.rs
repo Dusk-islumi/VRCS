@@ -19,7 +19,9 @@ fn table_exists(conn: &Connection, table: &str) -> bool {
 }
 
 fn column_exists(conn: &Connection, table: &str, column: &str) -> bool {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).unwrap();
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .unwrap();
     stmt.query_map([], |row| row.get::<_, String>(1))
         .unwrap()
         .any(|name| name.as_deref() == Ok(column))
@@ -44,7 +46,9 @@ fn make_subtitle(text: &str) -> Subtitle {
 /// genuine pure upstream v11 database with real business rows.
 fn create_pure_upstream_v11_db(path: &std::path::Path) -> (String, i64) {
     let db = Database::open(path).unwrap();
-    let saved = db.add_subtitle(&make_subtitle("Hello upstream v11")).unwrap();
+    let saved = db
+        .add_subtitle(&make_subtitle("Hello upstream v11"))
+        .unwrap();
     let conv_id = saved.conversation_id.clone().unwrap();
     let sub_id = saved.id.unwrap();
     drop(db);
@@ -54,6 +58,7 @@ fn create_pure_upstream_v11_db(path: &std::path::Path) -> (String, i64) {
         "DROP INDEX IF EXISTS idx_subtitles_speaker_profile;
          DROP INDEX IF EXISTS idx_subtitles_world_name;
          DROP INDEX IF EXISTS idx_speaker_profiles_vrchat_uid;
+         DROP INDEX IF EXISTS idx_subtitles_conv_speaker;
          DROP TABLE IF EXISTS mod_schema_version;
          DROP TABLE IF EXISTS speaker_profiles;
          DROP TABLE IF EXISTS speaker_settings;
@@ -131,11 +136,36 @@ fn fresh_database_sets_upstream_v11_and_latest_mod_schema_version() {
     assert!(column_exists(db.conn(), "subtitles", "room_members"));
     assert!(column_exists(db.conn(), "subtitles", "audio_path"));
     assert!(column_exists(db.conn(), "subtitles", "audio_kept"));
-    assert!(column_exists(db.conn(), "speaker_settings", "save_audio_recordings"));
-    assert!(column_exists(db.conn(), "speaker_settings", "auto_new_conversation"));
-    assert!(column_exists(db.conn(), "speaker_settings", "microphone_asr_engine"));
-    assert!(column_exists(db.conn(), "speaker_settings", "auto_generate_summary"));
+    assert!(column_exists(
+        db.conn(),
+        "speaker_settings",
+        "save_audio_recordings"
+    ));
+    assert!(column_exists(
+        db.conn(),
+        "speaker_settings",
+        "auto_new_conversation"
+    ));
+    assert!(column_exists(
+        db.conn(),
+        "speaker_settings",
+        "microphone_asr_engine"
+    ));
+    assert!(column_exists(
+        db.conn(),
+        "speaker_settings",
+        "auto_generate_summary"
+    ));
     assert!(db.speaker_settings().unwrap().auto_generate_summary);
+    let has_conv_speaker_idx: bool = db
+        .conn()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_subtitles_conv_speaker')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(has_conv_speaker_idx);
 
     let profile = db
         .create_speaker_profile("Fresh User", None, None, None)
@@ -194,9 +224,21 @@ fn legacy_mod_v12_database_reconciles_to_v11_and_applies_remaining_mod_migration
         Some(LATEST_MOD_SCHEMA_VERSION)
     );
     assert!(column_exists(db.conn(), "subtitles", "audio_path"));
-    assert!(column_exists(db.conn(), "speaker_settings", "save_audio_recordings"));
-    assert!(column_exists(db.conn(), "speaker_settings", "auto_new_conversation"));
-    assert!(column_exists(db.conn(), "speaker_settings", "microphone_asr_engine"));
+    assert!(column_exists(
+        db.conn(),
+        "speaker_settings",
+        "save_audio_recordings"
+    ));
+    assert!(column_exists(
+        db.conn(),
+        "speaker_settings",
+        "auto_new_conversation"
+    ));
+    assert!(column_exists(
+        db.conn(),
+        "speaker_settings",
+        "microphone_asr_engine"
+    ));
     assert!(table_exists(db.conn(), "osc_relay_settings"));
 
     let settings = db.speaker_settings().unwrap();
@@ -409,7 +451,9 @@ fn simulated_future_pure_upstream_v12_database_is_not_downgraded_and_errors() {
 fn decoupled_mod_database_upgraded_to_future_upstream_v12_or_v16_is_never_downgraded() {
     for future_version in [12u32, 16u32] {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(format!("decoupled_upstream_v{future_version}.db"));
+        let path = dir
+            .path()
+            .join(format!("decoupled_upstream_v{future_version}.db"));
 
         // Create a modern Phase 1+ DB that already has mod_schema_version = 5 and all mod tables/columns
         {
@@ -511,8 +555,16 @@ fn open_read_only_skips_mod_migrations_and_supports_filtered_search() {
     let meta = ro.all_conversations_mod_meta().unwrap();
     assert!(!meta.is_empty());
     let active_id = ro.active_conversation_id().unwrap();
-    assert!(ro.conversation_summary_record(&active_id).unwrap().is_some());
-    assert!(ro.conversation_audio_retention(&active_id).unwrap().is_some());
+    assert!(
+        ro.conversation_summary_record(&active_id)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        ro.conversation_audio_retention(&active_id)
+            .unwrap()
+            .is_some()
+    );
     drop(ro);
 
     // Downgrade to mod v5 and confirm open_read_only() never runs write migrations.
@@ -538,7 +590,9 @@ fn mod_v5_database_upgrades_to_v6_idempotently_without_touching_user_version() {
     let path = dir.path().join("mod_v5_to_v6.db");
     let sub_id = {
         let db = Database::open(&path).unwrap();
-        let saved = db.add_subtitle(&make_subtitle("Persisted v5 text")).unwrap();
+        let saved = db
+            .add_subtitle(&make_subtitle("Persisted v5 text"))
+            .unwrap();
         db.conn()
             .execute(
                 "UPDATE speaker_settings SET match_threshold = 0.45, auto_new_conversation = 0 WHERE singleton = 1",
@@ -568,30 +622,37 @@ fn mod_v5_database_upgrades_to_v6_idempotently_without_touching_user_version() {
         assert_eq!(current_mod_schema_version(db.conn()).unwrap(), Some(6));
         assert!(table_exists(db.conn(), "mod_conversation_meta"));
         assert!(column_exists(db.conn(), "subtitles", "audio_kept"));
-        assert!(column_exists(db.conn(), "speaker_settings", "auto_generate_summary"));
+        assert!(column_exists(
+            db.conn(),
+            "speaker_settings",
+            "auto_generate_summary"
+        ));
 
         let settings = db.speaker_settings().unwrap();
         assert!((settings.match_threshold - 0.45).abs() < 1e-4);
         assert!(!settings.auto_new_conversation);
         assert!(settings.auto_generate_summary);
-        assert_eq!(db.subtitle(sub_id).unwrap().unwrap().text, "Persisted v5 text");
+        assert_eq!(
+            db.subtitle(sub_id).unwrap().unwrap().text,
+            "Persisted v5 text"
+        );
     }
 }
 
 #[test]
 fn d05_audio_retention_cleans_expired_unkept_and_preserves_text_kept_fresh_and_shared_wavs() {
-    use chrono::{Duration, Utc};
     use crate::models::SubtitleTranslation;
+    use chrono::{Duration, Utc};
 
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("d05.db");
     let rec_dir = dir.path().join("recordings");
     let mut db = Database::open(&db_path).unwrap();
 
-    let expired_ts = (Utc::now() - Duration::days(9))
-        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-    let fresh_ts = (Utc::now() - Duration::days(2))
-        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let expired_ts =
+        (Utc::now() - Duration::days(9)).to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let fresh_ts =
+        (Utc::now() - Duration::days(2)).to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
 
     let make_timed_subtitle = |text: &str, created_at: &str| Subtitle {
         id: None,
@@ -745,17 +806,24 @@ fn d05_audio_retention_cleans_expired_unkept_and_preserves_text_kept_fresh_and_s
     // Kept > 7d: both rows and file preserved
     assert!(rec_dir.join(&rel_kept).exists());
     assert_eq!(
-        db.subtitle_audio_path(s_kept_a.id.unwrap()).unwrap().as_deref(),
+        db.subtitle_audio_path(s_kept_a.id.unwrap())
+            .unwrap()
+            .as_deref(),
         Some(rel_kept.as_str())
     );
     assert_eq!(
-        db.subtitle_audio_path(s_kept_b.id.unwrap()).unwrap().as_deref(),
+        db.subtitle_audio_path(s_kept_b.id.unwrap())
+            .unwrap()
+            .as_deref(),
         Some(rel_kept.as_str())
     );
 
     // Shared WAV: old row's audio_path cleared, fresh row & physical file preserved
     assert!(rec_dir.join(&rel_shared).exists());
-    assert_eq!(db.subtitle_audio_path(s_shared_old.id.unwrap()).unwrap(), None);
+    assert_eq!(
+        db.subtitle_audio_path(s_shared_old.id.unwrap()).unwrap(),
+        None
+    );
     assert_eq!(
         db.subtitle_audio_path(s_shared_fresh.id.unwrap())
             .unwrap()
@@ -766,7 +834,9 @@ fn d05_audio_retention_cleans_expired_unkept_and_preserves_text_kept_fresh_and_s
     // Fresh < 7d: preserved
     assert!(rec_dir.join(&rel_fresh).exists());
     assert_eq!(
-        db.subtitle_audio_path(s_fresh.id.unwrap()).unwrap().as_deref(),
+        db.subtitle_audio_path(s_fresh.id.unwrap())
+            .unwrap()
+            .as_deref(),
         Some(rel_fresh.as_str())
     );
 
@@ -797,7 +867,9 @@ fn d09_summary_meta_lifecycle_deduplication_and_hover_speakers() {
         SummaryPrepareOutcome::Empty
     ));
 
-    let alice = db.create_speaker_profile("Alice", None, None, None).unwrap();
+    let alice = db
+        .create_speaker_profile("Alice", None, None, None)
+        .unwrap();
     let bob = db.create_speaker_profile("Bob", None, None, None).unwrap();
     let alice_id = crate::models::SpeakerIdentity {
         id: format!("sp:{}", alice.id),
@@ -825,7 +897,9 @@ fn d09_summary_meta_lifecycle_deduplication_and_hover_speakers() {
 
     // State flow: idle -> pending -> running -> ready
     let queued = db.prepare_summary_generation(&conv_id, false).unwrap();
-    assert!(matches!(queued, SummaryPrepareOutcome::Queued(ref r) if r.summary_status == "pending"));
+    assert!(
+        matches!(queued, SummaryPrepareOutcome::Queued(ref r) if r.summary_status == "pending")
+    );
     // Duplicate auto trigger while pending is skipped
     assert!(matches!(
         db.prepare_summary_generation(&conv_id, false).unwrap(),
@@ -882,4 +956,218 @@ fn d09_summary_meta_lifecycle_deduplication_and_hover_speakers() {
         recovered.summary_error.as_deref(),
         Some("mod.summary_interrupted")
     );
+}
+
+#[test]
+fn p1_1_vrcx_disconnect_reconnect_and_late_location_never_split_active_conversation() {
+    use crate::mod_ext::db::conversations::VrchatRoomSyncOutcome;
+    use crate::mod_ext::room_format::resolve_vrchat_room;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p1_1.db");
+    let mut db = Database::open(&path).unwrap();
+
+    let vrcx_room = resolve_vrchat_room(
+        Some("Heart and Mind".into()),
+        Some("wrld_abc:1001~hidden(usr_1)~region(jp)".into()),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let log_fallback =
+        resolve_vrchat_room(None, None, Some("Heart and Mind".into()), None, Some(77)).unwrap();
+
+    // Stamp empty active conversation with VRCX canonical room and add a real utterance
+    assert!(matches!(
+        db.sync_active_conversation_for_vrchat_room(&vrcx_room, false)
+            .unwrap(),
+        VrchatRoomSyncOutcome::Stamped { .. }
+    ));
+    let conv_id = db
+        .add_subtitle(&make_subtitle("Talking in Friends+ room"))
+        .unwrap()
+        .conversation_id
+        .unwrap();
+
+    // VRCX disconnects -> falls back to log_session token only -> MUST continue, not rotate!
+    let outcome = db
+        .sync_active_conversation_for_vrchat_room(&log_fallback, false)
+        .unwrap();
+    assert!(matches!(outcome, VrchatRoomSyncOutcome::Continued { .. }));
+    assert_eq!(db.conversation_catalog().unwrap().conversations.len(), 1);
+    assert_eq!(db.active_conversation_id().unwrap(), conv_id);
+    // Stored canonical wrld_ key and room_type must NOT be downgraded!
+    let (stored_key, stored_rt): (Option<String>, Option<String>) = db
+        .conn()
+        .query_row(
+            "SELECT vrchat_instance_key, vrchat_room_type FROM mod_conversation_meta WHERE conversation_id = ?1",
+            [&conv_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        stored_key.as_deref(),
+        Some("wrld_abc:1001~hidden(usr_1)~region(jp)")
+    );
+    assert_eq!(stored_rt.as_deref(), Some("好友+"));
+
+    // VRCX reconnects to the same instance -> MUST continue, still 1 conversation!
+    let outcome = db
+        .sync_active_conversation_for_vrchat_room(&vrcx_room, false)
+        .unwrap();
+    assert!(matches!(outcome, VrchatRoomSyncOutcome::Continued { .. }));
+    assert_eq!(db.conversation_catalog().unwrap().conversations.len(), 1);
+
+    // Late location arrival on a fresh DB: log world_name arrives first, subtitle written,
+    // then canonical wrld_ location arrives -> MUST continue and upgrade title/meta in place.
+    let path2 = dir.path().join("p1_1_late.db");
+    let mut db2 = Database::open(&path2).unwrap();
+    let world_only =
+        resolve_vrchat_room(None, None, Some("Heart and Mind".into()), None, None).unwrap();
+    assert!(matches!(
+        db2.sync_active_conversation_for_vrchat_room(&world_only, false)
+            .unwrap(),
+        VrchatRoomSyncOutcome::Stamped { .. }
+    ));
+    let conv2 = db2
+        .add_subtitle(&make_subtitle("Early line before location"))
+        .unwrap()
+        .conversation_id
+        .unwrap();
+    let outcome = db2
+        .sync_active_conversation_for_vrchat_room(&vrcx_room, false)
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        VrchatRoomSyncOutcome::Continued { changed: true, .. }
+    ));
+    assert_eq!(db2.conversation_catalog().unwrap().conversations.len(), 1);
+    let title: Option<String> = db2
+        .conn()
+        .query_row(
+            "SELECT automatic_title FROM conversations WHERE id = ?1",
+            [&conv2],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(title.as_deref(), Some("Heart and Mind - 好友+"));
+
+    // P2-2: Stamped must not overwrite automatic_title if summary_title is already present.
+    let path3 = dir.path().join("p2_2.db");
+    let mut db3 = Database::open(&path3).unwrap();
+    let empty_id = db3.active_conversation_id().unwrap();
+    db3.conn()
+        .execute(
+            "UPDATE conversations SET automatic_title = 'Original', summary_title = 'AI Summary Title' WHERE id = ?1",
+            [&empty_id],
+        )
+        .unwrap();
+    assert!(matches!(
+        db3.sync_active_conversation_for_vrchat_room(&vrcx_room, false)
+            .unwrap(),
+        VrchatRoomSyncOutcome::Stamped { .. }
+    ));
+    let auto_after: Option<String> = db3
+        .conn()
+        .query_row(
+            "SELECT automatic_title FROM conversations WHERE id = ?1",
+            [&empty_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(auto_after.as_deref(), Some("Original"));
+}
+
+#[test]
+fn p2_3_and_p2_5_malformed_timestamps_fail_safe_and_two_step_cleanup_deletes_outside_lock() {
+    use crate::mod_ext::db::subtitles::delete_unreferenced_audio_files;
+    use chrono::{Duration, Utc};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("p2_3_5.db");
+    let rec_dir = dir.path().join("recordings");
+    let mut db = Database::open(&db_path).unwrap();
+
+    let make_raw = |text: &str, created_at: &str| Subtitle {
+        id: None,
+        conversation_id: None,
+        text: text.into(),
+        speaker: None,
+        language: Some("en".into()),
+        started_at: None,
+        ended_at: None,
+        source: "speaker".into(),
+        created_at: created_at.to_owned(),
+        translations: Vec::new(),
+    };
+
+    let s_empty = db.add_subtitle(&make_raw("Empty timestamp", "")).unwrap();
+    let s_bad = db
+        .add_subtitle(&make_raw("Malformed timestamp", "not-a-timestamp"))
+        .unwrap();
+    let expired_ts =
+        (Utc::now() - Duration::days(10)).to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let s_expired = db
+        .add_subtitle(&make_raw("Valid expired timestamp", &expired_ts))
+        .unwrap();
+
+    let rel_empty = crate::mod_ext::db::speakers::save_utterance_wav(
+        &rec_dir,
+        "conv_keep_empty",
+        s_empty.id.unwrap(),
+        &[0.1; 160],
+        16_000,
+    )
+    .unwrap();
+    let rel_bad = crate::mod_ext::db::speakers::save_utterance_wav(
+        &rec_dir,
+        "conv_keep_bad",
+        s_bad.id.unwrap(),
+        &[0.2; 160],
+        16_000,
+    )
+    .unwrap();
+    let rel_expired = crate::mod_ext::db::speakers::save_utterance_wav(
+        &rec_dir,
+        "conv_del",
+        s_expired.id.unwrap(),
+        &[0.3; 160],
+        16_000,
+    )
+    .unwrap();
+    db.set_subtitle_audio_path(s_empty.id.unwrap(), &rel_empty)
+        .unwrap();
+    db.set_subtitle_audio_path(s_bad.id.unwrap(), &rel_bad)
+        .unwrap();
+    db.set_subtitle_audio_path(s_expired.id.unwrap(), &rel_expired)
+        .unwrap();
+
+    // Step 1: DB-only clear leaves disk untouched while holding DB lock
+    let plan = db.clear_expired_audio_references(7).unwrap();
+    assert_eq!(plan.cleared_subtitles, 1);
+    assert_eq!(plan.files_to_delete, vec![rel_expired.clone()]);
+    assert!(rec_dir.join(&rel_expired).exists());
+
+    // Malformed / empty timestamps must fail-safe (NOT cleared)
+    assert_eq!(
+        db.subtitle_audio_path(s_empty.id.unwrap())
+            .unwrap()
+            .as_deref(),
+        Some(rel_empty.as_str())
+    );
+    assert_eq!(
+        db.subtitle_audio_path(s_bad.id.unwrap())
+            .unwrap()
+            .as_deref(),
+        Some(rel_bad.as_str())
+    );
+
+    // Step 2: Physical deletion outside DB lock removes only expired unreferenced WAV
+    let deleted = delete_unreferenced_audio_files(&rec_dir, &plan.files_to_delete);
+    assert_eq!(deleted, 1);
+    assert!(!rec_dir.join(&rel_expired).exists());
+    assert!(!rec_dir.join("conv_del").exists());
+    assert!(rec_dir.join(&rel_empty).exists());
+    assert!(rec_dir.join(&rel_bad).exists());
 }

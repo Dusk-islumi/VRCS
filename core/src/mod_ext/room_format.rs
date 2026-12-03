@@ -98,10 +98,7 @@ pub(crate) fn parse_vrchat_location(raw: &str) -> ParsedVrchatLocation {
 /// capped at 64 Unicode characters. When truncation is required, only the world name is
 /// truncated so the `" - {room_type}"` suffix is never cut off.
 pub(crate) fn format_world_session_title(world_name: &str, room_type: Option<&str>) -> String {
-    let clean_world = world_name
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let clean_world = world_name.split_whitespace().collect::<Vec<_>>().join(" ");
     if clean_world.is_empty() {
         return String::new();
     }
@@ -246,6 +243,159 @@ pub(crate) fn resolve_vrchat_room(
     })
 }
 
+fn normalized_world_name(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_lowercase())
+}
+
+pub(crate) fn same_world_name(a: Option<&str>, b: Option<&str>) -> bool {
+    match (normalized_world_name(a), normalized_world_name(b)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn canonical_instance_key(raw: Option<&str>) -> Option<&str> {
+    let trimmed = raw.map(str::trim).filter(|value| !value.is_empty())?;
+    parse_vrchat_location(trimmed)
+        .instance_key
+        .is_some()
+        .then_some(trimmed)
+}
+
+fn log_session_token(raw: Option<&str>) -> Option<&str> {
+    let rest = raw?.trim().strip_prefix("log_session:")?;
+    let token = rest.split(':').next().unwrap_or("").trim();
+    (!token.is_empty()).then_some(token)
+}
+
+/// Strength rank of a room instance key:
+/// canonical `wrld_...` (3) > `log_session:<token>:...` (2) > `world_name:...` (1) > none (0).
+pub(crate) fn room_key_strength(raw: Option<&str>) -> u8 {
+    let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return 0;
+    };
+    if canonical_instance_key(Some(trimmed)).is_some() {
+        3
+    } else if log_session_token(Some(trimmed)).is_some() {
+        2
+    } else {
+        1
+    }
+}
+
+/// Source-loss-immune comparison between persisted conversation room metadata and an incoming
+/// detected VRChat room:
+/// - Both have canonical `wrld_...` keys -> strictly compare canonical keys.
+/// - Only one side has a canonical `wrld_...` key (e.g. VRCX disconnected and fell back to log,
+///   or log location arrived late) -> compare world names (trimmed, case-insensitive) so a source
+///   drop never splits an ongoing session.
+/// - Neither has a canonical `wrld_...` key -> compare `log_session:` tokens when both have one;
+///   otherwise fall back to comparing world names.
+pub(crate) fn is_same_vrchat_room(
+    stored_key: Option<&str>,
+    stored_world: Option<&str>,
+    incoming: &DetectedVrchatRoom,
+) -> bool {
+    let stored_key_clean = stored_key.map(str::trim).filter(|value| !value.is_empty());
+    let stored_world_clean = stored_world
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if stored_key_clean.is_none() && stored_world_clean.is_none() {
+        return false;
+    }
+
+    let stored_canonical = canonical_instance_key(stored_key_clean);
+    let incoming_canonical = incoming
+        .instance_key
+        .as_deref()
+        .and_then(|key| canonical_instance_key(Some(key)));
+
+    match (stored_canonical, incoming_canonical) {
+        (Some(left), Some(right)) => left == right,
+        (Some(_), None) | (None, Some(_)) => {
+            same_world_name(stored_world_clean, incoming.world_name.as_deref())
+        }
+        (None, None) => {
+            let stored_token = log_session_token(stored_key_clean);
+            let incoming_token = log_session_token(Some(&incoming.effective_instance_key));
+            match (stored_token, incoming_token) {
+                (Some(left), Some(right)) => left == right,
+                _ => same_world_name(stored_world_clean, incoming.world_name.as_deref()),
+            }
+        }
+    }
+}
+
+/// Compares two optional detected VRChat rooms using the same source-loss-immune semantics.
+pub(crate) fn is_same_detected_room(
+    previous: Option<&DetectedVrchatRoom>,
+    next: Option<&DetectedVrchatRoom>,
+) -> bool {
+    match (previous, next) {
+        (None, None) => true,
+        (Some(prev), Some(curr)) => is_same_vrchat_room(
+            Some(&prev.effective_instance_key),
+            prev.world_name.as_deref(),
+            curr,
+        ),
+        _ => false,
+    }
+}
+
+/// Returns `true` when `next` carries strictly richer metadata (stronger key, newly available
+/// world name, or newly available room type) than `previous` for the same room.
+pub(crate) fn room_has_richer_metadata(
+    previous: Option<&DetectedVrchatRoom>,
+    next: Option<&DetectedVrchatRoom>,
+) -> bool {
+    let (Some(prev), Some(curr)) = (previous, next) else {
+        return false;
+    };
+    room_key_strength(Some(&curr.effective_instance_key))
+        > room_key_strength(Some(&prev.effective_instance_key))
+        || (prev.world_name.is_none() && curr.world_name.is_some())
+        || (prev.room_type.is_none() && curr.room_type.is_some())
+}
+
+/// Merges two snapshots of the same VRChat room, keeping the stronger canonical key, room type,
+/// and world name so temporary VRCX disconnects do not degrade tracked room identity.
+pub(crate) fn merge_same_detected_room(
+    previous: &DetectedVrchatRoom,
+    next: &DetectedVrchatRoom,
+) -> DetectedVrchatRoom {
+    let keep_prev_key = room_key_strength(Some(&previous.effective_instance_key))
+        > room_key_strength(Some(&next.effective_instance_key));
+    let world_name = next
+        .world_name
+        .clone()
+        .or_else(|| previous.world_name.clone());
+    let instance_key = next
+        .instance_key
+        .clone()
+        .or_else(|| previous.instance_key.clone());
+    let location = next.location.clone().or_else(|| previous.location.clone());
+    let room_type = next.room_type.or(previous.room_type);
+    let effective_instance_key = if keep_prev_key {
+        previous.effective_instance_key.clone()
+    } else {
+        next.effective_instance_key.clone()
+    };
+    let formatted_title = world_name
+        .as_deref()
+        .map(|world| format_world_session_title(world, room_type))
+        .filter(|title| !title.is_empty());
+    DetectedVrchatRoom {
+        world_name,
+        location,
+        instance_key,
+        room_type,
+        effective_instance_key,
+        formatted_title,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,7 +451,16 @@ mod tests {
             assert_eq!(parsed.room_type, expected, "raw={raw}");
         }
 
-        for invalid in ["", "   ", "offline", "private", "traveling", "local:12345", "wrld_:123", "wrld_abc:"] {
+        for invalid in [
+            "",
+            "   ",
+            "offline",
+            "private",
+            "traveling",
+            "local:12345",
+            "wrld_:123",
+            "wrld_abc:",
+        ] {
             let parsed = parse_vrchat_location(invalid);
             assert_eq!(parsed.instance_key, None, "invalid={invalid}");
             assert_eq!(parsed.room_type, None, "invalid={invalid}");
@@ -327,15 +486,24 @@ mod tests {
         assert_eq!(formatted.chars().count(), MAX_WORLD_SESSION_TITLE_CHARS);
 
         let long_no_suffix = format_world_session_title(&long_world, None);
-        assert_eq!(long_no_suffix.chars().count(), MAX_WORLD_SESSION_TITLE_CHARS);
+        assert_eq!(
+            long_no_suffix.chars().count(),
+            MAX_WORLD_SESSION_TITLE_CHARS
+        );
     }
 
     #[test]
     fn resolve_vrchat_room_prefers_vrcx_and_falls_back_to_log() {
         assert!(resolve_vrchat_room(None, None, None, None, None).is_none());
         assert!(
-            resolve_vrchat_room(None, Some("offline".into()), None, Some("private".into()), None)
-                .is_none()
+            resolve_vrchat_room(
+                None,
+                Some("offline".into()),
+                None,
+                Some("private".into()),
+                None
+            )
+            .is_none()
         );
 
         // VRCX takes precedence, log fills missing location if VRCX sends "private"
@@ -368,7 +536,72 @@ mod tests {
         )
         .unwrap();
         assert_eq!(log_only.instance_key, None);
-        assert_eq!(log_only.effective_instance_key, "log_session:1234:No Location World");
-        assert_eq!(log_only.formatted_title.as_deref(), Some("No Location World"));
+        assert_eq!(
+            log_only.effective_instance_key,
+            "log_session:1234:No Location World"
+        );
+        assert_eq!(
+            log_only.formatted_title.as_deref(),
+            Some("No Location World")
+        );
+    }
+
+    #[test]
+    fn same_room_comparison_is_immune_to_vrcx_disconnect_and_late_location() {
+        let vrcx_room = resolve_vrchat_room(
+            Some("Heart and Mind".into()),
+            Some("wrld_abc:1001~hidden(usr_1)~region(jp)".into()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let log_fallback =
+            resolve_vrchat_room(None, None, Some("  heart and mind ".into()), None, Some(42))
+                .unwrap();
+        let name_only =
+            resolve_vrchat_room(None, None, Some("Heart and Mind".into()), None, None).unwrap();
+        let other_instance_same_world = resolve_vrchat_room(
+            Some("Heart and Mind".into()),
+            Some("wrld_abc:2002~region(jp)".into()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let log_rejoin =
+            resolve_vrchat_room(None, None, Some("Heart and Mind".into()), None, Some(99)).unwrap();
+
+        // VRCX -> log fallback (same world) must NOT split
+        assert!(is_same_vrchat_room(
+            Some(&vrcx_room.effective_instance_key),
+            vrcx_room.world_name.as_deref(),
+            &log_fallback,
+        ));
+        // Log-only -> VRCX canonical location (late location arrival) must NOT split
+        assert!(is_same_vrchat_room(
+            Some(&log_fallback.effective_instance_key),
+            log_fallback.world_name.as_deref(),
+            &vrcx_room,
+        ));
+        assert!(is_same_vrchat_room(
+            Some(&name_only.effective_instance_key),
+            name_only.world_name.as_deref(),
+            &vrcx_room,
+        ));
+        // Two distinct canonical wrld_ instances of the same world MUST rotate
+        assert!(!is_same_vrchat_room(
+            Some(&vrcx_room.effective_instance_key),
+            vrcx_room.world_name.as_deref(),
+            &other_instance_same_world,
+        ));
+        // Two distinct log_session tokens without canonical location MUST rotate
+        assert!(!is_same_vrchat_room(
+            Some(&log_fallback.effective_instance_key),
+            log_fallback.world_name.as_deref(),
+            &log_rejoin,
+        ));
+        // Empty stored room meta is never considered same room
+        assert!(!is_same_vrchat_room(None, None, &vrcx_room));
     }
 }

@@ -231,7 +231,10 @@ pub(crate) fn migrate_mod_schema(conn: &mut Connection) -> AppResult<()> {
                  summary_error TEXT,
                  summary_source_max_subtitle_id INTEGER,
                  summary_updated_at TEXT
-             );",
+             );
+             CREATE INDEX IF NOT EXISTS idx_subtitles_conv_speaker
+                 ON subtitles(conversation_id, speaker_profile_id)
+                 WHERE source <> 'world';",
         )?;
         set_mod_version(&transaction, 6)?;
         transaction.commit()?;

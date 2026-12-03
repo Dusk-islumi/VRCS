@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::db::Database;
 use crate::db::conversations::{ConversationCatalog, TitleJob};
 use crate::error::AppResult;
-use crate::mod_ext::room_format::DetectedVrchatRoom;
+use crate::mod_ext::room_format::{DetectedVrchatRoom, is_same_vrchat_room, room_key_strength};
 use crate::models::now_iso8601;
 
 const MAX_HOVER_SPEAKERS: usize = 12;
@@ -91,7 +91,9 @@ impl Database {
         auto_generate_title: bool,
     ) -> AppResult<VrchatRoomSyncOutcome> {
         enum TxAction {
-            Continued { changed: bool },
+            Continued {
+                changed: bool,
+            },
             Stamped,
             Rotated {
                 archived_conversation_id: String,
@@ -103,16 +105,17 @@ impl Database {
             let transaction = self
                 .conn_mut()
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let (active_id, automatic_title, custom_title): (
+            let (active_id, automatic_title, custom_title, summary_title): (
                 String,
                 Option<String>,
                 Option<String>,
+                Option<String>,
             ) = transaction.query_row(
-                "SELECT id, automatic_title, custom_title
+                "SELECT id, automatic_title, custom_title, summary_title
                  FROM conversations
                  WHERE ended_at IS NULL",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )?;
 
             let existing_meta: Option<(Option<String>, Option<String>, Option<String>)> =
@@ -127,46 +130,50 @@ impl Database {
                     .optional()?;
 
             let stored_key = existing_meta.as_ref().and_then(|(k, _, _)| k.as_deref());
-            let same_instance = stored_key == Some(room.effective_instance_key.as_str());
+            let stored_world = existing_meta.as_ref().and_then(|(_, w, _)| w.as_deref());
+            let stored_room_type = existing_meta.as_ref().and_then(|(_, _, rt)| rt.as_deref());
+            let same_instance = is_same_vrchat_room(stored_key, stored_world, room);
 
             let tx_action = if same_instance {
                 let mut changed = false;
-                if automatic_title.is_none()
-                    && custom_title.is_none()
+                let incoming_has_stronger_key =
+                    room_key_strength(Some(&room.effective_instance_key))
+                        > room_key_strength(stored_key);
+                let incoming_adds_room_type =
+                    stored_room_type.is_none() && room.room_type.is_some();
+                let incoming_adds_world = stored_world.is_none() && room.world_name.is_some();
+
+                if custom_title.is_none()
+                    && summary_title.is_none()
+                    && (automatic_title.is_none() || incoming_adds_room_type)
                     && let Some(title) = room.formatted_title.as_deref()
+                    && automatic_title.as_deref() != Some(title)
                 {
                     changed |= transaction.execute(
                         "UPDATE conversations
                          SET automatic_title = ?1
-                         WHERE id = ?2 AND automatic_title IS NULL AND custom_title IS NULL",
+                         WHERE id = ?2 AND custom_title IS NULL AND summary_title IS NULL",
                         params![title, &active_id],
                     )? > 0;
                 }
-                let missing_world = existing_meta
-                    .as_ref()
-                    .and_then(|(_, w, _)| w.as_deref())
-                    .is_none()
-                    && room.world_name.is_some();
-                let missing_room_type = existing_meta
-                    .as_ref()
-                    .and_then(|(_, _, rt)| rt.as_deref())
-                    .is_none()
-                    && room.room_type.is_some();
-                if missing_world || missing_room_type {
+
+                if incoming_has_stronger_key || incoming_adds_world || incoming_adds_room_type {
+                    let next_key = if incoming_has_stronger_key {
+                        room.effective_instance_key.as_str()
+                    } else {
+                        stored_key.unwrap_or(room.effective_instance_key.as_str())
+                    };
+                    let next_world = room.world_name.as_deref().or(stored_world);
+                    let next_room_type = room.room_type.or(stored_room_type);
                     transaction.execute(
                         "INSERT INTO mod_conversation_meta(
                              conversation_id, vrchat_instance_key, vrchat_world_name, vrchat_room_type
                          ) VALUES (?1, ?2, ?3, ?4)
                          ON CONFLICT(conversation_id) DO UPDATE SET
-                             vrchat_instance_key = COALESCE(mod_conversation_meta.vrchat_instance_key, excluded.vrchat_instance_key),
-                             vrchat_world_name = COALESCE(mod_conversation_meta.vrchat_world_name, excluded.vrchat_world_name),
-                             vrchat_room_type = COALESCE(mod_conversation_meta.vrchat_room_type, excluded.vrchat_room_type)",
-                        params![
-                            &active_id,
-                            &room.effective_instance_key,
-                            room.world_name.as_deref(),
-                            room.room_type,
-                        ],
+                             vrchat_instance_key = excluded.vrchat_instance_key,
+                             vrchat_world_name = excluded.vrchat_world_name,
+                             vrchat_room_type = excluded.vrchat_room_type",
+                        params![&active_id, next_key, next_world, next_room_type],
                     )?;
                 }
                 TxAction::Continued { changed }
@@ -236,12 +243,13 @@ impl Database {
                     }
                 } else {
                     if custom_title.is_none()
+                        && summary_title.is_none()
                         && let Some(title) = room.formatted_title.as_deref()
                     {
                         transaction.execute(
                             "UPDATE conversations
                              SET automatic_title = ?1
-                             WHERE id = ?2 AND custom_title IS NULL",
+                             WHERE id = ?2 AND custom_title IS NULL AND summary_title IS NULL",
                             params![title, &active_id],
                         )?;
                     }
@@ -270,7 +278,9 @@ impl Database {
 
         let catalog = self.conversation_catalog()?;
         Ok(match action {
-            TxAction::Continued { changed } => VrchatRoomSyncOutcome::Continued { catalog, changed },
+            TxAction::Continued { changed } => {
+                VrchatRoomSyncOutcome::Continued { catalog, changed }
+            }
             TxAction::Stamped => VrchatRoomSyncOutcome::Stamped { catalog },
             TxAction::Rotated {
                 archived_conversation_id,
@@ -461,7 +471,10 @@ impl Database {
         Ok(SummaryPrepareOutcome::Queued(record))
     }
 
-    pub(crate) fn conversation_has_real_text(&self, conversation_id: &str) -> AppResult<Option<bool>> {
+    pub(crate) fn conversation_has_real_text(
+        &self,
+        conversation_id: &str,
+    ) -> AppResult<Option<bool>> {
         let exists: bool = self.conn().query_row(
             "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1)",
             params![conversation_id],
@@ -624,7 +637,12 @@ impl Database {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .or_else(|| json_name.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                .or_else(|| {
+                    json_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
                 .map(|name| format!(" {}", name.split_whitespace().collect::<Vec<_>>().join(" ")))
                 .or_else(|| {
                     speaker_idx.map(|index| format!(" speaker-{}", index.saturating_add(1)))

@@ -254,6 +254,8 @@ impl WorldWatcher {
                 self.partial.clear();
             }
         }
+        // Backward startup scan (`location_search_end` shares the same
+        // `MAX_STARTUP_BACKWARD_CHUNKS` = 16 MiB bound as `search_end` and `name_search_end`).
         for _ in 0..MAX_STARTUP_BACKWARD_CHUNKS {
             if self.search_end.is_none()
                 && self.name_search_end.is_none()
@@ -617,25 +619,40 @@ fn latest_name_update(bytes: &[u8]) -> Option<NameUpdate> {
     })
 }
 
-fn location_update(event: LogEvent) -> Option<NameUpdate> {
-    match event {
-        LogEvent::InstanceJoining { location, .. } => Some(if location.trim().is_empty() {
-            NameUpdate::Clear
-        } else {
-            NameUpdate::Name(location)
-        }),
-        LogEvent::InstanceLeft => Some(NameUpdate::Clear),
-        _ => None,
+fn valid_vrchat_location(raw: &str) -> Option<String> {
+    crate::mod_ext::room_format::parse_vrchat_location(raw).instance_key
+}
+
+fn location_update_from_line(parsed: &LogLine<'_>) -> Option<NameUpdate> {
+    if let Some(event) = recognize(parsed) {
+        match event {
+            LogEvent::InstanceLeft => return Some(NameUpdate::Clear),
+            LogEvent::InstanceJoining { location, .. } | LogEvent::Traveling { location, .. } => {
+                return valid_vrchat_location(&location).map(NameUpdate::Name);
+            }
+            _ => {}
+        }
     }
+    if parsed.tag != Some("Behaviour") {
+        return None;
+    }
+    let message = parsed.message.trim();
+    if message.starts_with("Joining friend:") {
+        return None;
+    }
+    let candidate = message
+        .strip_prefix("Destination fetching: ")
+        .or_else(|| message.strip_prefix("Destination set: "))
+        .or_else(|| message.strip_prefix("Joining or Creating Room: "))
+        .or_else(|| message.strip_prefix("Joining "))?;
+    valid_vrchat_location(candidate).map(NameUpdate::Name)
 }
 
 fn latest_location_update(bytes: &[u8]) -> Option<NameUpdate> {
     let end = bytes.iter().rposition(|byte| *byte == b'\n')?;
-    bytes[..end].rsplit(|byte| *byte == b'\n').find_map(|line| {
-        parse_line(line)
-            .and_then(|parsed| recognize(&parsed))
-            .and_then(location_update)
-    })
+    bytes[..end]
+        .rsplit(|byte| *byte == b'\n')
+        .find_map(|line| parse_line(line).and_then(|parsed| location_update_from_line(&parsed)))
 }
 
 fn last_marker(bytes: &[u8]) -> Option<bool> {
@@ -1027,7 +1044,65 @@ mod tests {
         .unwrap();
         let _ = watcher.poll();
         assert_eq!(watcher.world_name(), Some("Heart and Mind"));
-        assert_eq!(watcher.instance_location(), Some("wrld_abc:2002~region(us)"));
+        assert_eq!(
+            watcher.instance_location(),
+            Some("wrld_abc:2002~region(us)")
+        );
+    }
+
+    #[test]
+    fn captures_traveling_and_joining_or_creating_room_without_overwriting_with_plain_world_names()
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("output_log_travel.txt");
+        fs::write(
+            &path,
+            format!(
+                "{}{}{}{}",
+                line("[Behaviour] Destination fetching: wrld_dest:100~hidden(usr_1)~region(jp)"),
+                line("[Behaviour] Joining or Creating Room: Heart and Mind"),
+                line("[Behaviour] Joining friend: usr_123456"),
+                line("[Behaviour] Entering Room: Heart and Mind"),
+            ),
+        )
+        .unwrap();
+        let mut watcher = WorldWatcher::new(directory.path().into(), SystemTime::UNIX_EPOCH);
+        let _ = watcher.poll();
+        assert_eq!(watcher.world_name(), Some("Heart and Mind"));
+        assert_eq!(
+            watcher.instance_location(),
+            Some("wrld_dest:100~hidden(usr_1)~region(jp)")
+        );
+
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(
+            line("[Behaviour] Joining or Creating Room: wrld_priv:200~private(usr_1)").as_bytes(),
+        )
+        .unwrap();
+        let _ = watcher.poll();
+        assert_eq!(
+            watcher.instance_location(),
+            Some("wrld_priv:200~private(usr_1)")
+        );
+
+        // Plain world name line afterwards must NOT clobber the valid wrld_ location.
+        file.write_all(line("[Behaviour] Joining or Creating Room: Heart and Mind").as_bytes())
+            .unwrap();
+        let _ = watcher.poll();
+        assert_eq!(
+            watcher.instance_location(),
+            Some("wrld_priv:200~private(usr_1)")
+        );
+
+        file.write_all(line("[Behaviour] Destination set: wrld_set:300~region(us)").as_bytes())
+            .unwrap();
+        let _ = watcher.poll();
+        assert_eq!(watcher.instance_location(), Some("wrld_set:300~region(us)"));
+
+        file.write_all(line("[Behaviour] OnLeftRoom").as_bytes())
+            .unwrap();
+        let _ = watcher.poll();
+        assert_eq!(watcher.instance_location(), None);
     }
 
     #[cfg(target_os = "linux")]
