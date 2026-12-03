@@ -7,6 +7,8 @@ import type { LookupOrigin } from "../../app/app-types";
 import { contentLanguageTag } from "../../app/ui-language";
 import { useTranslationPartials } from "../../core-client/realtime-state";
 import { BubbleSpeakerPicker } from "../../mod/speakers/BubbleSpeakerPicker";
+import { ModSubtitleAudioKeepButton } from "../../mod/speakers/ModSubtitleAudioKeepButton";
+import type { ModAudioRetentionClip } from "../../mod/conversations/api";
 import { formatReadableSentences } from "../../mod/subtitles/sentence-format";
 import {
   subtitleCopyText,
@@ -47,6 +49,10 @@ export const SubtitleBubble = memo(function SubtitleBubble({
   learningCaptured = false,
   selectionLearningBusy = false,
   selectionLearningCaptured = false,
+  audioRetention,
+  audioKeepBusy = false,
+  audioRetentionDays = 7,
+  onToggleAudioKeep,
 }: {
   subtitle: Subtitle;
   playerName?: string;
@@ -71,6 +77,10 @@ export const SubtitleBubble = memo(function SubtitleBubble({
   learningCaptured?: boolean;
   selectionLearningBusy?: boolean;
   selectionLearningCaptured?: boolean;
+  audioRetention?: ModAudioRetentionClip;
+  audioKeepBusy?: boolean;
+  audioRetentionDays?: number;
+  onToggleAudioKeep?: (subtitleId: number, nextKept: boolean) => Promise<void>;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en-US";
@@ -268,6 +278,7 @@ export const SubtitleBubble = memo(function SubtitleBubble({
         )}
       </div>
       <div className="subtitle-actions">
+        <ModSubtitleAudioKeepButton subtitleId={subtitle.id} clip={audioRetention} retentionDays={audioRetentionDays} busy={audioKeepBusy} onToggle={onToggleAudioKeep} />
         {analysisAvailable && analysisState === "analyzing" && (
           <span className="subtitle-analysis-feedback analyzing" role="status">
             <LoaderCircle className="spinning" size={13} />{t("live.contextMenu.analyzing")}

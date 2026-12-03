@@ -192,6 +192,7 @@ export function useConversationCatalog({
   return {
     catalog,
     selectedConversationId,
+    applyCatalog,
     selectConversation,
     selectConversationAt,
     createConversation,

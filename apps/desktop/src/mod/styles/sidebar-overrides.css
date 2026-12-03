@@ -50,3 +50,69 @@
     border-color: var(--primary);
   }
 }
+
+/* D07 collapsible time group headers */
+.conversation-group.is-collapsed + .conversation-group {
+  margin-top: 10px;
+}
+.conversation-group > h2.mod-conversation-group-heading {
+  margin: 0 4px 6px;
+  padding: 0;
+  overflow: visible;
+}
+.mod-conversation-group-toggle {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-quiet);
+  background: transparent;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-align: left;
+  cursor: pointer;
+  transition: color 120ms ease-out, background-color 120ms ease-out;
+}
+.mod-conversation-group-toggle > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mod-conversation-group-toggle:focus-visible {
+  outline: 3px solid rgba(116, 214, 255, 0.18);
+  outline-offset: -1px;
+}
+@media (hover: hover) {
+  .mod-conversation-group-toggle:hover {
+    color: var(--text-secondary);
+    background: var(--surface-subtle);
+  }
+}
+.mod-conversation-group-chevron {
+  flex: 0 0 auto;
+  transition: transform 150ms ease-out;
+}
+.mod-conversation-group-chevron.collapsed {
+  transform: rotate(-90deg);
+}
+.mod-conversation-row-wrap + .mod-conversation-row-wrap {
+  margin-top: 3px;
+}
+
+/* D08 compact new conversation icon button */
+.sidebar-new-compact {
+  color: var(--primary-ink);
+}
+@media (hover: hover) {
+  .sidebar-icon-button.sidebar-new-compact:hover {
+    color: var(--primary-ink);
+    background: var(--primary-softer);
+  }
+}

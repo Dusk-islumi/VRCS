@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 
 import { publishSpeakerIdentity } from "../../subtitles/speaker-state";
+import { publishModSettings } from "../conversations/mod-settings-store";
 import {
   speakersApi,
   type ConversationAudioSpeaker,
@@ -139,6 +140,7 @@ export function LiveConversationAudioControl({
         save_audio_recordings: true,
       });
       setSettings(updated);
+      publishModSettings(updated);
     } catch (reason) {
       setFeedback({
         tone: "err",

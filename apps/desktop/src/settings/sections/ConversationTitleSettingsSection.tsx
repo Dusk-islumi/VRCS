@@ -7,6 +7,7 @@ import type { ApiProfileView } from "../../providers/types";
 import { readTranscriptionStartBehavior, writeTranscriptionStartBehavior, type TranscriptionStartBehavior } from "../../capture/transcription-start";
 import { PreferenceToggle, Select } from "../SettingsControls";
 import type { ConversationTitleSettings } from "../types";
+import { ModConversationSettingsSlot } from "../../mod/conversations/ModConversationSettingsSlot";
 
 // Mirrors TITLE_OUTPUT_LANGUAGES in core; new UI locales must be added there first.
 const TITLE_OUTPUT_LANGUAGES = new Set(["en-US", "ja-JP", "zh-CN", "zh-Hant"]);
@@ -39,6 +40,7 @@ export function ConversationTitleSettingsSection({ config, profiles, onChange }:
           writeTranscriptionStartBehavior(behavior);
         }} />
     </div>
+    <p className="settings-field-note">{t("modConversations.startBehaviorNote")}</p>
     {/* Stay clickable when auto-generate is on but its profile/model became invalid, so it can still be turned off. */}
     <PreferenceToggle title={t("settings.conversationTitles.autoGenerate")}
       checked={config.auto_generate} disabled={!configured && !config.auto_generate}
@@ -50,5 +52,6 @@ export function ConversationTitleSettingsSection({ config, profiles, onChange }:
         ...localeCatalog.filter(({ _meta }) => TITLE_OUTPUT_LANGUAGES.has(_meta.locale))
           .map(({ _meta }) => ({ value: _meta.locale, label: _meta.name })),
       ]} onChange={(output_language) => onChange({ output_language })} />
+    <ModConversationSettingsSlot />
   </section>;
 }

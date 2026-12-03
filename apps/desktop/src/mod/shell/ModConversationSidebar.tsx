@@ -1,6 +1,14 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { MessageSquare, MessageSquarePlus, PanelLeftClose, Search, Trash2 } from "lucide-react";
+import {
+  ChevronDown,
+  MessageSquare,
+  MessageSquarePlus,
+  PanelLeftClose,
+  Plus,
+  Search,
+  Trash2,
+} from "lucide-react";
 
 import { useAnimatedPresence } from "../../shared/hooks/use-animated-presence";
 import { ConfirmDialog } from "../../app/components/ConfirmDialog";
@@ -19,7 +27,28 @@ import {
 } from "../../conversations/ConversationActionsPopover";
 import { ConversationRow } from "../../conversations/ConversationSidebarItems";
 import { useConversationSidebarResize } from "../../conversations/useConversationSidebarResize";
-import { groupConversationsByTime } from "../conversations/time-groups";
+import {
+  modConversationsApi,
+  type ModConversationMetaItem,
+} from "../conversations/api";
+import {
+  ModConversationHoverCard,
+  type HoverAnchorRect,
+} from "../conversations/ModConversationHoverCard";
+import {
+  DEFAULT_SPEAKER_SETTINGS,
+  getCachedModSettings,
+  loadModSettings,
+  publishModSettings,
+  subscribeConversationSummaryUpdate,
+  subscribeModSettings,
+} from "../conversations/mod-settings-store";
+import {
+  groupConversationsByTime,
+  type ConversationTimeBucketKey,
+} from "../conversations/time-groups";
+
+const HOVER_OPEN_DELAY_MS = 220;
 
 type ModSidebarProps = {
   open: boolean;
@@ -41,6 +70,11 @@ type ModSidebarProps = {
   titleConfigured: boolean;
   onOpenTitleSettings: () => void;
   onOpenGlobalSearch: () => void;
+};
+
+type HoverPreviewState = {
+  conversationId: string;
+  rect: HoverAnchorRect;
 };
 
 export const ModConversationSidebar = memo(function ModConversationSidebar({
@@ -69,6 +103,16 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
     () => groupConversationsByTime(conversations, activeId),
     [activeId, conversations],
   );
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<ConversationTimeBucketKey>>(
+    () => new Set(),
+  );
+  const [autoNewConversation, setAutoNewConversation] = useState<boolean>(
+    () => getCachedModSettings()?.auto_new_conversation ?? DEFAULT_SPEAKER_SETTINGS.auto_new_conversation,
+  );
+  const [metaById, setMetaById] = useState<Record<string, ModConversationMetaItem>>({});
+  const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+
   const [actionsId, setActionsId] = useState<string | null>(null);
   const [actionsPopoverPosition, setActionsPopoverPosition] = useState<ConversationActionsPosition | null>(null);
   const [choosingIcon, setChoosingIcon] = useState(false);
@@ -78,29 +122,114 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
   const [deleting, setDeleting] = useState(false);
   const actionsTriggerRef = useRef<HTMLButtonElement>(null);
 
-  const closeActions = (restoreFocus = false) => {
+  const clearHover = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoverPreview(null);
+  }, []);
+
+  useEffect(() => () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribeSettings = subscribeModSettings((settings) => {
+      setAutoNewConversation(settings.auto_new_conversation);
+    });
+    void loadModSettings()
+      .then((settings) => setAutoNewConversation(settings.auto_new_conversation))
+      .catch(() => undefined);
+    return unsubscribeSettings;
+  }, []);
+
+  const catalogSignature = useMemo(
+    () => conversations.map((c) => `${c.id}:${c.subtitleCount}:${c.updatedAt}`).join("|"),
+    [conversations],
+  );
+
+  const refreshMeta = useCallback(async () => {
+    try {
+      const response = await modConversationsApi.meta();
+      setMetaById(response.items ?? {});
+      if (getCachedModSettings() === null) {
+        publishModSettings({
+          auto_new_conversation: response.auto_new_conversation,
+          auto_generate_summary: response.auto_generate_summary,
+        });
+      }
+    } catch {
+      // ignore transient errors while core starts up
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    void refreshMeta();
+  }, [open, catalogSignature, refreshMeta]);
+
+  useEffect(() => {
+    return subscribeConversationSummaryUpdate(({ conversationId, summary }) => {
+      if (summary) {
+        setMetaById((prev) => {
+          const existing = prev[conversationId];
+          return {
+            ...prev,
+            [conversationId]: {
+              vrchat_world_name: existing?.vrchat_world_name ?? null,
+              vrchat_room_type: existing?.vrchat_room_type ?? null,
+              speakers: existing?.speakers ?? [],
+              summary_text: summary.summary_text,
+              summary_status: summary.summary_status,
+              summary_error: summary.summary_error,
+              summary_updated_at: summary.summary_updated_at,
+            },
+          };
+        });
+      } else {
+        void refreshMeta();
+      }
+    });
+  }, [refreshMeta]);
+
+  const closeActions = useCallback((restoreFocus = false) => {
     setActionsId(null);
     setChoosingIcon(false);
     if (restoreFocus) window.requestAnimationFrame(() => actionsTriggerRef.current?.focus());
-  };
+  }, []);
 
   const resize = useConversationSidebarResize({
     width,
     onPreviewWidth,
     onWidthChange,
     onResizeStateChange,
-    onBeforeStart: () => closeActions(),
+    onBeforeStart: () => {
+      closeActions();
+      clearHover();
+    },
   });
+
+  useEffect(() => {
+    if (!open || editingId !== null || actionsId !== null || resize.resizing || pendingDelete !== null) {
+      clearHover();
+    }
+  }, [actionsId, clearHover, editingId, open, pendingDelete, resize.resizing]);
 
   const handleToggle = () => {
     if (resize.resizing) resize.finish();
     closeActions();
+    clearHover();
     setEditingId(null);
     onToggle();
   };
 
   const selectConversation = (id: string) => {
     closeActions();
+    clearHover();
     onSelect(id);
   };
 
@@ -110,6 +239,7 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
     clientX: number,
     clientY: number,
   ) => {
+    clearHover();
     actionsTriggerRef.current = target;
     setActionsPopoverPosition(conversationActionsPosition(clientX, clientY));
     setChoosingIcon(false);
@@ -117,9 +247,41 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
   };
 
   const startRename = (conversation: ConversationSummary) => {
+    clearHover();
     setEditDraft(conversation.title);
     setEditingId(conversation.id);
     closeActions();
+  };
+
+  const toggleGroup = (key: ConversationTimeBucketKey) => {
+    clearHover();
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const handleRowPointerEnter = (conversationId: string, element: HTMLDivElement) => {
+    if (!open || editingId !== null || actionsId !== null || resize.resizing || pendingDelete !== null) {
+      return;
+    }
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    const domRect = element.getBoundingClientRect();
+    const rect: HoverAnchorRect = {
+      top: domRect.top,
+      right: domRect.right,
+      bottom: domRect.bottom,
+      left: domRect.left,
+    };
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      setHoverPreview({ conversationId, rect });
+    }, HOVER_OPEN_DELAY_MS);
   };
 
   const menuConversation = conversations.find((conversation) => conversation.id === actionsId);
@@ -140,6 +302,14 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
       setPendingDelete(null);
     }
   };
+
+  const activeHoverVisible =
+    open
+    && hoverPreview !== null
+    && editingId === null
+    && actionsId === null
+    && !resize.resizing
+    && pendingDelete === null;
 
   return (
     <aside
@@ -184,6 +354,17 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
       <div className="conversation-sidebar-header">
         <span className="conversation-sidebar-brand">VRCS</span>
         <div className="conversation-sidebar-header-actions">
+          {autoNewConversation && (
+            <button
+              className="sidebar-icon-button sidebar-new-compact"
+              type="button"
+              aria-label={t("conversations.startNew")}
+              data-tooltip={t("conversations.startNew")}
+              onClick={onNew}
+            >
+              <Plus size={18} />
+            </button>
+          )}
           <button
             className="sidebar-icon-button"
             type="button"
@@ -205,47 +386,90 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
           </button>
         </div>
       </div>
-      <button className="new-conversation-button" type="button" onClick={onNew}>
-        <MessageSquarePlus size={17} />
-        <span>{t("conversations.startNew")}</span>
-      </button>
-      <div className="conversation-sidebar-list" onScroll={() => closeActions()}>
-        {timeGroups.length > 0 ? timeGroups.map((group) => (
-          <section
-            key={group.key}
-            className="conversation-group"
-            aria-labelledby={`conversation-group-${group.key}`}
-          >
-            <h2 id={`conversation-group-${group.key}`}>
-              {t(`conversations.timeGroups.${group.key}`)}
-            </h2>
-            {group.items.map((conversation) => (
-              <ConversationRow
-                key={conversation.id}
-                conversation={conversation}
-                active={conversation.id === activeId}
-                selected={selectedId === conversation.id}
-                editing={editingId === conversation.id}
-                editDraft={editDraft}
-                actionsOpen={actionsId === conversation.id}
-                onDraftChange={setEditDraft}
-                onCommitRename={() => {
-                  onRename(conversation.id, editDraft);
-                  setEditingId(null);
-                }}
-                onCancelRename={() => setEditingId(null)}
-                onSelect={selectConversation}
-                onOpenActions={openActions}
-              />
-            ))}
-          </section>
-        )) : (
+      {!autoNewConversation && (
+        <button className="new-conversation-button" type="button" onClick={onNew}>
+          <MessageSquarePlus size={17} />
+          <span>{t("conversations.startNew")}</span>
+        </button>
+      )}
+      <div
+        className="conversation-sidebar-list"
+        onScroll={() => {
+          closeActions();
+          clearHover();
+        }}
+      >
+        {timeGroups.length > 0 ? timeGroups.map((group) => {
+          const collapsed = collapsedGroups.has(group.key);
+          const groupHeadingId = `conversation-group-${group.key}`;
+          const groupListId = `conversation-group-items-${group.key}`;
+          return (
+            <section
+              key={group.key}
+              className={`conversation-group ${collapsed ? "is-collapsed" : ""}`}
+              aria-labelledby={groupHeadingId}
+            >
+              <h2 id={groupHeadingId} className="mod-conversation-group-heading">
+                <button
+                  type="button"
+                  className="mod-conversation-group-toggle"
+                  aria-expanded={!collapsed}
+                  aria-controls={groupListId}
+                  onClick={() => toggleGroup(group.key)}
+                >
+                  <ChevronDown
+                    size={13}
+                    className={`mod-conversation-group-chevron ${collapsed ? "collapsed" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span>{t(`conversations.timeGroups.${group.key}`)}</span>
+                </button>
+              </h2>
+              {!collapsed && (
+                <div id={groupListId} className="mod-conversation-group-items">
+                  {group.items.map((conversation) => (
+                    <div
+                      key={conversation.id}
+                      className="mod-conversation-row-wrap"
+                      onPointerEnter={(event) => handleRowPointerEnter(conversation.id, event.currentTarget)}
+                      onPointerLeave={clearHover}
+                    >
+                      <ConversationRow
+                        conversation={conversation}
+                        active={conversation.id === activeId}
+                        selected={selectedId === conversation.id}
+                        editing={editingId === conversation.id}
+                        editDraft={editDraft}
+                        actionsOpen={actionsId === conversation.id}
+                        onDraftChange={setEditDraft}
+                        onCommitRename={() => {
+                          onRename(conversation.id, editDraft);
+                          setEditingId(null);
+                        }}
+                        onCancelRename={() => setEditingId(null)}
+                        onSelect={selectConversation}
+                        onOpenActions={openActions}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          );
+        }) : (
           <div className="conversation-list-empty">
             <MessageSquare size={15} aria-hidden="true" />
             <span>{t("conversations.empty")}</span>
           </div>
         )}
       </div>
+      {activeHoverVisible && hoverPreview && (
+        <ModConversationHoverCard
+          conversationId={hoverPreview.conversationId}
+          meta={metaById[hoverPreview.conversationId]}
+          anchorRect={hoverPreview.rect}
+        />
+      )}
       {actionsPresence.mounted && actionsPresence.value && (
         <ConversationActionsPopover
           conversation={actionsPresence.value.conversation}

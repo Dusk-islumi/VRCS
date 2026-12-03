@@ -16,6 +16,7 @@ import { conversationViewKey } from "../conversations/conversation-state";
 import { useConversationTransition } from "../conversations/useConversationTransition";
 import { useLiveConversationScroll } from "../conversations/useLiveConversationScroll";
 import { ModConversationSidebar } from "../mod/shell/ModConversationSidebar";
+import { ModConversationSummaryCard } from "../mod/conversations/ModConversationSummaryCard";
 import {
   ModGlobalOverlays,
   ModLiveToolbar,
@@ -420,7 +421,15 @@ export function DesktopShell({
                       )}
                     />
                   )}
+                {!stageWaiting && displayedConversation && (
+                  <ModConversationSummaryCard
+                    conversationId={displayedConversation.id}
+                    subtitleCount={displayedConversation.subtitleCount}
+                    onOpenTitleSettings={openTitleSettings}
+                  />
+                )}
                 <LiveView
+                  conversationId={displayedConversation?.id ?? null}
                   subtitles={liveStage.displayedData.subtitles}
                   playerName={settings.value?.vrchat_player_id?.trim() || undefined}
                   hiddenTracks={playerDisplay.hiddenTracks}

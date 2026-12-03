@@ -12,6 +12,7 @@ export interface SpeakerSettings {
   save_audio_recordings: boolean;
   auto_new_conversation: boolean;
   microphone_asr_engine: string;
+  auto_generate_summary: boolean;
 }
 
 export interface SpeakerProfileSummary {
@@ -79,6 +80,7 @@ export interface SpeakerTimelineItem {
   world_name: string | null;
   room_members: SceneMember[];
   has_audio: boolean;
+  audio_kept: boolean;
   translations: TimelineTranslation[];
 }
 
@@ -189,6 +191,7 @@ export const speakersApi = {
     const qs = params.toString();
     return request<SpeakersListResponse>(`/api/speakers${qs ? `?${qs}` : ""}`);
   },
+  getSettings: () => request<SpeakerSettings>("/api/speakers/settings"),
   updateSettings: (settings: SpeakerSettings) =>
     request<SpeakerSettings>("/api/speakers/settings", {
       method: "PUT",

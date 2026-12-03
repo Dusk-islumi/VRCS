@@ -17,6 +17,7 @@ import {
 import { ConversationSkeleton } from "./ConversationSkeleton";
 import { EmptyLiveView } from "./LivePartials";
 import { ModLivePartials } from "../../mod/subtitles/ModLivePartials";
+import { useConversationAudioRetention } from "../../mod/speakers/useConversationAudioRetention";
 import { SubtitleBubble } from "./SubtitleBubble";
 
 export { TopStatus } from "./TopStatus";
@@ -27,6 +28,7 @@ const EMPTY_TRANSLATING_IDS: number[] = [];
 const EMPTY_HIDDEN_TRACKS: readonly string[] = [];
 
 export const LiveView = memo(function LiveView({
+  conversationId = null,
   subtitles,
   playerName,
   hiddenTracks = EMPTY_HIDDEN_TRACKS,
@@ -54,6 +56,7 @@ export const LiveView = memo(function LiveView({
   focusedSubtitleId = null,
   transitionPhase,
 }: {
+  conversationId?: string | null;
   subtitles: Subtitle[];
   playerName?: string;
   hiddenTracks?: readonly string[];
@@ -82,6 +85,7 @@ export const LiveView = memo(function LiveView({
   transitionPhase?: ConversationTransitionPhase;
 }) {
   const { t } = useTranslation();
+  const audioRetention = useConversationAudioRetention(conversationId, subtitles.length);
   const chronological = useMemo(() => {
     const visible: Subtitle[] = [];
     for (let index = subtitles.length - 1; index >= 0; index -= 1) {
@@ -249,6 +253,10 @@ export const LiveView = memo(function LiveView({
                 selectionLearningCaptured={selectionLearningCaptured}
                 translating={translating}
                 watchTranslationPartials={translating || index >= chronological.length - 20}
+                audioRetention={subtitle.id !== null ? audioRetention.clipsBySubtitleId[subtitle.id] : undefined}
+                audioKeepBusy={subtitle.id !== null && audioRetention.pendingIds.has(subtitle.id)}
+                audioRetentionDays={audioRetention.retentionDays}
+                onToggleAudioKeep={audioRetention.toggleKeep}
               />
             );
           })}

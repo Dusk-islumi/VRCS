@@ -1,0 +1,283 @@
+/* VRCS-mod D05 / D09 / D10 conversation UI styles */
+
+/* D09: Sidebar hover preview card (no avatars by design) */
+.mod-conversation-hover-card {
+  position: fixed;
+  z-index: 255;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  background: var(--surface-elevated, var(--surface));
+  box-shadow: var(--overlay-shadow, 0 14px 36px rgba(15, 23, 42, 0.18));
+  pointer-events: none;
+  animation: vrcs-menu-pop-in 120ms ease-out;
+}
+.mod-hover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.mod-hover-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-quiet);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+}
+.mod-hover-summary {
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-line;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+}
+.mod-hover-summary.muted,
+.mod-hover-empty {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-quiet);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.mod-hover-speakers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mod-hover-speaker-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* D09: Collapsible overview summary card at top of content pane */
+.mod-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 10px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
+  transition: border-color 140ms ease-out, background-color 140ms ease-out;
+}
+.mod-summary-card.is-quiet {
+  opacity: 0.82;
+  background: var(--surface-subtle, var(--surface));
+}
+.mod-summary-card.is-collapsed {
+  gap: 0;
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+.mod-summary-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.mod-summary-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+  text-align: left;
+}
+.mod-summary-toggle:focus-visible {
+  outline: 3px solid rgba(116, 214, 255, 0.18);
+  outline-offset: 1px;
+}
+.mod-summary-chevron {
+  flex: 0 0 auto;
+  color: var(--text-quiet);
+  transition: transform 150ms ease-out;
+}
+.mod-summary-chevron.collapsed {
+  transform: rotate(-90deg);
+}
+.mod-summary-icon {
+  flex: 0 0 auto;
+  color: var(--primary-ink);
+}
+.mod-summary-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mod-summary-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--primary-softer);
+  color: var(--primary-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+.mod-summary-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.mod-summary-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated, var(--surface));
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 120ms ease-out, border-color 120ms ease-out, background-color 120ms ease-out;
+}
+.mod-summary-action-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+@media (hover: hover) {
+  .mod-summary-action-btn:not(:disabled):hover {
+    color: var(--primary-ink);
+    border-color: var(--primary);
+    background: var(--primary-softer);
+  }
+}
+.mod-summary-card-body {
+  padding-top: 2px;
+  border-top: 1px solid var(--border);
+}
+.mod-summary-text {
+  margin: 6px 0 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-line;
+  user-select: text;
+}
+.mod-summary-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  color: var(--text-quiet);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.mod-summary-error-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mod-summary-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  color: var(--error);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* D05: Subtitle audio keep button (right-side content pane & speaker timeline only) */
+.mod-audio-keep-btn {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-quiet);
+  background: transparent;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms ease-out, border-color 120ms ease-out, background-color 120ms ease-out, transform 120ms ease-out;
+}
+.mod-audio-keep-btn.compact {
+  min-height: 22px;
+  padding: 1px 6px;
+  border-color: var(--border);
+  border-radius: 999px;
+  font-size: 10.5px;
+}
+.mod-audio-keep-btn.kept {
+  color: var(--primary-ink);
+  border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+  background: var(--primary-softer);
+  font-weight: 600;
+}
+.mod-audio-keep-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.mod-audio-keep-btn:focus-visible {
+  outline: 3px solid rgba(116, 214, 255, 0.18);
+  outline-offset: -1px;
+}
+.mod-audio-keep-btn:active {
+  transform: scale(0.96);
+}
+@media (hover: hover) {
+  .mod-audio-keep-btn:not(:disabled):hover {
+    color: var(--primary-ink);
+    border-color: var(--primary-soft);
+    background: var(--primary-softer);
+  }
+}
+
+/* D09 / D10: Mod settings slot inside ConversationTitleSettingsSection */
+.mod-conversation-settings-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}

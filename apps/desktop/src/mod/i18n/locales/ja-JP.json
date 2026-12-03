@@ -10,8 +10,8 @@
     "autoIdOff": "自動声紋識別：一時停止",
     "saveAudioOn": "元音声 WAV 保存：オン",
     "saveAudioOff": "元音声 WAV 保存：オフ",
-    "autoNewConvOn": "起動/ワールド移動で新規会話：オン",
-    "autoNewConvOff": "起動/ワールド移動で新規会話：オフ",
+    "autoNewConvOn": "ワールド移動で自動分割：オン",
+    "autoNewConvOff": "ワールド移動で自動分割：オフ",
     "playAudio": "音声再生",
     "stopAudio": "停止",
     "sensitivity": "一致しきい値",
@@ -257,5 +257,46 @@
     "speakerNoSay": "「{{name}}」の履歴に「{{query}}」を含む発言は見つかりませんでした。",
     "speakerNoRecords": "「{{name}}」の発言履歴はまだありません。",
     "unknownSpeaker": "未設定の話者"
+  },
+  "modConversations": {
+    "startBehaviorNote": "ワールド移動での自動分割がオンの場合、VRChat 未検出時のみ有効です。",
+    "hover": {
+      "summaryLabel": "概要まとめ",
+      "noSummary": "概要まとめはまだありません",
+      "speakersLabel": "話者",
+      "noSpeakers": "識別された話者はまだありません"
+    },
+    "summary": {
+      "title": "概要まとめ",
+      "generate": "まとめを生成",
+      "regenerate": "再生成",
+      "generating": "生成中…",
+      "generatingDetail": "リアルタイム翻訳を妨げずにバックグラウンドで概要まとめを生成しています…",
+      "empty": "会話終了後に自動で概要まとめを生成します。右上のボタンから手動で生成することもできます。",
+      "emptyConversation": "この会話にはまだ字幕テキストがありません。",
+      "notConfigured": "テキスト生成モデルが未設定です。設定からプロファイルとモデルを選択してください。",
+      "configureAction": "設定を開く",
+      "errors": {
+        "empty": "要約できる字幕テキストがありません。",
+        "notConfigured": "有効なテキスト生成プロファイルとモデルを設定で選択してください。",
+        "busy": "概要まとめは生成中か、すでに最新です。",
+        "interrupted": "前回の生成が中断されました。「再生成」をクリックして再試行できます。",
+        "failed": "概要まとめの生成に失敗しました。しばらくしてから再試行してください。"
+      }
+    },
+    "audioKeep": {
+      "keep": "保存",
+      "kept": "保存済み",
+      "keepTooltip": "この録音を永久保存（既定では {{days}} 日後に自動削除）",
+      "unkeepTooltip": "永久保存中（クリックで解除し、7 日間の自動削除に戻す）"
+    },
+    "settings": {
+      "autoNewConversationTitle": "ワールド移動で自動的に新しい会話を作成",
+      "autoNewConversationDesc": "オンにすると VRChat のルーム単位で自動分割し、サイドバーの新規作成ボタンをコンパクトな「+」アイコンにします。オフで標準動作に戻ります。",
+      "autoSummaryTitle": "会話終了時に概要まとめを自動生成",
+      "autoSummaryDesc": "ワールド移動や文字起こし停止後にバックグラウンドで非同期生成するため、リアルタイム翻訳の遅延に影響しません。",
+      "saveAudioTitle": "元音声の録音を保存（7 日間保持）",
+      "saveAudioDesc": "元の録音は既定で 7 日間保持されます。右側の内容欄で「保存」を付けた音声とすべての文字起こしテキストは永久に保存されます。"
+    }
   }
 }

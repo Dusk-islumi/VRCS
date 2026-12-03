@@ -106,6 +106,7 @@ export function useAppWorkspace({
     outputMode: settings.value?.audio.output.mode,
     networkCaptureEnabled: usesVrchatNetwork(settings.value),
     preparePlayerAudioStart: captureRuntime.playerAudioStart.prepare,
+    onCatalogUpdated: conversation.applyCatalog,
     createConversation: conversation.createConversation,
     clearLookup: selection.clear,
     setCoreCaptureRunning: captureRuntime.setRunning,

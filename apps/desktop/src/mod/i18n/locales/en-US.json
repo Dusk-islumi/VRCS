@@ -10,8 +10,8 @@
     "autoIdOff": "Auto Voiceprint ID: Paused",
     "saveAudioOn": "Save WAV Audio: On",
     "saveAudioOff": "Save WAV Audio: Off",
-    "autoNewConvOn": "Auto New Chat: On",
-    "autoNewConvOff": "Auto New Chat: Off",
+    "autoNewConvOn": "Auto Split by World: On",
+    "autoNewConvOff": "Auto Split by World: Off",
     "playAudio": "Play clip",
     "stopAudio": "Stop",
     "sensitivity": "Match threshold",
@@ -257,5 +257,46 @@
     "speakerNoSay": "No records found of {{name}} saying “{{query}}”.",
     "speakerNoRecords": "No recorded utterances for {{name}} yet.",
     "unknownSpeaker": "Unnamed speaker"
+  },
+  "modConversations": {
+    "startBehaviorNote": "When auto-splitting by world is on, this only applies when VRChat is not detected.",
+    "hover": {
+      "summaryLabel": "Overview summary",
+      "noSummary": "No overview summary yet",
+      "speakersLabel": "Speakers",
+      "noSpeakers": "No identified speakers yet"
+    },
+    "summary": {
+      "title": "Overview Summary",
+      "generate": "Generate",
+      "regenerate": "Regenerate",
+      "generating": "Generating…",
+      "generatingDetail": "Generating overview summary in the background without delaying live translation…",
+      "empty": "An overview summary is generated automatically after the session ends, or click Generate anytime.",
+      "emptyConversation": "No subtitle lines in this conversation yet.",
+      "notConfigured": "No text generation model is configured yet. Select a profile and model in Settings first.",
+      "configureAction": "Configure",
+      "errors": {
+        "empty": "This conversation has no subtitle text to summarize.",
+        "notConfigured": "Select a valid text generation profile and model in Settings first.",
+        "busy": "Summary generation is already in progress or up to date.",
+        "interrupted": "The previous summary run was interrupted. Click Regenerate to try again.",
+        "failed": "Failed to generate overview summary. Please try again."
+      }
+    },
+    "audioKeep": {
+      "keep": "Keep",
+      "kept": "Kept",
+      "keepTooltip": "Keep this audio clip (auto-deleted after {{days}} days by default)",
+      "unkeepTooltip": "Kept permanently (click to unkeep and restore 7-day auto cleanup)"
+    },
+    "settings": {
+      "autoNewConversationTitle": "Auto-split sessions on world change",
+      "autoNewConversationDesc": "Automatically split conversations by VRChat room instance and switch the sidebar button to a compact + icon; turn off to restore upstream behavior.",
+      "autoSummaryTitle": "Auto-generate overview summary after session",
+      "autoSummaryDesc": "Runs asynchronously in the background after switching worlds or stopping transcription without adding live translation latency.",
+      "saveAudioTitle": "Save original audio recordings (7-day retention)",
+      "saveAudioDesc": "Raw audio is kept for 7 days by default; clips manually marked Keep in the content pane are kept permanently, and text transcripts are always kept permanently."
+    }
   }
 }

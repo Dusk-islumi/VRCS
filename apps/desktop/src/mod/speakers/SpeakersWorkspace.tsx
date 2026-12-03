@@ -24,6 +24,15 @@ import {
 } from "lucide-react";
 
 import { localEngineApi } from "../local-engine-api";
+import { modConversationsApi } from "../conversations/api";
+import {
+  DEFAULT_SPEAKER_SETTINGS,
+  publishAudioKeepUpdate,
+  publishModSettings,
+  subscribeAudioKeepUpdate,
+  subscribeModSettings,
+} from "../conversations/mod-settings-store";
+import { ModSubtitleAudioKeepButton } from "./ModSubtitleAudioKeepButton";
 import {
   speakersApi,
   type LiveSceneInfo,
@@ -101,13 +110,8 @@ export function SpeakersWorkspace({
   const [tab, setTab] = useState<SidebarTab>("speakers");
   const [profiles, setProfiles] = useState<SpeakerProfileSummary[]>([]);
   const [worlds, setWorlds] = useState<WorldSummary[]>([]);
-  const [settings, setSettings] = useState<SpeakerSettings>({
-    enabled: true,
-    match_threshold: 0.42,
-    save_audio_recordings: true,
-    auto_new_conversation: true,
-    microphone_asr_engine: "auto_chinese",
-  });
+  const [settings, setSettings] = useState<SpeakerSettings>(DEFAULT_SPEAKER_SETTINGS);
+  const [keepingSubtitleIds, setKeepingSubtitleIds] = useState<Set<number>>(() => new Set());
   const [playingSubtitleId, setPlayingSubtitleId] = useState<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
@@ -195,6 +199,7 @@ export function SpeakersWorkspace({
       ]);
       setProfiles(speakersResp.profiles);
       setSettings(speakersResp.settings);
+      publishModSettings(speakersResp.settings);
       setModelInstalled(speakersResp.model_installed);
       setModelId(speakersResp.model_id);
       setScene(speakersResp.scene);
@@ -307,6 +312,56 @@ export function SpeakersWorkspace({
     return () => window.clearTimeout(timer);
   }, [tab, selectedWorldName, worldQuery, loadWorldTimeline]);
 
+  useEffect(() => {
+    const unsubscribeSettings = subscribeModSettings((next) => {
+      setSettings(next);
+    });
+    const unsubscribeAudioKeep = subscribeAudioKeepUpdate(({ subtitleIds, kept }) => {
+      if (!subtitleIds.length) return;
+      const idSet = new Set(subtitleIds);
+      setSpeakerTimeline((prev) => (prev
+        ? {
+            ...prev,
+            items: prev.items.map((item) => (
+              idSet.has(item.subtitle_id) ? { ...item, audio_kept: kept } : item
+            )),
+          }
+        : prev));
+      setWorldTimeline((prev) => (prev
+        ? {
+            ...prev,
+            items: prev.items.map((item) => (
+              idSet.has(item.subtitle_id) ? { ...item, audio_kept: kept } : item
+            )),
+          }
+        : prev));
+    });
+    return () => {
+      unsubscribeSettings();
+      unsubscribeAudioKeep();
+    };
+  }, []);
+
+  const handleToggleAudioKeep = useCallback(async (subtitleId: number, nextKept: boolean) => {
+    setKeepingSubtitleIds((prev) => {
+      const next = new Set(prev);
+      next.add(subtitleId);
+      return next;
+    });
+    try {
+      const update = await modConversationsApi.setSubtitleAudioKeep(subtitleId, nextKept);
+      publishAudioKeepUpdate({ subtitleIds: update.subtitle_ids, kept: update.kept });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setKeepingSubtitleIds((prev) => {
+        const next = new Set(prev);
+        next.delete(subtitleId);
+        return next;
+      });
+    }
+  }, []);
+
   const handleToggleEnabled = async () => {
     try {
       const updated = await speakersApi.updateSettings({
@@ -314,6 +369,7 @@ export function SpeakersWorkspace({
         enabled: !settings.enabled,
       });
       setSettings(updated);
+      publishModSettings(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -326,6 +382,7 @@ export function SpeakersWorkspace({
         save_audio_recordings: !settings.save_audio_recordings,
       });
       setSettings(updated);
+      publishModSettings(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -338,6 +395,7 @@ export function SpeakersWorkspace({
         auto_new_conversation: !settings.auto_new_conversation,
       });
       setSettings(updated);
+      publishModSettings(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -350,6 +408,7 @@ export function SpeakersWorkspace({
         match_threshold: value,
       });
       setSettings(updated);
+      publishModSettings(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -1006,14 +1065,23 @@ export function SpeakersWorkspace({
                             <div className="timeline-item-meta">
                               <time>{formatShortTime(item.created_at, locale)}</time>
                               {item.has_audio && (
-                                <button
-                                  type="button"
-                                  className={`timeline-audio-btn ${playingSubtitleId === item.subtitle_id ? "playing" : ""}`}
-                                  onClick={() => void handleTogglePlayAudio(item.subtitle_id)}
-                                >
-                                  {playingSubtitleId === item.subtitle_id ? <Square size={10} /> : <Play size={10} />}
-                                  <span>{playingSubtitleId === item.subtitle_id ? t("speakers.stopAudio") : t("speakers.playAudio")}</span>
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    className={`timeline-audio-btn ${playingSubtitleId === item.subtitle_id ? "playing" : ""}`}
+                                    onClick={() => void handleTogglePlayAudio(item.subtitle_id)}
+                                  >
+                                    {playingSubtitleId === item.subtitle_id ? <Square size={10} /> : <Play size={10} />}
+                                    <span>{playingSubtitleId === item.subtitle_id ? t("speakers.stopAudio") : t("speakers.playAudio")}</span>
+                                  </button>
+                                  <ModSubtitleAudioKeepButton
+                                    compact
+                                    subtitleId={item.subtitle_id}
+                                    clip={{ has_audio: item.has_audio, kept: Boolean(item.audio_kept) }}
+                                    busy={keepingSubtitleIds.has(item.subtitle_id)}
+                                    onToggle={handleToggleAudioKeep}
+                                  />
+                                </>
                               )}
                               {item.conversation_title && (
                                 <span className="timeline-conv-tag">
@@ -1147,14 +1215,23 @@ export function SpeakersWorkspace({
                           )}
                           <time>{formatShortTime(item.created_at, locale)}</time>
                           {item.has_audio && (
-                            <button
-                              type="button"
-                              className={`timeline-audio-btn ${playingSubtitleId === item.subtitle_id ? "playing" : ""}`}
-                              onClick={() => void handleTogglePlayAudio(item.subtitle_id)}
-                            >
-                              {playingSubtitleId === item.subtitle_id ? <Square size={10} /> : <Play size={10} />}
-                              <span>{playingSubtitleId === item.subtitle_id ? t("speakers.stopAudio") : t("speakers.playAudio")}</span>
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                className={`timeline-audio-btn ${playingSubtitleId === item.subtitle_id ? "playing" : ""}`}
+                                onClick={() => void handleTogglePlayAudio(item.subtitle_id)}
+                              >
+                                {playingSubtitleId === item.subtitle_id ? <Square size={10} /> : <Play size={10} />}
+                                <span>{playingSubtitleId === item.subtitle_id ? t("speakers.stopAudio") : t("speakers.playAudio")}</span>
+                              </button>
+                              <ModSubtitleAudioKeepButton
+                                compact
+                                subtitleId={item.subtitle_id}
+                                clip={{ has_audio: item.has_audio, kept: Boolean(item.audio_kept) }}
+                                busy={keepingSubtitleIds.has(item.subtitle_id)}
+                                onToggle={handleToggleAudioKeep}
+                              />
+                            </>
                           )}
                           {item.conversation_title && (
                             <span className="timeline-conv-tag">

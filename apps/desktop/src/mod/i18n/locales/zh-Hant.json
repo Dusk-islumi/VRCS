@@ -10,8 +10,8 @@
     "autoIdOff": "自動聲紋辨識：已暫停",
     "saveAudioOn": "保留原聲錄音：開",
     "saveAudioOff": "保留原聲錄音：關",
-    "autoNewConvOn": "啟動/換世界新對話：開",
-    "autoNewConvOff": "啟動/換世界新對話：關",
+    "autoNewConvOn": "切世界自動開會話：開",
+    "autoNewConvOff": "切世界自動開會話：關",
     "playAudio": "播放原聲",
     "stopAudio": "停止播放",
     "sensitivity": "聲紋閾值",
@@ -257,5 +257,46 @@
     "speakerNoSay": "在「{{name}}」的歷史記錄中，找不到包含「{{query}}」的發言。",
     "speakerNoRecords": "「{{name}}」目前沒有歷史發言記錄。",
     "unknownSpeaker": "未命名發言人"
+  },
+  "modConversations": {
+    "startBehaviorNote": "開啟自動分會話時，僅在未偵測到 VRChat 時生效",
+    "hover": {
+      "summaryLabel": "概覽總結",
+      "noSummary": "暫無概覽總結",
+      "speakersLabel": "發言人",
+      "noSpeakers": "暫無已辨識發言人"
+    },
+    "summary": {
+      "title": "概覽總結",
+      "generate": "產生總結",
+      "regenerate": "重新產生",
+      "generating": "產生中…",
+      "generatingDetail": "正在背景產生這段會話的概覽總結，不影響即時翻譯…",
+      "empty": "會話結束後將自動產生概覽總結，也可以點擊右上角手動產生。",
+      "emptyConversation": "這段會話還沒有字幕內容。",
+      "notConfigured": "尚未設定文字產生模型，請前往設定選擇可用的介面與模型後再產生概覽總結。",
+      "configureAction": "前往設定",
+      "errors": {
+        "empty": "目前會話沒有可供總結的字幕內容。",
+        "notConfigured": "尚未設定可用的文字產生模型，請先在設定中完成設定。",
+        "busy": "概覽總結正在產生中或已是最新狀態，請稍候。",
+        "interrupted": "上次概覽總結產生被中斷，點擊「重新產生」即可重試。",
+        "failed": "概覽總結產生失敗，請稍後重試。"
+      }
+    },
+    "audioKeep": {
+      "keep": "保留",
+      "kept": "已保留",
+      "keepTooltip": "保留此錄音，預設 {{days}} 天後自動刪除",
+      "unkeepTooltip": "已標為永久保留（點擊取消保留，恢復 7 天自動清理）"
+    },
+    "settings": {
+      "autoNewConversationTitle": "切世界自動開會話",
+      "autoNewConversationDesc": "開啟後依 VRChat 房間實例自動分會話並收起側欄大新增按鈕；關閉後完全退回原版行為。",
+      "autoSummaryTitle": "會話結束自動產生概覽總結",
+      "autoSummaryDesc": "切世界或停止轉寫後在背景非同步產生，不影響即時翻譯延遲。",
+      "saveAudioTitle": "保留原聲錄音（7 天留存）",
+      "saveAudioDesc": "原始錄音預設保留 7 天，右側內容欄手動標「保留」的片段永久保存，文字記錄永久保存。"
+    }
   }
 }

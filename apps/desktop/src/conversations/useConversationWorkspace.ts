@@ -140,6 +140,7 @@ export function useConversationWorkspace({
     setSidebarOpen,
     sidebarWidth,
     setSidebarWidth,
+    applyCatalog: catalogState.applyCatalog,
     selectConversation: catalogState.selectConversation,
     selectConversationAt: catalogState.selectConversationAt,
     createConversation: catalogState.createConversation,

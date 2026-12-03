@@ -3,6 +3,7 @@ import { Mic } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { speakersApi, type SpeakerSettings } from "../speakers/api";
+import { DEFAULT_SPEAKER_SETTINGS, publishModSettings } from "../conversations/mod-settings-store";
 import { localEngineApi, type LocalEngineModel } from "../local-engine-api";
 import { Select } from "../../settings/SettingsControls";
 import type { Settings } from "../../settings/types";
@@ -63,19 +64,14 @@ export function MicrophoneAsrOverrideRow({
   ];
 
   const handleChange = async (next: string) => {
-    const base: SpeakerSettings = speakerSettings ?? {
-      enabled: true,
-      match_threshold: 0.42,
-      save_audio_recordings: true,
-      auto_new_conversation: true,
-      microphone_asr_engine: "auto_chinese",
-    };
+    const base: SpeakerSettings = speakerSettings ?? DEFAULT_SPEAKER_SETTINGS;
     const updated: SpeakerSettings = { ...base, microphone_asr_engine: next };
     setSpeakerSettings(updated);
     setSaving(true);
     try {
       const saved = await speakersApi.updateSettings(updated);
       setSpeakerSettings(saved);
+      publishModSettings(saved);
     } catch {
       // revert on next refresh if needed
     } finally {

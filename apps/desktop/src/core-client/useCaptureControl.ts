@@ -6,6 +6,11 @@ import {
   readTranscriptionStartBehavior,
 } from "../capture/transcription-start";
 import type { CaptureResumeAction } from "../capture/usePlayerAudioStart";
+import type { ConversationCatalog } from "../conversations/conversations";
+import {
+  createCaptureStartPolicy,
+  type CatalogSelectionMode,
+} from "../mod/conversations/capture-start-policy";
 
 type ReportError = (
   reason: unknown,
@@ -22,6 +27,7 @@ export function useCaptureControl({
   outputMode,
   networkCaptureEnabled = outputMode === "vrchat_players",
   preparePlayerAudioStart,
+  onCatalogUpdated,
   createConversation,
   clearLookup,
   setCoreCaptureRunning,
@@ -37,6 +43,7 @@ export function useCaptureControl({
   outputMode: string | undefined;
   networkCaptureEnabled?: boolean;
   preparePlayerAudioStart: (action?: CaptureResumeAction) => Promise<boolean>;
+  onCatalogUpdated?: (catalog: ConversationCatalog, selectionMode: CatalogSelectionMode) => Promise<void>;
   createConversation: () => Promise<boolean>;
   clearLookup: () => void;
   setCoreCaptureRunning: (target: boolean) => Promise<boolean>;
@@ -57,6 +64,7 @@ export function useCaptureControl({
     setCoreNetworkRunning,
     networkCaptureEnabled,
     preparePlayerAudioStart,
+    onCatalogUpdated,
   });
   current.current = {
     coreReady,
@@ -68,17 +76,21 @@ export function useCaptureControl({
     setCoreNetworkRunning,
     networkCaptureEnabled,
     preparePlayerAudioStart,
+    onCatalogUpdated,
   };
+  const captureStartPolicy = useRef<ReturnType<typeof createCaptureStartPolicy> | null>(null);
   const controller = useRef<ReturnType<typeof createCaptureController> | null>(null);
   if (!controller.current) controller.current = createCaptureController({
     available: () => current.current.coreReady,
     running: () => current.current.getRunning(),
-    newConversation: () => readTranscriptionStartBehavior() === "new_conversation",
-    beforeStart: () => (
-      current.current.networkCaptureEnabled && !current.current.getNetworkRunning()
-        ? current.current.preparePlayerAudioStart("start_capture")
-        : Promise.resolve(true)
-    ),
+    newConversation: () => (captureStartPolicy.current ??= createCaptureStartPolicy()).consumeShouldCreateUpstream(readTranscriptionStartBehavior()),
+    beforeStart: () => (captureStartPolicy.current ??= createCaptureStartPolicy()).runBeforeStart({
+      needsPlayerAudioStart: current.current.networkCaptureEnabled && !current.current.getNetworkRunning(),
+      preparePlayerAudioStart: () => current.current.preparePlayerAudioStart("start_capture"),
+      fallbackBehavior: readTranscriptionStartBehavior(),
+      clearLookup: current.current.clearLookup,
+      onCatalogUpdated: current.current.onCatalogUpdated,
+    }),
     createConversation: async () => {
       if (!await current.current.createConversation()) return false;
       current.current.clearLookup();
