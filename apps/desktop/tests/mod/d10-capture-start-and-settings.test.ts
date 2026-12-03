@@ -101,6 +101,66 @@ test("D10: createCaptureStartPolicy consumes decision once and never leaks acros
   assert.equal(policy.consumeShouldCreateUpstream("continue_current"), false);
 });
 
+test("D10 P2-6 regression: cancelling preparePlayerAudioStart prevents calling POST /api/mod/conversations/prepare-capture-start", async (t) => {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevFetch = globalThis.fetch;
+  const callOrder: string[] = [];
+  let prepareApiCalls = 0;
+
+  Object.assign(globalThis, {
+    window: { setTimeout: () => 1, clearTimeout: () => {} },
+    fetch: async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/mod/conversations/prepare-capture-start")) {
+        prepareApiCalls += 1;
+        callOrder.push("prepare-capture-start");
+        return new Response(JSON.stringify({ action: "continue", catalog: SAMPLE_CATALOG }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    },
+  });
+  t.after(() => {
+    if (prevWindow === undefined) Reflect.deleteProperty(globalThis, "window");
+    else Object.assign(globalThis, { window: prevWindow });
+    globalThis.fetch = prevFetch;
+  });
+
+  const { mod } = await bundleWithReactHarness<typeof CapturePolicyModule>(POLICY_PATH, {
+    onCleanup: (fn) => t.after(fn),
+  });
+
+  const policy = mod.createCaptureStartPolicy();
+
+  // Case 1: user cancels player audio preparation -> returns false, 0 calls to prepare-capture-start
+  const cancelledResult = await policy.runBeforeStart({
+    needsPlayerAudioStart: true,
+    preparePlayerAudioStart: async () => {
+      callOrder.push("player-audio-cancel");
+      return false;
+    },
+    fallbackBehavior: "new_conversation",
+  });
+  assert.equal(cancelledResult, false);
+  assert.equal(prepareApiCalls, 0);
+
+  // Case 2: player audio preparation succeeds -> calls prepare-capture-start strictly AFTER it
+  const okResult = await policy.runBeforeStart({
+    needsPlayerAudioStart: true,
+    preparePlayerAudioStart: async () => {
+      callOrder.push("player-audio-ok");
+      return true;
+    },
+    fallbackBehavior: "new_conversation",
+  });
+  assert.equal(okResult, true);
+  assert.equal(prepareApiCalls, 1);
+  assert.deepEqual(callOrder, ["player-audio-cancel", "player-audio-ok", "prepare-capture-start"]);
+  assert.equal(policy.consumeShouldCreateUpstream("new_conversation"), false);
+});
+
 test("D10 & D09 settings section keeps upstream select, renders exact D10 note underneath, and exposes 3 mod toggles", async (t) => {
   const prevWindow = (globalThis as Record<string, unknown>).window;
   const prevStorage = (globalThis as Record<string, unknown>).localStorage;

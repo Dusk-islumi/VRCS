@@ -17,7 +17,10 @@ import {
 import { ConversationSkeleton } from "./ConversationSkeleton";
 import { EmptyLiveView } from "./LivePartials";
 import { ModLivePartials } from "../../mod/subtitles/ModLivePartials";
-import { useConversationAudioRetention } from "../../mod/speakers/useConversationAudioRetention";
+import {
+  latestAudioCandidateSubtitleId,
+  useConversationAudioRetention,
+} from "../../mod/speakers/useConversationAudioRetention";
 import { SubtitleBubble } from "./SubtitleBubble";
 
 export { TopStatus } from "./TopStatus";
@@ -85,7 +88,7 @@ export const LiveView = memo(function LiveView({
   transitionPhase?: ConversationTransitionPhase;
 }) {
   const { t } = useTranslation();
-  const audioRetention = useConversationAudioRetention(conversationId, subtitles.length);
+  const audioRetention = useConversationAudioRetention(conversationId, subtitles.length, latestAudioCandidateSubtitleId(subtitles));
   const chronological = useMemo(() => {
     const visible: Subtitle[] = [];
     for (let index = subtitles.length - 1; index >= 0; index -= 1) {

@@ -281,6 +281,9 @@
         "notConfigured": "Select a valid text generation profile and model in Settings first.",
         "busy": "Summary generation is already in progress or up to date.",
         "interrupted": "The previous summary run was interrupted. Click Regenerate to try again.",
+        "timeout": "Overview summary generation timed out. Check your model responsiveness and try again.",
+        "serviceFailed": "The text generation service request failed. Check your API profile or network and try again.",
+        "invalidOutput": "The model returned an invalid summary response. Click Regenerate to try again.",
         "failed": "Failed to generate overview summary. Please try again."
       }
     },
@@ -296,7 +299,9 @@
       "autoSummaryTitle": "Auto-generate overview summary after session",
       "autoSummaryDesc": "Runs asynchronously in the background after switching worlds or stopping transcription without adding live translation latency.",
       "saveAudioTitle": "Save original audio recordings (7-day retention)",
-      "saveAudioDesc": "Raw audio is kept for 7 days by default; clips manually marked Keep in the content pane are kept permanently, and text transcripts are always kept permanently."
+      "saveAudioDesc": "Raw audio is kept for 7 days by default; clips manually marked Keep in the content pane are kept permanently, and text transcripts are always kept permanently.",
+      "loadFailed": "Could not load current module settings. Refresh to try again.",
+      "saveFailed": "Could not save settings; restored the previous value."
     }
   }
 }

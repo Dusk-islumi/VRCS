@@ -186,3 +186,127 @@ test("D05: useConversationAudioRetention loads retention map once, calls PUT /au
   assert.equal(latestHook.clipsBySubtitleId[23]?.kept, false);
   renderer.unmount();
 });
+
+test("D05 P1-1 regression: newly arrived speech subtitle whose WAV lands late gets picked up by bounded retry", async (t) => {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevFetch = globalThis.fetch;
+
+  const timers = new Map<number, { fn: () => void; delay: number }>();
+  let nextTimerId = 1;
+  let getCount = 0;
+
+  Object.assign(globalThis, {
+    window: {
+      setTimeout(fn: () => void, delay = 0) {
+        const id = nextTimerId++;
+        timers.set(id, { fn, delay });
+        return id;
+      },
+      clearTimeout(id: number) {
+        timers.delete(id);
+      },
+    },
+    fetch: async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/mod/conversations/conv-live/audio-retention")) {
+        getCount += 1;
+        // 1st GET (initial open): only subtitle 21
+        // 2nd GET (after subtitle 30 arrives): WAV not flushed yet -> still only subtitle 21
+        // 3rd GET (first bounded retry at 350ms): WAV flushed -> subtitle 30 now has_audio: true
+        const clips = getCount >= 3
+          ? {
+              "21": { has_audio: true, kept: false },
+              "30": { has_audio: true, kept: false },
+            }
+          : {
+              "21": { has_audio: true, kept: false },
+            };
+        return new Response(JSON.stringify({ retention_days: 7, clips }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    },
+  });
+  t.after(() => {
+    if (prevWindow === undefined) Reflect.deleteProperty(globalThis, "window");
+    else Object.assign(globalThis, { window: prevWindow });
+    globalThis.fetch = prevFetch;
+  });
+
+  const { mod, renderer } = await bundleWithReactHarness<{
+    latestAudioCandidateSubtitleId: (subtitles: Array<{ id: number | null; source?: string | null }>) => number | null;
+    useConversationAudioRetention: (
+      conversationId: string | null,
+      subtitleCount: number,
+      latestAudioCandidateId?: number | null,
+    ) => {
+      clipsBySubtitleId: Record<number, { has_audio: boolean; kept: boolean }>;
+      retentionDays: number;
+      toggleKeep: (subtitleId: number, nextKept: boolean) => Promise<void>;
+    };
+  }>(HOOK_PATH, { locale: "zh-CN", onCleanup: (fn) => t.after(fn) });
+
+  // Verify non-audio sources are excluded from candidate detection
+  assert.equal(
+    mod.latestAudioCandidateSubtitleId([
+      { id: 21, source: "speaker" },
+      { id: 25, source: "world" },
+      { id: 26, source: "chatbox" },
+      { id: 27, source: "vrchat_chatbox" },
+      { id: null, source: "microphone" },
+    ]),
+    21,
+  );
+
+  const hookBox: { current?: ReturnType<typeof mod.useConversationAudioRetention> } = {};
+  const getClip = (id: number) => hookBox.current?.clipsBySubtitleId[id];
+  function Probe({
+    conversationId,
+    count,
+    latestAudioId,
+  }: {
+    conversationId: string;
+    count: number;
+    latestAudioId: number | null;
+  }) {
+    hookBox.current = mod.useConversationAudioRetention(conversationId, count, latestAudioId);
+    return React.createElement("div", null, Object.keys(hookBox.current.clipsBySubtitleId).join(","));
+  }
+
+  // Initial open: 1 immediate GET
+  renderer.mount(React.createElement(Probe, { conversationId: "conv-live", count: 1, latestAudioId: 21 }));
+  await new Promise((r) => setImmediate(r));
+  renderer.rerender();
+  assert.equal(getCount, 1);
+  assert.equal(getClip(21)?.has_audio, true);
+  assert.equal(getClip(30), undefined);
+
+  // New speech subtitle #30 arrives -> debounced fetch fires
+  renderer.rerender(React.createElement(Probe, { conversationId: "conv-live", count: 2, latestAudioId: 30 }));
+  assert.equal(timers.size, 1, "Expected debounce timer for incremental subtitle");
+  const debounceEntry = [...timers.values()][0];
+  timers.clear();
+  debounceEntry.fn();
+  await new Promise((r) => setImmediate(r));
+  renderer.rerender();
+
+  // 2nd GET still lacked #30 -> bounded retry timer (350ms) must be scheduled
+  assert.equal(getCount, 2);
+  assert.equal(getClip(30), undefined);
+  assert.equal(timers.size, 1, "Expected bounded retry timer when latest audio clip is missing");
+  const retryEntry = [...timers.values()][0];
+  assert.equal(retryEntry.delay, 350);
+  timers.clear();
+  retryEntry.fn();
+  await new Promise((r) => setImmediate(r));
+  renderer.rerender();
+
+  // 3rd GET returned #30 -> clip is now present and no further retry timers are scheduled
+  assert.equal(getCount, 3);
+  assert.equal(getClip(30)?.has_audio, true);
+  assert.equal(getClip(30)?.kept, false);
+  assert.equal(timers.size, 0, "Retry timer must stop once latest clip appears");
+  renderer.unmount();
+});

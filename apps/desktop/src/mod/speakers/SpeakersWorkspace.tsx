@@ -31,6 +31,7 @@ import {
   publishModSettings,
   subscribeAudioKeepUpdate,
   subscribeModSettings,
+  updateModSettings,
 } from "../conversations/mod-settings-store";
 import { ModSubtitleAudioKeepButton } from "./ModSubtitleAudioKeepButton";
 import {
@@ -364,12 +365,8 @@ export function SpeakersWorkspace({
 
   const handleToggleEnabled = async () => {
     try {
-      const updated = await speakersApi.updateSettings({
-        ...settings,
-        enabled: !settings.enabled,
-      });
+      const updated = await updateModSettings({ enabled: !settings.enabled });
       setSettings(updated);
-      publishModSettings(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -377,12 +374,10 @@ export function SpeakersWorkspace({
 
   const handleToggleSaveAudio = async () => {
     try {
-      const updated = await speakersApi.updateSettings({
-        ...settings,
+      const updated = await updateModSettings({
         save_audio_recordings: !settings.save_audio_recordings,
       });
       setSettings(updated);
-      publishModSettings(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -390,12 +385,10 @@ export function SpeakersWorkspace({
 
   const handleToggleAutoNewConv = async () => {
     try {
-      const updated = await speakersApi.updateSettings({
-        ...settings,
+      const updated = await updateModSettings({
         auto_new_conversation: !settings.auto_new_conversation,
       });
       setSettings(updated);
-      publishModSettings(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -403,12 +396,8 @@ export function SpeakersWorkspace({
 
   const handleThresholdChange = async (value: number) => {
     try {
-      const updated = await speakersApi.updateSettings({
-        ...settings,
-        match_threshold: value,
-      });
+      const updated = await updateModSettings({ match_threshold: value });
       setSettings(updated);
-      publishModSettings(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }

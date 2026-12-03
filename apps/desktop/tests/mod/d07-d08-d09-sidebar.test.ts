@@ -415,6 +415,7 @@ test("D09: computeHoverCardPosition clamps inside viewport bounds", async (t) =>
       rect: { top: number; right: number; bottom: number; left: number },
       vw: number,
       vh: number,
+      cardHeight?: number,
     ) => { top: number; left: number };
   }>(hoverCardPath, { onCleanup: (fn) => t.after(fn) });
 
@@ -427,4 +428,58 @@ test("D09: computeHoverCardPosition clamps inside viewport bounds", async (t) =>
 
   const clampedRight = mod.computeHoverCardPosition({ top: 120, right: 1200, bottom: 170, left: 950 }, 1280, 800);
   assert.ok(clampedRight.left + 300 + 12 <= 1280);
+
+  // P2-3: measured tall card height clamps cleanly above bottom margin
+  const clampedTall = mod.computeHoverCardPosition({ top: 600, right: 280, bottom: 650, left: 16 }, 1280, 800, 310);
+  assert.ok(clampedTall.top + 310 + 12 <= 800);
+});
+
+test("P2-2 & P2-4 regression: sidebar avoids button flash before settings load and skips meta refetch on live subtitleCount/updatedAt ticks", async (t) => {
+  let metaCalls = 0;
+  let resolveSettings!: (resp: Response) => void;
+  installDomEnv(t, (url) => {
+    if (url.endsWith("/api/speakers/settings")) {
+      return new Promise<Response>((resolve) => {
+        resolveSettings = resolve;
+      });
+    }
+    metaCalls += 1;
+    return Promise.resolve(new Response(JSON.stringify({
+      items: {},
+      summary_configured: true,
+      auto_generate_summary: false,
+      auto_new_conversation: false,
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  });
+
+  const { mod, renderer } = await bundleWithReactHarness<{
+    ModConversationSidebar: React.ComponentType<Record<string, unknown>>;
+  }>(SIDEBAR_PATH, { locale: "zh-CN", onCleanup: (fn) => t.after(fn) });
+
+  // Before settings/meta resolve, autoNewConversation is null -> neither button flashes!
+  const beforeLoad = renderer.mount(React.createElement(mod.ModConversationSidebar, makeSidebarProps()));
+  assert.ok(!beforeLoad.html.includes("sidebar-new-compact"));
+  assert.ok(!beforeLoad.html.includes('class="new-conversation-button"'));
+
+  resolveSettings(new Response(JSON.stringify({
+    enabled: true,
+    match_threshold: 0.42,
+    save_audio_recordings: true,
+    auto_new_conversation: false,
+    microphone_asr_engine: "auto_chinese",
+    auto_generate_summary: false,
+  }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  await new Promise((r) => setImmediate(r));
+  const afterLoad = renderer.rerender();
+  assert.ok(afterLoad.html.includes('class="new-conversation-button"'));
+  assert.equal(metaCalls, 1);
+
+  // Live subtitle tick (only subtitleCount & updatedAt change) -> must NOT re-fetch meta
+  const updatedConvs = makeConversations().map((c, idx) => (
+    idx === 0 ? { ...c, subtitleCount: c.subtitleCount + 1, updatedAt: new Date(Date.now() + 1000).toISOString() } : c
+  ));
+  renderer.rerender(React.createElement(mod.ModConversationSidebar, makeSidebarProps({ conversations: updatedConvs })));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(metaCalls, 1);
+  renderer.unmount();
 });

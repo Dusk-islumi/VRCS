@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import { Mic } from "lucide-react";
+import { Mic, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { speakersApi, type SpeakerSettings } from "../speakers/api";
-import { DEFAULT_SPEAKER_SETTINGS, publishModSettings } from "../conversations/mod-settings-store";
+import type { SpeakerSettings } from "../speakers/api";
+import {
+  getCachedModSettings,
+  loadModSettings,
+  subscribeModSettings,
+  updateModSettings,
+} from "../conversations/mod-settings-store";
 import { localEngineApi, type LocalEngineModel } from "../local-engine-api";
 import { Select } from "../../settings/SettingsControls";
 import type { Settings } from "../../settings/types";
@@ -17,25 +22,39 @@ export function MicrophoneAsrOverrideRow({
   disabled: boolean;
 }) {
   const { t } = useTranslation();
-  const [speakerSettings, setSpeakerSettings] = useState<SpeakerSettings | null>(null);
+  const [speakerSettings, setSpeakerSettings] = useState<SpeakerSettings | null>(
+    () => getCachedModSettings(),
+  );
   const [models, setModels] = useState<LocalEngineModel[]>([]);
+  const [loading, setLoading] = useState(speakerSettings === null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
 
   const load = useCallback(async () => {
+    setLoading(true);
+    setLoadFailed(false);
     try {
-      const [sp, le] = await Promise.all([
-        speakersApi.list(),
+      const [settings, le] = await Promise.all([
+        loadModSettings(true),
         localEngineApi.models().catch(() => ({ models: [] as LocalEngineModel[] })),
       ]);
-      setSpeakerSettings(sp.settings);
+      setSpeakerSettings(settings);
       setModels(le.models.filter((m) => m.kind === "asr"));
     } catch {
-      // ignore if core isn't ready
+      setLoadFailed(true);
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    const unsubscribe = subscribeModSettings((next) => {
+      setSpeakerSettings(next);
+      setLoadFailed(false);
+    });
     void load();
+    return unsubscribe;
   }, [load]);
 
   const currentValue = speakerSettings?.microphone_asr_engine ?? "auto_chinese";
@@ -64,16 +83,17 @@ export function MicrophoneAsrOverrideRow({
   ];
 
   const handleChange = async (next: string) => {
-    const base: SpeakerSettings = speakerSettings ?? DEFAULT_SPEAKER_SETTINGS;
-    const updated: SpeakerSettings = { ...base, microphone_asr_engine: next };
-    setSpeakerSettings(updated);
+    if (!speakerSettings || saving) return;
+    const previous = speakerSettings;
+    setSpeakerSettings({ ...previous, microphone_asr_engine: next });
     setSaving(true);
+    setSaveFailed(false);
     try {
-      const saved = await speakersApi.updateSettings(updated);
+      const saved = await updateModSettings({ microphone_asr_engine: next });
       setSpeakerSettings(saved);
-      publishModSettings(saved);
     } catch {
-      // revert on next refresh if needed
+      setSpeakerSettings(previous);
+      setSaveFailed(true);
     } finally {
       setSaving(false);
     }
@@ -91,14 +111,31 @@ export function MicrophoneAsrOverrideRow({
           hideLabel
           value={currentValue}
           options={options}
-          disabled={disabled || saving}
+          disabled={disabled || saving || loading || !speakerSettings}
           onChange={(value) => void handleChange(value)}
         />
-        <p className="settings-field-note">
-          {currentValue === "auto_chinese" && speakerNonZh && autoResolvedName
-            ? t("settings.recognition.micAsrAutoActiveHint", { model: autoResolvedName })
-            : t("settings.recognition.micAsrHint")}
-        </p>
+        {loadFailed && !speakerSettings ? (
+          <div className="mod-settings-inline-error" role="status">
+            <span>{t("modConversations.settings.loadFailed")}</span>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={loading}
+              onClick={() => void load()}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              <span>{t("common.refresh")}</span>
+            </button>
+          </div>
+        ) : (
+          <p className="settings-field-note">
+            {saveFailed
+              ? t("modConversations.settings.saveFailed")
+              : currentValue === "auto_chinese" && speakerNonZh && autoResolvedName
+                ? t("settings.recognition.micAsrAutoActiveHint", { model: autoResolvedName })
+                : t("settings.recognition.micAsrHint")}
+          </p>
+        )}
       </div>
     </div>
   );

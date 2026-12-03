@@ -32,6 +32,12 @@ export function summaryErrorMessageKey(code: string | null | undefined): string 
       return "modConversations.summary.errors.busy";
     case "mod.summary_interrupted":
       return "modConversations.summary.errors.interrupted";
+    case "mod.summary_timeout":
+      return "modConversations.summary.errors.timeout";
+    case "mod.summary_service_failed":
+      return "modConversations.summary.errors.serviceFailed";
+    case "mod.summary_invalid_output":
+      return "modConversations.summary.errors.invalidOutput";
     default:
       return "modConversations.summary.errors.failed";
   }
@@ -61,10 +67,12 @@ export const ModConversationSummaryCard = memo(function ModConversationSummaryCa
   const [actionErrorCode, setActionErrorCode] = useState<string | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const pollAttemptsRef = useRef(0);
+  const pollGenerationRef = useRef(0);
   const activeConversationRef = useRef(conversationId);
   activeConversationRef.current = conversationId;
 
   const stopPolling = useCallback(() => {
+    pollGenerationRef.current += 1;
     if (pollTimerRef.current !== null) {
       window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -72,10 +80,18 @@ export const ModConversationSummaryCard = memo(function ModConversationSummaryCa
     pollAttemptsRef.current = 0;
   }, []);
 
-  const fetchSummary = useCallback(async (targetId: string): Promise<ModConversationSummaryResponse | null> => {
+  const fetchSummary = useCallback(async (
+    targetId: string,
+    expectedGeneration?: number,
+  ): Promise<ModConversationSummaryResponse | null> => {
     try {
       const data = await modConversationsApi.getSummary(targetId);
-      if (activeConversationRef.current !== targetId) return null;
+      if (
+        activeConversationRef.current !== targetId
+        || (expectedGeneration !== undefined && pollGenerationRef.current !== expectedGeneration)
+      ) {
+        return null;
+      }
       setSummary(data);
       if (data.summary_status === "ready" || data.summary_status === "failed") {
         publishConversationSummaryUpdate({ conversationId: targetId, summary: data });
@@ -88,15 +104,26 @@ export const ModConversationSummaryCard = memo(function ModConversationSummaryCa
 
   const schedulePoll = useCallback((targetId: string) => {
     stopPolling();
+    const generation = pollGenerationRef.current;
     const tick = async () => {
-      if (activeConversationRef.current !== targetId) return;
+      if (
+        activeConversationRef.current !== targetId
+        || pollGenerationRef.current !== generation
+      ) {
+        return;
+      }
       if (pollAttemptsRef.current >= MAX_POLL_ATTEMPTS) {
         stopPolling();
         return;
       }
       pollAttemptsRef.current += 1;
-      const latest = await fetchSummary(targetId);
-      if (activeConversationRef.current !== targetId) return;
+      const latest = await fetchSummary(targetId, generation);
+      if (
+        activeConversationRef.current !== targetId
+        || pollGenerationRef.current !== generation
+      ) {
+        return;
+      }
       if (
         latest
         && (latest.summary_status === "pending" || latest.summary_status === "running")
@@ -115,11 +142,19 @@ export const ModConversationSummaryCard = memo(function ModConversationSummaryCa
 
   useEffect(() => {
     stopPolling();
+    const generation = pollGenerationRef.current;
+    setSummary((prev) => (prev?.conversation_id === conversationId ? prev : null));
     setActionErrorCode(null);
     setSubmitting(false);
     let cancelled = false;
-    void fetchSummary(conversationId).then((data) => {
-      if (cancelled || activeConversationRef.current !== conversationId) return;
+    void fetchSummary(conversationId, generation).then((data) => {
+      if (
+        cancelled
+        || activeConversationRef.current !== conversationId
+        || pollGenerationRef.current !== generation
+      ) {
+        return;
+      }
       if (data && (data.summary_status === "pending" || data.summary_status === "running")) {
         schedulePoll(conversationId);
       }
@@ -168,13 +203,14 @@ export const ModConversationSummaryCard = memo(function ModConversationSummaryCa
     }
   };
 
-  const status = summary?.summary_status ?? "idle";
-  const summaryText = summary?.summary_text?.trim() ?? "";
-  const configured = summary?.configured ?? true;
+  const currentSummary = summary?.conversation_id === conversationId ? summary : null;
+  const status = currentSummary?.summary_status ?? "idle";
+  const summaryText = currentSummary?.summary_text?.trim() ?? "";
+  const configured = currentSummary?.configured ?? true;
   const isGenerating = submitting || status === "pending" || status === "running";
   const isEmptyConversation = subtitleCount === 0 && !summaryText && status === "idle";
   const hasPreviousOrFailed = Boolean(summaryText) || status === "failed";
-  const errorCode = actionErrorCode ?? (status === "failed" ? summary?.summary_error ?? "mod.summary_failed" : null);
+  const errorCode = actionErrorCode ?? (status === "failed" ? currentSummary?.summary_error ?? "mod.summary_failed" : null);
   const regenerateLabel = hasPreviousOrFailed
     ? t("modConversations.summary.regenerate")
     : t("modConversations.summary.generate");

@@ -12,7 +12,12 @@ import {
 } from "lucide-react";
 
 import { publishSpeakerIdentity } from "../../subtitles/speaker-state";
-import { publishModSettings } from "../conversations/mod-settings-store";
+import {
+  getCachedModSettings,
+  publishModSettings,
+  subscribeModSettings,
+  updateModSettings,
+} from "../conversations/mod-settings-store";
 import {
   speakersApi,
   type ConversationAudioSpeaker,
@@ -35,7 +40,7 @@ export function LiveConversationAudioControl({
   const [summary, setSummary] = useState<ConversationAudioSummary | null>(null);
   const [profiles, setProfiles] = useState<SpeakerProfileSummary[]>([]);
   const [roomMembers, setRoomMembers] = useState<SceneMember[]>([]);
-  const [settings, setSettings] = useState<SpeakerSettings | null>(null);
+  const [settings, setSettings] = useState<SpeakerSettings | null>(() => getCachedModSettings());
   const [checkedKeys, setCheckedKeys] = useState<Set<string>>(new Set());
   const [exportingMode, setExportingMode] = useState<"whole" | "selected" | null>(null);
   const [syncingKey, setSyncingKey] = useState<string | null>(null);
@@ -61,6 +66,7 @@ export function LiveConversationAudioControl({
         (speakerList.scene.members ?? []).filter((m) => !m.is_self && m.display_name.trim()),
       );
       setSettings(speakerList.settings);
+      publishModSettings(speakerList.settings);
       setCheckedKeys((prev) => {
         const validKeys = new Set(audioSummary.speakers.map((s) => s.key));
         const next = new Set<string>();
@@ -78,6 +84,10 @@ export function LiveConversationAudioControl({
       setLoading(false);
     }
   }, [conversationId]);
+
+  useEffect(() => {
+    return subscribeModSettings((next) => setSettings(next));
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -133,14 +143,9 @@ export function LiveConversationAudioControl({
   );
 
   const handleEnableRecordings = async () => {
-    if (!settings) return;
     try {
-      const updated = await speakersApi.updateSettings({
-        ...settings,
-        save_audio_recordings: true,
-      });
+      const updated = await updateModSettings({ save_audio_recordings: true });
       setSettings(updated);
-      publishModSettings(updated);
     } catch (reason) {
       setFeedback({
         tone: "err",

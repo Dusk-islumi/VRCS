@@ -26,42 +26,34 @@ type AudioKeepListener = (event: ModAudioKeepEvent) => void;
 
 let cachedSettings: SpeakerSettings | null = null;
 let inflightLoad: Promise<SpeakerSettings> | null = null;
+let writeQueue: Promise<unknown> = Promise.resolve();
 
 const settingsListeners = new Set<SettingsListener>();
 const summaryListeners = new Set<SummaryListener>();
 const audioKeepListeners = new Set<AudioKeepListener>();
 
-function normalizeSettings(raw: Partial<SpeakerSettings>): SpeakerSettings {
-  return {
-    enabled: raw.enabled ?? DEFAULT_SPEAKER_SETTINGS.enabled,
-    match_threshold:
-      typeof raw.match_threshold === "number"
-        ? raw.match_threshold
-        : DEFAULT_SPEAKER_SETTINGS.match_threshold,
-    save_audio_recordings:
-      raw.save_audio_recordings ?? DEFAULT_SPEAKER_SETTINGS.save_audio_recordings,
-    auto_new_conversation:
-      raw.auto_new_conversation ?? DEFAULT_SPEAKER_SETTINGS.auto_new_conversation,
-    microphone_asr_engine:
-      raw.microphone_asr_engine ?? DEFAULT_SPEAKER_SETTINGS.microphone_asr_engine,
-    auto_generate_summary:
-      raw.auto_generate_summary ?? DEFAULT_SPEAKER_SETTINGS.auto_generate_summary,
-  };
-}
-
 export function getCachedModSettings(): SpeakerSettings | null {
   return cachedSettings;
 }
 
-export function publishModSettings(next: Partial<SpeakerSettings>): SpeakerSettings {
-  const normalized = normalizeSettings(
-    cachedSettings ? { ...cachedSettings, ...next } : next,
-  );
-  cachedSettings = normalized;
+/**
+ * Publishes a complete, authoritative `SpeakerSettings` snapshot into the shared store.
+ * Never accepts partial objects to prevent fabricated defaults from polluting other settings.
+ */
+export function publishModSettings(next: SpeakerSettings): SpeakerSettings {
+  const snapshot: SpeakerSettings = {
+    enabled: next.enabled,
+    match_threshold: next.match_threshold,
+    save_audio_recordings: next.save_audio_recordings,
+    auto_new_conversation: next.auto_new_conversation,
+    microphone_asr_engine: next.microphone_asr_engine,
+    auto_generate_summary: next.auto_generate_summary,
+  };
+  cachedSettings = snapshot;
   for (const listener of settingsListeners) {
-    listener(normalized);
+    listener(snapshot);
   }
-  return normalized;
+  return snapshot;
 }
 
 export function subscribeModSettings(listener: SettingsListener): () => void {
@@ -86,13 +78,22 @@ export async function loadModSettings(force = false): Promise<SpeakerSettings> {
   return inflightLoad;
 }
 
-export async function updateModSettings(
+/**
+ * Serializes updates against `PUT /api/speakers/settings`:
+ * always re-fetches the latest full settings from the backend before merging `patch`
+ * so concurrent or cross-screen edits can never clobber unrelated fields.
+ */
+export function updateModSettings(
   patch: Partial<SpeakerSettings>,
 ): Promise<SpeakerSettings> {
-  const base = cachedSettings ?? (await loadModSettings().catch(() => DEFAULT_SPEAKER_SETTINGS));
-  const payload: SpeakerSettings = normalizeSettings({ ...base, ...patch });
-  const saved = await speakersApi.updateSettings(payload);
-  return publishModSettings(saved);
+  const task = writeQueue.then(async () => {
+    const latest = await speakersApi.getSettings();
+    const payload: SpeakerSettings = { ...latest, ...patch };
+    const saved = await speakersApi.updateSettings(payload);
+    return publishModSettings(saved);
+  });
+  writeQueue = task.catch(() => undefined);
+  return task;
 }
 
 export function publishConversationSummaryUpdate(event: ModSummaryUpdateEvent): void {
@@ -124,6 +125,7 @@ export function subscribeAudioKeepUpdate(listener: AudioKeepListener): () => voi
 export function resetModSettingsStoreForTest(): void {
   cachedSettings = null;
   inflightLoad = null;
+  writeQueue = Promise.resolve();
   settingsListeners.clear();
   summaryListeners.clear();
   audioKeepListeners.clear();

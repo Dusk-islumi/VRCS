@@ -178,6 +178,9 @@ export async function bundleWithReactHarness<TMod>(
       return (ctx as unknown as { _currentValue?: T })._currentValue as T;
     },
     useImperativeHandle() {},
+    useSyncExternalStore<T>(_subscribe: (onStoreChange: () => void) => () => void, getSnapshot: () => T) {
+      return getSnapshot();
+    },
   };
 
   const reactDomShim = {
@@ -399,7 +402,7 @@ export async function bundleWithReactHarness<TMod>(
                 export const {
                   Fragment, StrictMode, createContext, createElement, forwardRef, memo,
                   useCallback, useContext, useEffect, useId, useImperativeHandle,
-                  useLayoutEffect, useMemo, useReducer, useRef, useState,
+                  useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore,
                 } = r;
                 export default r;
               `,

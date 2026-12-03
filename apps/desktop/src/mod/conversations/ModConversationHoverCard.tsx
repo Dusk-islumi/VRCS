@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { LoaderCircle, Sparkles, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -18,6 +19,7 @@ export interface HoverCardPosition {
 
 const HOVER_CARD_WIDTH = 300;
 const HOVER_CARD_ESTIMATED_HEIGHT = 188;
+const HOVER_CARD_MAX_HEIGHT = 320;
 const VIEWPORT_MARGIN = 12;
 const HORIZONTAL_GAP = 10;
 
@@ -25,7 +27,12 @@ export function computeHoverCardPosition(
   anchorRect: HoverAnchorRect,
   viewportWidth: number,
   viewportHeight: number,
+  cardHeight = HOVER_CARD_ESTIMATED_HEIGHT,
 ): HoverCardPosition {
+  const effectiveHeight = Math.min(
+    Math.max(cardHeight, 48),
+    Math.min(HOVER_CARD_MAX_HEIGHT, Math.max(48, viewportHeight - VIEWPORT_MARGIN * 2)),
+  );
   let left = anchorRect.right + HORIZONTAL_GAP;
   if (left + HOVER_CARD_WIDTH + VIEWPORT_MARGIN > viewportWidth) {
     const flippedLeft = anchorRect.left - HOVER_CARD_WIDTH - HORIZONTAL_GAP;
@@ -36,7 +43,7 @@ export function computeHoverCardPosition(
   const preferredTop = anchorRect.top - 4;
   const maxTop = Math.max(
     VIEWPORT_MARGIN,
-    viewportHeight - HOVER_CARD_ESTIMATED_HEIGHT - VIEWPORT_MARGIN,
+    viewportHeight - effectiveHeight - VIEWPORT_MARGIN,
   );
   const top = Math.max(VIEWPORT_MARGIN, Math.min(preferredTop, maxTop));
   return { top: Math.round(top), left: Math.round(left) };
@@ -45,13 +52,34 @@ export function computeHoverCardPosition(
 export function ModConversationHoverCardContent({
   conversationId,
   meta,
-  position,
+  anchorRect,
+  position: initialPosition,
 }: {
   conversationId: string;
   meta: ModConversationMetaItem | null | undefined;
+  anchorRect?: HoverAnchorRect;
   position: HoverCardPosition;
 }) {
   const { t } = useTranslation();
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [measuredPosition, setMeasuredPosition] = useState<HoverCardPosition>(initialPosition);
+
+  useLayoutEffect(() => {
+    setMeasuredPosition(initialPosition);
+    if (!anchorRect || !cardRef.current || typeof window === "undefined") return;
+    const rect = cardRef.current.getBoundingClientRect();
+    if (!rect || rect.height <= 0) return;
+    const clamped = computeHoverCardPosition(
+      anchorRect,
+      window.innerWidth || 1280,
+      window.innerHeight || 800,
+      rect.height,
+    );
+    setMeasuredPosition((prev) =>
+      prev.top === clamped.top && prev.left === clamped.left ? prev : clamped,
+    );
+  }, [anchorRect, initialPosition, meta?.summary_text, meta?.speakers?.length, meta?.summary_status]);
+
   const summaryText = meta?.summary_text?.trim() || "";
   const summaryGenerating =
     meta?.summary_status === "pending" || meta?.summary_status === "running";
@@ -59,10 +87,11 @@ export function ModConversationHoverCardContent({
 
   return (
     <div
+      ref={cardRef}
       className="mod-conversation-hover-card"
       role="tooltip"
       data-mod-hover-card={conversationId}
-      style={{ top: `${position.top}px`, left: `${position.left}px` }}
+      style={{ top: `${measuredPosition.top}px`, left: `${measuredPosition.left}px` }}
     >
       <div className="mod-hover-section">
         <div className="mod-hover-heading">
@@ -121,6 +150,7 @@ export function ModConversationHoverCard({
     <ModConversationHoverCardContent
       conversationId={conversationId}
       meta={meta}
+      anchorRect={anchorRect}
       position={position}
     />,
     document.body,

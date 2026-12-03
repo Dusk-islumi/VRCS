@@ -36,10 +36,8 @@ import {
   type HoverAnchorRect,
 } from "../conversations/ModConversationHoverCard";
 import {
-  DEFAULT_SPEAKER_SETTINGS,
   getCachedModSettings,
   loadModSettings,
-  publishModSettings,
   subscribeConversationSummaryUpdate,
   subscribeModSettings,
 } from "../conversations/mod-settings-store";
@@ -49,6 +47,7 @@ import {
 } from "../conversations/time-groups";
 
 const HOVER_OPEN_DELAY_MS = 220;
+const META_MIN_FETCH_INTERVAL_MS = 3000;
 
 type ModSidebarProps = {
   open: boolean;
@@ -106,12 +105,14 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
   const [collapsedGroups, setCollapsedGroups] = useState<Set<ConversationTimeBucketKey>>(
     () => new Set(),
   );
-  const [autoNewConversation, setAutoNewConversation] = useState<boolean>(
-    () => getCachedModSettings()?.auto_new_conversation ?? DEFAULT_SPEAKER_SETTINGS.auto_new_conversation,
+  const [autoNewConversation, setAutoNewConversation] = useState<boolean | null>(
+    () => getCachedModSettings()?.auto_new_conversation ?? null,
   );
   const [metaById, setMetaById] = useState<Record<string, ModConversationMetaItem>>({});
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
+  const lastMetaFetchAtRef = useRef(0);
+  const metaThrottleTimerRef = useRef<number | null>(null);
 
   const [actionsId, setActionsId] = useState<string | null>(null);
   const [actionsPopoverPosition, setActionsPopoverPosition] = useState<ConversationActionsPosition | null>(null);
@@ -135,6 +136,10 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
       window.clearTimeout(hoverTimerRef.current);
       hoverTimerRef.current = null;
     }
+    if (metaThrottleTimerRef.current !== null) {
+      window.clearTimeout(metaThrottleTimerRef.current);
+      metaThrottleTimerRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
@@ -148,28 +153,42 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
   }, []);
 
   const catalogSignature = useMemo(
-    () => conversations.map((c) => `${c.id}:${c.subtitleCount}:${c.updatedAt}`).join("|"),
+    () => conversations.map((c) => `${c.id}:${c.endedAt ?? ""}:${c.summaryTitle ?? ""}`).join("|"),
     [conversations],
   );
 
-  const refreshMeta = useCallback(async () => {
+  const fetchMetaNow = useCallback(async () => {
+    lastMetaFetchAtRef.current = Date.now();
     try {
       const response = await modConversationsApi.meta();
       setMetaById(response.items ?? {});
-      if (getCachedModSettings() === null) {
-        publishModSettings({
-          auto_new_conversation: response.auto_new_conversation,
-          auto_generate_summary: response.auto_generate_summary,
-        });
-      }
+      setAutoNewConversation((prev) => (prev === null ? response.auto_new_conversation : prev));
     } catch {
       // ignore transient errors while core starts up
     }
   }, []);
 
+  const refreshMeta = useCallback((immediate = false) => {
+    const now = Date.now();
+    const elapsed = now - lastMetaFetchAtRef.current;
+    if (immediate || lastMetaFetchAtRef.current === 0 || elapsed >= META_MIN_FETCH_INTERVAL_MS) {
+      if (metaThrottleTimerRef.current !== null) {
+        window.clearTimeout(metaThrottleTimerRef.current);
+        metaThrottleTimerRef.current = null;
+      }
+      void fetchMetaNow();
+      return;
+    }
+    if (metaThrottleTimerRef.current !== null) return;
+    metaThrottleTimerRef.current = window.setTimeout(() => {
+      metaThrottleTimerRef.current = null;
+      void fetchMetaNow();
+    }, META_MIN_FETCH_INTERVAL_MS - elapsed);
+  }, [fetchMetaNow]);
+
   useEffect(() => {
     if (!open) return;
-    void refreshMeta();
+    refreshMeta();
   }, [open, catalogSignature, refreshMeta]);
 
   useEffect(() => {
@@ -191,7 +210,7 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
           };
         });
       } else {
-        void refreshMeta();
+        refreshMeta(true);
       }
     });
   }, [refreshMeta]);
@@ -354,7 +373,7 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
       <div className="conversation-sidebar-header">
         <span className="conversation-sidebar-brand">VRCS</span>
         <div className="conversation-sidebar-header-actions">
-          {autoNewConversation && (
+          {autoNewConversation === true && (
             <button
               className="sidebar-icon-button sidebar-new-compact"
               type="button"
@@ -386,7 +405,7 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
           </button>
         </div>
       </div>
-      {!autoNewConversation && (
+      {autoNewConversation === false && (
         <button className="new-conversation-button" type="button" onClick={onNew}>
           <MessageSquarePlus size={17} />
           <span>{t("conversations.startNew")}</span>
