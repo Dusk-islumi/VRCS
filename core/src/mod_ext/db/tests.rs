@@ -1171,3 +1171,141 @@ fn p2_3_and_p2_5_malformed_timestamps_fail_safe_and_two_step_cleanup_deletes_out
     assert!(rec_dir.join(&rel_empty).exists());
     assert!(rec_dir.join(&rel_bad).exists());
 }
+
+#[test]
+fn p1_3_continue_corrects_world_name_and_title_without_overwriting_custom_or_summary_title() {
+    use crate::mod_ext::db::conversations::VrchatRoomSyncOutcome;
+    use crate::mod_ext::room_format::resolve_vrchat_room;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p1_3.db");
+    let mut db = Database::open(&path).unwrap();
+
+    let room_a = resolve_vrchat_room(
+        Some("A".into()),
+        Some("wrld_abc:1001".into()),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        db.sync_active_conversation_for_vrchat_room(&room_a, false)
+            .unwrap(),
+        VrchatRoomSyncOutcome::Stamped { .. }
+    ));
+    let conv_id = db
+        .add_subtitle(&make_subtitle("Utterance in room"))
+        .unwrap()
+        .conversation_id
+        .unwrap();
+
+    // Sync same instance with corrected world name "B" -> Continue + meta & automatic_title updated
+    let room_b = resolve_vrchat_room(
+        Some("B".into()),
+        Some("wrld_abc:1001~region(jp)".into()),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let outcome = db
+        .sync_active_conversation_for_vrchat_room(&room_b, false)
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        VrchatRoomSyncOutcome::Continued { changed: true, .. }
+    ));
+    assert_eq!(db.conversation_catalog().unwrap().conversations.len(), 1);
+    let (auto_title, meta_world): (Option<String>, Option<String>) = db
+        .conn()
+        .query_row(
+            "SELECT c.automatic_title, m.vrchat_world_name
+             FROM conversations AS c
+             JOIN mod_conversation_meta AS m ON m.conversation_id = c.id
+             WHERE c.id = ?1",
+            [&conv_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(auto_title.as_deref(), Some("B - 公开"));
+    assert_eq!(meta_world.as_deref(), Some("B"));
+
+    // Custom title must NOT be overwritten when world name changes on Continue
+    db.conn()
+        .execute(
+            "UPDATE conversations SET custom_title = 'User Custom' WHERE id = ?1",
+            [&conv_id],
+        )
+        .unwrap();
+    let room_c = resolve_vrchat_room(
+        Some("C".into()),
+        Some("wrld_abc:1001".into()),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        db.sync_active_conversation_for_vrchat_room(&room_c, false)
+            .unwrap(),
+        VrchatRoomSyncOutcome::Continued { changed: false, .. }
+    ));
+    let (auto_after_custom, custom_after, meta_world_c): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = db
+        .conn()
+        .query_row(
+            "SELECT c.automatic_title, c.custom_title, m.vrchat_world_name
+             FROM conversations AS c
+             JOIN mod_conversation_meta AS m ON m.conversation_id = c.id
+             WHERE c.id = ?1",
+            [&conv_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(auto_after_custom.as_deref(), Some("B - 公开"));
+    assert_eq!(custom_after.as_deref(), Some("User Custom"));
+    assert_eq!(meta_world_c.as_deref(), Some("C"));
+
+    // Summary title must NOT be overwritten when world name changes on Continue
+    db.conn()
+        .execute(
+            "UPDATE conversations SET custom_title = NULL, summary_title = 'AI Summary' WHERE id = ?1",
+            [&conv_id],
+        )
+        .unwrap();
+    let room_d = resolve_vrchat_room(
+        Some("D".into()),
+        Some("wrld_abc:1001".into()),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        db.sync_active_conversation_for_vrchat_room(&room_d, false)
+            .unwrap(),
+        VrchatRoomSyncOutcome::Continued { changed: false, .. }
+    ));
+    let (auto_after_summary, summary_after, meta_world_d): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = db
+        .conn()
+        .query_row(
+            "SELECT c.automatic_title, c.summary_title, m.vrchat_world_name
+             FROM conversations AS c
+             JOIN mod_conversation_meta AS m ON m.conversation_id = c.id
+             WHERE c.id = ?1",
+            [&conv_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(auto_after_summary.as_deref(), Some("B - 公开"));
+    assert_eq!(summary_after.as_deref(), Some("AI Summary"));
+    assert_eq!(meta_world_d.as_deref(), Some("D"));
+}

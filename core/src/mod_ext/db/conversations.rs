@@ -6,7 +6,10 @@ use serde::Serialize;
 use crate::db::Database;
 use crate::db::conversations::{ConversationCatalog, TitleJob};
 use crate::error::AppResult;
-use crate::mod_ext::room_format::{DetectedVrchatRoom, is_same_vrchat_room, room_key_strength};
+use crate::mod_ext::room_format::{
+    DetectedVrchatRoom, format_world_session_title, is_same_vrchat_room, room_key_strength,
+    same_world_name,
+};
 use crate::models::now_iso8601;
 
 const MAX_HOVER_SPEAKERS: usize = 12;
@@ -141,12 +144,26 @@ impl Database {
                         > room_key_strength(stored_key);
                 let incoming_adds_room_type =
                     stored_room_type.is_none() && room.room_type.is_some();
-                let incoming_adds_world = stored_world.is_none() && room.world_name.is_some();
+                let incoming_world = room
+                    .world_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|w| !w.is_empty());
+                let incoming_updates_world =
+                    incoming_world.is_some_and(|world| !same_world_name(stored_world, Some(world)));
+
+                let next_world = incoming_world.or(stored_world);
+                let next_room_type = room.room_type.or(stored_room_type);
+                let effective_title = next_world
+                    .map(|world| format_world_session_title(world, next_room_type))
+                    .filter(|title| !title.is_empty());
 
                 if custom_title.is_none()
                     && summary_title.is_none()
-                    && (automatic_title.is_none() || incoming_adds_room_type)
-                    && let Some(title) = room.formatted_title.as_deref()
+                    && (automatic_title.is_none()
+                        || incoming_adds_room_type
+                        || incoming_updates_world)
+                    && let Some(title) = effective_title.as_deref()
                     && automatic_title.as_deref() != Some(title)
                 {
                     changed |= transaction.execute(
@@ -157,14 +174,12 @@ impl Database {
                     )? > 0;
                 }
 
-                if incoming_has_stronger_key || incoming_adds_world || incoming_adds_room_type {
+                if incoming_has_stronger_key || incoming_updates_world || incoming_adds_room_type {
                     let next_key = if incoming_has_stronger_key {
                         room.effective_instance_key.as_str()
                     } else {
                         stored_key.unwrap_or(room.effective_instance_key.as_str())
                     };
-                    let next_world = room.world_name.as_deref().or(stored_world);
-                    let next_room_type = room.room_type.or(stored_room_type);
                     transaction.execute(
                         "INSERT INTO mod_conversation_meta(
                              conversation_id, vrchat_instance_key, vrchat_world_name, vrchat_room_type

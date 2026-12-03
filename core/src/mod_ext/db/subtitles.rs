@@ -81,6 +81,11 @@ fn is_older_than_cutoff(created_at: &str, cutoff: DateTime<Utc>) -> bool {
 
 /// Deletes unreferenced recording files outside the SQLite Mutex lock, enforcing both lexical
 /// path validation and canonicalized symlink containment under `recordings_dir`.
+///
+/// Safety invariant for the two-step lock-free cleanup: utterance WAV filenames follow
+/// `utt_<monotonic_subtitle_id>.wav` where `subtitles.id` is `INTEGER PRIMARY KEY AUTOINCREMENT`,
+/// so a concurrent write between `clear_expired_audio_references` and this function can never
+/// reuse an unreferenced expired filename.
 pub(crate) fn delete_unreferenced_audio_files(
     recordings_dir: &Path,
     files_to_delete: &[String],

@@ -32,6 +32,8 @@ pub(super) struct WorldWatcher {
     world_stamp: Option<(u64, u64)>,
     world_name: Option<String>,
     instance_location: Option<String>,
+    traveling_location: Option<String>,
+    pending_enter_without_location: bool,
     application_quit: bool,
     quit_emitted: bool,
 }
@@ -75,6 +77,8 @@ impl WorldWatcher {
             world_stamp: None,
             world_name: None,
             instance_location: None,
+            traveling_location: None,
+            pending_enter_without_location: false,
             application_quit: false,
             quit_emitted: false,
         }
@@ -186,6 +190,8 @@ impl WorldWatcher {
                 self.world_stamp = None;
                 self.world_name = None;
                 self.instance_location = None;
+                self.traveling_location = None;
+                self.pending_enter_without_location = false;
                 self.name_search_end = None;
                 self.location_search_end = None;
                 self.application_quit = false;
@@ -221,6 +227,8 @@ impl WorldWatcher {
             self.ready = false;
             self.world_name = None;
             self.instance_location = None;
+            self.traveling_location = None;
+            self.pending_enter_without_location = false;
             self.application_quit = false;
             self.quit_emitted = false;
         }
@@ -244,9 +252,15 @@ impl WorldWatcher {
                     self.world_name = update.into_name();
                     self.name_search_end = None;
                 }
-                if let Some(update) = latest_location_update(&self.partial[..=end]) {
-                    self.instance_location = update.into_name();
+                if apply_location_events(
+                    &self.partial[..=end],
+                    &mut self.instance_location,
+                    &mut self.traveling_location,
+                )
+                .resolved_instance
+                {
                     self.location_search_end = None;
+                    self.pending_enter_without_location = false;
                 }
                 self.partial.drain(..=end);
             }
@@ -327,10 +341,30 @@ impl WorldWatcher {
                         fetched.as_slice()
                     }
                 };
-                if let Some(update) = latest_location_update(bytes) {
-                    self.instance_location = update.into_name();
+                let mut chunk_instance = None;
+                let mut chunk_traveling = None;
+                let replay =
+                    apply_location_events(bytes, &mut chunk_instance, &mut chunk_traveling);
+                if self.pending_enter_without_location
+                    && let Some(dest) = chunk_traveling.take()
+                {
+                    self.instance_location = Some(dest);
+                    self.pending_enter_without_location = false;
+                    self.location_search_end = None;
+                } else if replay.resolved_instance {
+                    self.instance_location = chunk_instance;
+                    if self.traveling_location.is_none() {
+                        self.traveling_location = chunk_traveling;
+                    }
+                    self.pending_enter_without_location = false;
                     self.location_search_end = None;
                 } else {
+                    if self.traveling_location.is_none() {
+                        self.traveling_location = chunk_traveling;
+                    }
+                    if replay.entered_without_location {
+                        self.pending_enter_without_location = true;
+                    }
                     self.location_search_end = (begin > 0).then_some(begin);
                 }
             }
@@ -619,16 +653,35 @@ fn latest_name_update(bytes: &[u8]) -> Option<NameUpdate> {
     })
 }
 
+// Empty or non-`wrld_` locations are always ignored and never overwrite `instance_location`;
+// only `LogEvent::InstanceLeft` clears `instance_location`.
 fn valid_vrchat_location(raw: &str) -> Option<String> {
     crate::mod_ext::room_format::parse_vrchat_location(raw).instance_key
 }
 
-fn location_update_from_line(parsed: &LogLine<'_>) -> Option<NameUpdate> {
+enum LocationEvent {
+    Traveling(String),
+    Joining(String),
+    EnteringRoom,
+    LeftRoom,
+}
+
+#[derive(Default)]
+struct LocationReplay {
+    resolved_instance: bool,
+    entered_without_location: bool,
+}
+
+fn location_event_from_line(parsed: &LogLine<'_>) -> Option<LocationEvent> {
     if let Some(event) = recognize(parsed) {
         match event {
-            LogEvent::InstanceLeft => return Some(NameUpdate::Clear),
-            LogEvent::InstanceJoining { location, .. } | LogEvent::Traveling { location, .. } => {
-                return valid_vrchat_location(&location).map(NameUpdate::Name);
+            LogEvent::InstanceLeft => return Some(LocationEvent::LeftRoom),
+            LogEvent::InstanceEntering { .. } => return Some(LocationEvent::EnteringRoom),
+            LogEvent::InstanceJoining { location, .. } => {
+                return valid_vrchat_location(&location).map(LocationEvent::Joining);
+            }
+            LogEvent::Traveling { location, .. } => {
+                return valid_vrchat_location(&location).map(LocationEvent::Traveling);
             }
             _ => {}
         }
@@ -640,19 +693,61 @@ fn location_update_from_line(parsed: &LogLine<'_>) -> Option<NameUpdate> {
     if message.starts_with("Joining friend:") {
         return None;
     }
-    let candidate = message
+    if let Some(dest) = message
         .strip_prefix("Destination fetching: ")
         .or_else(|| message.strip_prefix("Destination set: "))
-        .or_else(|| message.strip_prefix("Joining or Creating Room: "))
+    {
+        return valid_vrchat_location(dest).map(LocationEvent::Traveling);
+    }
+    let candidate = message
+        .strip_prefix("Joining or Creating Room: ")
         .or_else(|| message.strip_prefix("Joining "))?;
-    valid_vrchat_location(candidate).map(NameUpdate::Name)
+    valid_vrchat_location(candidate).map(LocationEvent::Joining)
 }
 
-fn latest_location_update(bytes: &[u8]) -> Option<NameUpdate> {
-    let end = bytes.iter().rposition(|byte| *byte == b'\n')?;
-    bytes[..end]
-        .rsplit(|byte| *byte == b'\n')
-        .find_map(|line| parse_line(line).and_then(|parsed| location_update_from_line(&parsed)))
+fn apply_location_events(
+    bytes: &[u8],
+    instance_location: &mut Option<String>,
+    traveling_location: &mut Option<String>,
+) -> LocationReplay {
+    let mut replay = LocationReplay::default();
+    let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') else {
+        return replay;
+    };
+    for line in bytes[..end].split(|byte| *byte == b'\n') {
+        let Some(parsed) = parse_line(line) else {
+            continue;
+        };
+        let Some(event) = location_event_from_line(&parsed) else {
+            continue;
+        };
+        match event {
+            LocationEvent::Traveling(loc) => {
+                *traveling_location = Some(loc);
+            }
+            LocationEvent::Joining(loc) => {
+                *instance_location = Some(loc);
+                *traveling_location = None;
+                replay.resolved_instance = true;
+                replay.entered_without_location = false;
+            }
+            LocationEvent::EnteringRoom => {
+                if let Some(dest) = traveling_location.take() {
+                    *instance_location = Some(dest);
+                    replay.resolved_instance = true;
+                    replay.entered_without_location = false;
+                } else if !replay.resolved_instance {
+                    replay.entered_without_location = true;
+                }
+            }
+            LocationEvent::LeftRoom => {
+                *instance_location = None;
+                replay.resolved_instance = true;
+                replay.entered_without_location = false;
+            }
+        }
+    }
+    replay
 }
 
 fn last_marker(bytes: &[u8]) -> Option<bool> {
@@ -1094,7 +1189,16 @@ mod tests {
             Some("wrld_priv:200~private(usr_1)")
         );
 
+        // Destination set alone must NOT overwrite active instance_location until Entering Room.
         file.write_all(line("[Behaviour] Destination set: wrld_set:300~region(us)").as_bytes())
+            .unwrap();
+        let _ = watcher.poll();
+        assert_eq!(
+            watcher.instance_location(),
+            Some("wrld_priv:200~private(usr_1)")
+        );
+
+        file.write_all(line("[Behaviour] Entering Room: Dest World").as_bytes())
             .unwrap();
         let _ = watcher.poll();
         assert_eq!(watcher.instance_location(), Some("wrld_set:300~region(us)"));
@@ -1103,6 +1207,175 @@ mod tests {
             .unwrap();
         let _ = watcher.poll();
         assert_eq!(watcher.instance_location(), None);
+    }
+
+    #[test]
+    fn p1_1_traveling_does_not_overwrite_active_location_or_rotate_prematurely() {
+        use crate::db::Database;
+        use crate::mod_ext::db::conversations::VrchatRoomSyncOutcome;
+        use crate::mod_ext::room_format::resolve_vrchat_room;
+        use crate::models::{Subtitle, now_iso8601};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("output_log_p1_1.txt");
+        let db_path = directory.path().join("p1_1_e2e.db");
+        let mut db = Database::open(&db_path).unwrap();
+
+        // Start in Room A (wrld_A:111~friends(usr_1))
+        fs::write(
+            &path,
+            format!(
+                "{}{}",
+                line("[Behaviour] Joining wrld_A:111~friends(usr_1)"),
+                line("[Behaviour] Entering Room: A"),
+            ),
+        )
+        .unwrap();
+        let mut watcher = WorldWatcher::new(directory.path().into(), SystemTime::UNIX_EPOCH);
+        let _ = watcher.poll();
+        assert_eq!(watcher.world_name(), Some("A"));
+        assert_eq!(
+            watcher.instance_location(),
+            Some("wrld_A:111~friends(usr_1)")
+        );
+
+        let room_a = resolve_vrchat_room(
+            None,
+            None,
+            watcher.world_name().map(str::to_owned),
+            watcher.instance_location().map(str::to_owned),
+            watcher.world_session_token(),
+        )
+        .unwrap();
+        assert!(matches!(
+            db.sync_active_conversation_for_vrchat_room(&room_a, false)
+                .unwrap(),
+            VrchatRoomSyncOutcome::Stamped { .. }
+        ));
+        db.add_subtitle(&Subtitle {
+            id: None,
+            conversation_id: None,
+            text: "Speaking in room A".into(),
+            speaker: None,
+            language: Some("en".into()),
+            started_at: None,
+            ended_at: None,
+            source: "speaker".into(),
+            created_at: now_iso8601(),
+            translations: Vec::new(),
+        })
+        .unwrap();
+
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        let mut rotation_count = 0usize;
+
+        // 1) Destination fetching for B arrives while still in A: MUST NOT overwrite active location or rotate!
+        file.write_all(
+            line("[Behaviour] Destination fetching: wrld_B:222~hidden(usr_2)").as_bytes(),
+        )
+        .unwrap();
+        let _ = watcher.poll();
+        assert_eq!(watcher.world_name(), Some("A"));
+        assert_eq!(
+            watcher.instance_location(),
+            Some("wrld_A:111~friends(usr_1)")
+        );
+        let during_travel = resolve_vrchat_room(
+            None,
+            None,
+            watcher.world_name().map(str::to_owned),
+            watcher.instance_location().map(str::to_owned),
+            watcher.world_session_token(),
+        )
+        .unwrap();
+        if matches!(
+            db.sync_active_conversation_for_vrchat_room(&during_travel, false)
+                .unwrap(),
+            VrchatRoomSyncOutcome::Rotated { .. }
+        ) {
+            rotation_count += 1;
+        }
+        assert_eq!(rotation_count, 0);
+
+        // Startup backward scan at this exact moment must also report A, not un-entered B!
+        let mut fresh_watcher = WorldWatcher::new(directory.path().into(), SystemTime::UNIX_EPOCH);
+        let _ = fresh_watcher.poll();
+        assert_eq!(
+            fresh_watcher.instance_location(),
+            Some("wrld_A:111~friends(usr_1)")
+        );
+
+        // 2) Entering Room: B promotes traveling_location -> triggers the single rotation with title "B - 好友+"
+        file.write_all(line("[Behaviour] Entering Room: B").as_bytes())
+            .unwrap();
+        let _ = watcher.poll();
+        assert_eq!(watcher.world_name(), Some("B"));
+        assert_eq!(
+            watcher.instance_location(),
+            Some("wrld_B:222~hidden(usr_2)")
+        );
+        let entered_b = resolve_vrchat_room(
+            None,
+            None,
+            watcher.world_name().map(str::to_owned),
+            watcher.instance_location().map(str::to_owned),
+            watcher.world_session_token(),
+        )
+        .unwrap();
+        if matches!(
+            db.sync_active_conversation_for_vrchat_room(&entered_b, false)
+                .unwrap(),
+            VrchatRoomSyncOutcome::Rotated { .. }
+        ) {
+            rotation_count += 1;
+        }
+        assert_eq!(rotation_count, 1);
+
+        // 3) Joining wrld_B:222~hidden(usr_2) confirms the same room -> continues, no second rotation
+        file.write_all(line("[Behaviour] Joining wrld_B:222~hidden(usr_2)").as_bytes())
+            .unwrap();
+        let _ = watcher.poll();
+        let joined_b = resolve_vrchat_room(
+            None,
+            None,
+            watcher.world_name().map(str::to_owned),
+            watcher.instance_location().map(str::to_owned),
+            watcher.world_session_token(),
+        )
+        .unwrap();
+        assert!(matches!(
+            db.sync_active_conversation_for_vrchat_room(&joined_b, false)
+                .unwrap(),
+            VrchatRoomSyncOutcome::Continued { .. }
+        ));
+        assert_eq!(rotation_count, 1);
+
+        let catalog = db.conversation_catalog().unwrap();
+        assert_eq!(catalog.conversations.len(), 2);
+        let active = catalog.conversations.iter().find(|c| c.active).unwrap();
+        assert_eq!(active.automatic_title.as_deref(), Some("B - 好友+"));
+        let meta_world: Option<String> = db
+            .conn()
+            .query_row(
+                "SELECT vrchat_world_name FROM mod_conversation_meta WHERE conversation_id = ?1",
+                [&active.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(meta_world.as_deref(), Some("B"));
+
+        // 4) Destination fetching -> OnLeftRoom -> Entering Room preserves traveling_location across OnLeftRoom
+        file.write_all(line("[Behaviour] Destination fetching: wrld_C:333~region(jp)").as_bytes())
+            .unwrap();
+        file.write_all(line("[Behaviour] OnLeftRoom").as_bytes())
+            .unwrap();
+        let _ = watcher.poll();
+        assert_eq!(watcher.instance_location(), None);
+        file.write_all(line("[Behaviour] Entering Room: C").as_bytes())
+            .unwrap();
+        let _ = watcher.poll();
+        assert_eq!(watcher.world_name(), Some("C"));
+        assert_eq!(watcher.instance_location(), Some("wrld_C:333~region(jp)"));
     }
 
     #[cfg(target_os = "linux")]

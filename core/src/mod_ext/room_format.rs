@@ -264,6 +264,27 @@ fn canonical_instance_key(raw: Option<&str>) -> Option<&str> {
         .then_some(trimmed)
 }
 
+/// Normalizes a canonical VRChat instance location for room-equality comparison:
+/// lowercases the `wrld_xxx:instance_id` head, strips `~region(...)` hints, and lowercases,
+/// trims, sorts, and deduplicates all remaining identity/permission tags (including `nonce(...)`).
+/// The raw location string is still kept intact for storage and display.
+pub(crate) fn normalized_instance_identity(raw: &str) -> Option<String> {
+    let canonical = parse_vrchat_location(raw).instance_key?;
+    let mut parts = canonical.split('~');
+    let head = parts.next()?.trim().to_ascii_lowercase();
+    let mut tags: Vec<String> = parts
+        .map(|tag| tag.trim().to_ascii_lowercase())
+        .filter(|tag| !tag.is_empty() && !tag.starts_with("region("))
+        .collect();
+    tags.sort();
+    tags.dedup();
+    if tags.is_empty() {
+        Some(head)
+    } else {
+        Some(format!("{head}~{}", tags.join("~")))
+    }
+}
+
 fn log_session_token(raw: Option<&str>) -> Option<&str> {
     let rest = raw?.trim().strip_prefix("log_session:")?;
     let token = rest.split(':').next().unwrap_or("").trim();
@@ -306,11 +327,11 @@ pub(crate) fn is_same_vrchat_room(
         return false;
     }
 
-    let stored_canonical = canonical_instance_key(stored_key_clean);
+    let stored_canonical = stored_key_clean.and_then(normalized_instance_identity);
     let incoming_canonical = incoming
         .instance_key
         .as_deref()
-        .and_then(|key| canonical_instance_key(Some(key)));
+        .and_then(normalized_instance_identity);
 
     match (stored_canonical, incoming_canonical) {
         (Some(left), Some(right)) => left == right,
@@ -322,6 +343,8 @@ pub(crate) fn is_same_vrchat_room(
             let incoming_token = log_session_token(Some(&incoming.effective_instance_key));
             match (stored_token, incoming_token) {
                 (Some(left), Some(right)) => left == right,
+                // When both sides lack a canonical key and a `log_session` token,
+                // degrade to comparing world names so the session is treated as the same room.
                 _ => same_world_name(stored_world_clean, incoming.world_name.as_deref()),
             }
         }
@@ -355,7 +378,8 @@ pub(crate) fn room_has_richer_metadata(
     };
     room_key_strength(Some(&curr.effective_instance_key))
         > room_key_strength(Some(&prev.effective_instance_key))
-        || (prev.world_name.is_none() && curr.world_name.is_some())
+        || (curr.world_name.is_some()
+            && !same_world_name(prev.world_name.as_deref(), curr.world_name.as_deref()))
         || (prev.room_type.is_none() && curr.room_type.is_some())
 }
 
@@ -603,5 +627,97 @@ mod tests {
         ));
         // Empty stored room meta is never considered same room
         assert!(!is_same_vrchat_room(None, None, &vrcx_room));
+    }
+
+    #[test]
+    fn p1_2_canonical_instance_equality_ignores_region_tag_order_and_case() {
+        let with_region_jp = resolve_vrchat_room(
+            Some("Heart and Mind".into()),
+            Some("wrld_abc:1001~hidden(usr_1)~region(jp)".into()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let without_region = resolve_vrchat_room(
+            None,
+            None,
+            Some("Heart and Mind".into()),
+            Some("wrld_abc:1001~hidden(usr_1)".into()),
+            None,
+        )
+        .unwrap();
+        let reordered_upper = resolve_vrchat_room(
+            Some("Heart and Mind".into()),
+            Some("wrld_abc:1001~region(us)~HIDDEN(usr_1)".into()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert!(is_same_vrchat_room(
+            Some(&with_region_jp.effective_instance_key),
+            with_region_jp.world_name.as_deref(),
+            &without_region,
+        ));
+        assert!(is_same_vrchat_room(
+            Some(&without_region.effective_instance_key),
+            without_region.world_name.as_deref(),
+            &reordered_upper,
+        ));
+        assert!(is_same_detected_room(
+            Some(&with_region_jp),
+            Some(&reordered_upper),
+        ));
+
+        let group_a = resolve_vrchat_room(
+            Some("Club".into()),
+            Some("wrld_grp:42~group(grp_1)~groupAccessType(public)~region(jp)".into()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let group_b = resolve_vrchat_room(
+            Some("Club".into()),
+            Some("wrld_grp:42~groupAccessType(PUBLIC)~group(grp_1)".into()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(is_same_detected_room(Some(&group_a), Some(&group_b)));
+
+        // Different nonce or different instance_id must still be distinct rooms!
+        let nonce_a = resolve_vrchat_room(
+            Some("Private Room".into()),
+            Some("wrld_abc:1001~private(usr_1)~nonce(aaa)~region(jp)".into()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let nonce_b = resolve_vrchat_room(
+            Some("Private Room".into()),
+            Some("wrld_abc:1001~private(usr_1)~nonce(bbb)~region(jp)".into()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let diff_inst = resolve_vrchat_room(
+            Some("Heart and Mind".into()),
+            Some("wrld_abc:2002~hidden(usr_1)".into()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!is_same_detected_room(Some(&nonce_a), Some(&nonce_b)));
+        assert!(!is_same_detected_room(
+            Some(&with_region_jp),
+            Some(&diff_inst)
+        ));
     }
 }
