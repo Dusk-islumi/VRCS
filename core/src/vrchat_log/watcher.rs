@@ -24,12 +24,14 @@ pub(super) struct WorldWatcher {
     offset: u64,
     search_end: Option<u64>,
     name_search_end: Option<u64>,
+    location_search_end: Option<u64>,
     partial: Vec<u8>,
     ready: bool,
     caught_up: bool,
     identity_stamp: Option<(u64, u64)>,
     world_stamp: Option<(u64, u64)>,
     world_name: Option<String>,
+    instance_location: Option<String>,
     application_quit: bool,
     quit_emitted: bool,
 }
@@ -65,12 +67,14 @@ impl WorldWatcher {
             offset: 0,
             search_end: None,
             name_search_end: None,
+            location_search_end: None,
             partial: Vec::new(),
             ready: false,
             caught_up: false,
             identity_stamp: None,
             world_stamp: None,
             world_name: None,
+            instance_location: None,
             application_quit: false,
             quit_emitted: false,
         }
@@ -95,6 +99,10 @@ impl WorldWatcher {
 
     pub fn world_name(&self) -> Option<&str> {
         self.world_name.as_deref()
+    }
+
+    pub fn instance_location(&self) -> Option<&str> {
+        self.instance_location.as_deref()
     }
 
     pub fn take_application_quit(&mut self) -> bool {
@@ -177,7 +185,9 @@ impl WorldWatcher {
                 self.identity_stamp = None;
                 self.world_stamp = None;
                 self.world_name = None;
+                self.instance_location = None;
                 self.name_search_end = None;
+                self.location_search_end = None;
                 self.application_quit = false;
                 self.quit_emitted = false;
                 return Ok(());
@@ -206,9 +216,11 @@ impl WorldWatcher {
             self.offset = length;
             self.search_end = Some(length);
             self.name_search_end = Some(length);
+            self.location_search_end = Some(length);
             self.partial.clear();
             self.ready = false;
             self.world_name = None;
+            self.instance_location = None;
             self.application_quit = false;
             self.quit_emitted = false;
         }
@@ -232,6 +244,10 @@ impl WorldWatcher {
                     self.world_name = update.into_name();
                     self.name_search_end = None;
                 }
+                if let Some(update) = latest_location_update(&self.partial[..=end]) {
+                    self.instance_location = update.into_name();
+                    self.location_search_end = None;
+                }
                 self.partial.drain(..=end);
             }
             if self.partial.len() > LINE_LIMIT {
@@ -239,7 +255,10 @@ impl WorldWatcher {
             }
         }
         for _ in 0..MAX_STARTUP_BACKWARD_CHUNKS {
-            if self.search_end.is_none() && self.name_search_end.is_none() {
+            if self.search_end.is_none()
+                && self.name_search_end.is_none()
+                && self.location_search_end.is_none()
+            {
                 break;
             }
             let mut reused_chunk: Option<(u64, Vec<u8>)> = None;
@@ -293,6 +312,24 @@ impl WorldWatcher {
                     self.name_search_end = None;
                 } else {
                     self.name_search_end = (begin > 0).then_some(begin);
+                }
+            }
+            if let Some(end) = self.location_search_end {
+                let begin = end.saturating_sub(READ_CHUNK);
+                let fetched;
+                let bytes = match &reused_chunk {
+                    Some((cached_end, bytes)) if *cached_end == end => bytes.as_slice(),
+                    _ => {
+                        let overlap = begin.saturating_sub(LINE_LIMIT as u64);
+                        fetched = read_range(file, overlap, end - overlap)?;
+                        fetched.as_slice()
+                    }
+                };
+                if let Some(update) = latest_location_update(bytes) {
+                    self.instance_location = update.into_name();
+                    self.location_search_end = None;
+                } else {
+                    self.location_search_end = (begin > 0).then_some(begin);
                 }
             }
         }
@@ -577,6 +614,27 @@ fn latest_name_update(bytes: &[u8]) -> Option<NameUpdate> {
         parse_line(line)
             .and_then(|parsed| recognize(&parsed))
             .and_then(name_update)
+    })
+}
+
+fn location_update(event: LogEvent) -> Option<NameUpdate> {
+    match event {
+        LogEvent::InstanceJoining { location, .. } => Some(if location.trim().is_empty() {
+            NameUpdate::Clear
+        } else {
+            NameUpdate::Name(location)
+        }),
+        LogEvent::InstanceLeft => Some(NameUpdate::Clear),
+        _ => None,
+    }
+}
+
+fn latest_location_update(bytes: &[u8]) -> Option<NameUpdate> {
+    let end = bytes.iter().rposition(|byte| *byte == b'\n')?;
+    bytes[..end].rsplit(|byte| *byte == b'\n').find_map(|line| {
+        parse_line(line)
+            .and_then(|parsed| recognize(&parsed))
+            .and_then(location_update)
     })
 }
 
@@ -928,6 +986,48 @@ mod tests {
         let _ = late.poll();
         assert!(late.take_application_quit());
         assert!(!late.take_application_quit());
+    }
+
+    #[test]
+    fn tracks_instance_location_on_joining_and_clears_on_left_room() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("output_log_current.txt");
+        fs::write(
+            &path,
+            format!(
+                "{}{}",
+                line("[Behaviour] Joining wrld_abc:1001~hidden(usr_1)~region(jp)"),
+                line("[Behaviour] Entering Room: Heart and Mind"),
+            ),
+        )
+        .unwrap();
+        let mut watcher = WorldWatcher::new(directory.path().into(), SystemTime::UNIX_EPOCH);
+        let _ = watcher.poll();
+        assert_eq!(watcher.world_name(), Some("Heart and Mind"));
+        assert_eq!(
+            watcher.instance_location(),
+            Some("wrld_abc:1001~hidden(usr_1)~region(jp)")
+        );
+
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(line("[Behaviour] OnLeftRoom").as_bytes())
+            .unwrap();
+        let _ = watcher.poll();
+        assert_eq!(watcher.world_name(), None);
+        assert_eq!(watcher.instance_location(), None);
+
+        file.write_all(
+            format!(
+                "{}{}",
+                line("[Behaviour] Joining wrld_abc:2002~region(us)"),
+                line("[Behaviour] Entering Room: Heart and Mind"),
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let _ = watcher.poll();
+        assert_eq!(watcher.world_name(), Some("Heart and Mind"));
+        assert_eq!(watcher.instance_location(), Some("wrld_abc:2002~region(us)"));
     }
 
     #[cfg(target_os = "linux")]

@@ -179,6 +179,7 @@ impl CaptureRuntime {
 
 pub(crate) struct ContentServices {
     pub(crate) conversation_title_slots: tokio::sync::Semaphore,
+    pub(crate) mod_summary: Arc<crate::mod_ext::summary::ModSummaryRuntime>,
     pub(crate) db: Arc<Mutex<Database>>,
     pub(crate) db_read: Arc<Mutex<Database>>,
     pub(crate) conversation_catalog_tx: broadcast::Sender<ConversationCatalog>,
@@ -211,6 +212,7 @@ impl ContentServices {
     pub(crate) fn new(input: ContentServicesInput) -> Self {
         Self {
             conversation_title_slots: tokio::sync::Semaphore::new(1),
+            mod_summary: crate::mod_ext::summary::ModSummaryRuntime::new(),
             db: input.db,
             db_read: input.db_read,
             conversation_catalog_tx: input.conversation_catalog_tx,

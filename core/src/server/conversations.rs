@@ -89,12 +89,17 @@ pub(crate) async fn archive_active_conversation(
             && conversation_titles::configuration(&config).is_some()
     };
     let conversation_catalog = state.content.conversation_catalog_tx.clone();
-    let (catalog, job) = db_call(Arc::clone(&state.content.db), move |db| {
+    let (catalog, job, archived_id) = db_call(Arc::clone(&state.content.db), move |db| {
+        let prev_active = db.active_conversation_id()?;
         let (catalog, job) = db.create_conversation_with_title(auto_generate)?;
+        let archived = (db.active_conversation_id()? != prev_active).then_some(prev_active);
         publish_catalog(&conversation_catalog, &catalog);
-        Ok((catalog, job))
+        Ok((catalog, job, archived))
     })
     .await?;
+    if let Some(archived_id) = archived_id {
+        crate::mod_ext::summary::maybe_spawn_auto_summary_on_archive(state.clone(), archived_id);
+    }
     if let Some(job) = job {
         conversation_titles::spawn(state, job, true);
     }

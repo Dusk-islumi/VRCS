@@ -24,6 +24,8 @@ impl RuntimeTasks {
         let mute_coordinator = spawn_mute_coordinator(capture, shutdown.clone());
         let room_context_sync = spawn_room_context_sync(Arc::clone(&state), shutdown.clone());
         let room_markers = spawn_room_marker_recorder(Arc::clone(&state), shutdown.clone());
+        let audio_retention =
+            crate::mod_ext::tasks::spawn_audio_retention_cleanup(Arc::clone(&state), shutdown.clone());
         let listener = match tokio::net::TcpListener::bind(requested_address).await {
             Ok(listener) => listener,
             Err(error) => {
@@ -31,6 +33,7 @@ impl RuntimeTasks {
                 mute_coordinator.abort();
                 room_context_sync.abort();
                 room_markers.abort();
+                audio_retention.abort();
                 return Err(format!("Failed to listen on {requested_address}: {error}"));
             }
         };
@@ -41,6 +44,7 @@ impl RuntimeTasks {
                 mute_coordinator.abort();
                 room_context_sync.abort();
                 room_markers.abort();
+                audio_retention.abort();
                 return Err(format!("Failed to read the listen address: {error}"));
             }
         };
@@ -55,6 +59,7 @@ impl RuntimeTasks {
                 mute_coordinator,
                 room_context_sync,
                 room_markers,
+                audio_retention,
             ],
         })
     }
@@ -228,26 +233,36 @@ fn spawn_room_marker_recorder(
         let mut vrcx_world_rx = state.integrations.vrcx.subscribe_world();
         let mut recording_rx = state.capture.subscribe_capture_requested();
         let mut last_name: Option<String> = None;
+        let mut last_room_key: Option<String> = None;
         let mut was_recording = false;
         loop {
             let recording = *recording_rx.borrow_and_update();
-            let vrcx_world = vrcx_world_rx.borrow_and_update().clone();
-            let log_world = log_rx.borrow_and_update().world_name.clone();
-            let name = vrcx_world.or(log_world);
-            let switched = name != last_name;
-            if switched {
-                crate::mod_ext::tasks::maybe_rotate_conversation_for_world(&state, name.as_deref())
-                    .await;
+            let (vrcx_world, vrcx_location) = vrcx_world_rx.borrow_and_update().clone();
+            let log_snap = log_rx.borrow_and_update().clone();
+            let room = crate::mod_ext::room_format::resolve_vrchat_room(
+                vrcx_world.clone(),
+                vrcx_location,
+                log_snap.world_name.clone(),
+                log_snap.instance_location.clone(),
+                log_snap.world_session_token,
+            );
+            let name = vrcx_world.or(log_snap.world_name);
+            let room_key = room.as_ref().map(|r| r.effective_instance_key.clone());
+            let switched_name = name != last_name;
+            let switched_room = room_key != last_room_key;
+            if switched_room {
+                crate::mod_ext::tasks::maybe_rotate_conversation_for_world(&state, room).await;
             }
             if recording
                 && name.is_some()
-                && (switched || !was_recording)
+                && (switched_name || switched_room || !was_recording)
                 && let Err(error) =
                     record_room_marker(&state, name.as_deref().unwrap_or_default()).await
             {
                 tracing::warn!(%error, "VRChat room marker could not be stored");
             }
             last_name = name;
+            last_room_key = room_key;
             was_recording = recording;
             tokio::select! {
                 changed = log_rx.changed() => {

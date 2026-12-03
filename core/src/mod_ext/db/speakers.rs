@@ -70,6 +70,8 @@ pub struct SpeakerSettings {
     pub auto_new_conversation: bool,
     #[serde(default = "default_mic_asr_engine")]
     pub microphone_asr_engine: String,
+    #[serde(default = "default_true")]
+    pub auto_generate_summary: bool,
 }
 
 impl Default for SpeakerSettings {
@@ -80,6 +82,7 @@ impl Default for SpeakerSettings {
             save_audio_recordings: true,
             auto_new_conversation: true,
             microphone_asr_engine: default_mic_asr_engine(),
+            auto_generate_summary: true,
         }
     }
 }
@@ -148,6 +151,7 @@ pub struct SpeakerTimelineItem {
     pub world_name: Option<String>,
     pub room_members: Vec<SceneMember>,
     pub has_audio: bool,
+    pub audio_kept: bool,
     pub translations: Vec<SubtitleTranslation>,
 }
 
@@ -576,7 +580,8 @@ impl Database {
         let row = self
             .conn()
             .query_row(
-                "SELECT enabled, match_threshold, save_audio_recordings, auto_new_conversation, microphone_asr_engine
+                "SELECT enabled, match_threshold, save_audio_recordings, auto_new_conversation,
+                        microphone_asr_engine, auto_generate_summary
                  FROM speaker_settings WHERE singleton = 1",
                 [],
                 |row| {
@@ -588,6 +593,7 @@ impl Database {
                         save_audio_recordings: row.get::<_, i64>(2)? != 0,
                         auto_new_conversation: row.get::<_, i64>(3)? != 0,
                         microphone_asr_engine: sanitize_mic_asr_engine(&raw_mic),
+                        auto_generate_summary: row.get::<_, i64>(5)? != 0,
                     })
                 },
             )
@@ -604,22 +610,25 @@ impl Database {
             save_audio_recordings: settings.save_audio_recordings,
             auto_new_conversation: settings.auto_new_conversation,
             microphone_asr_engine: sanitize_mic_asr_engine(&settings.microphone_asr_engine),
+            auto_generate_summary: settings.auto_generate_summary,
         };
         self.conn().execute(
-            "INSERT INTO speaker_settings(singleton, enabled, match_threshold, save_audio_recordings, auto_new_conversation, microphone_asr_engine)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO speaker_settings(singleton, enabled, match_threshold, save_audio_recordings, auto_new_conversation, microphone_asr_engine, auto_generate_summary)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(singleton) DO UPDATE SET
                  enabled = excluded.enabled,
                  match_threshold = excluded.match_threshold,
                  save_audio_recordings = excluded.save_audio_recordings,
                  auto_new_conversation = excluded.auto_new_conversation,
-                 microphone_asr_engine = excluded.microphone_asr_engine",
+                 microphone_asr_engine = excluded.microphone_asr_engine,
+                 auto_generate_summary = excluded.auto_generate_summary",
             params![
                 i64::from(clamped.enabled),
                 clamped.match_threshold as f64,
                 i64::from(clamped.save_audio_recordings),
                 i64::from(clamped.auto_new_conversation),
                 clamped.microphone_asr_engine,
+                i64::from(clamped.auto_generate_summary),
             ],
         )?;
         Ok(clamped)
@@ -2143,7 +2152,8 @@ impl Database {
                     COALESCE(c.custom_title, c.summary_title, c.automatic_title),
                     s.text, s.language, s.source, s.created_at,
                     s.speaker_profile_id, p.display_name, p.color, s.world_name, s.room_members,
-                    (s.audio_path IS NOT NULL AND s.audio_path <> '')
+                    (s.audio_path IS NOT NULL AND s.audio_path <> ''),
+                    COALESCE(s.audio_kept, 0)
              FROM subtitles AS s
              LEFT JOIN speaker_profiles AS p ON p.id = s.speaker_profile_id
              LEFT JOIN conversations AS c ON c.id = s.conversation_id
@@ -2161,6 +2171,7 @@ impl Database {
             .query_map(
                 params![profile_id, world_clean, q_pattern, before_id, fetch_limit],
                 |row| {
+                    let has_audio = row.get::<_, i64>(12)? != 0;
                     Ok(SpeakerTimelineItem {
                         subtitle_id: row.get(0)?,
                         conversation_id: row.get(1)?,
@@ -2174,7 +2185,8 @@ impl Database {
                         speaker_color: row.get(9)?,
                         world_name: row.get(10)?,
                         room_members: parse_room_members(row.get(11)?),
-                        has_audio: row.get::<_, i64>(12)? != 0,
+                        has_audio,
+                        audio_kept: has_audio && row.get::<_, i64>(13)? != 0,
                         translations: Vec::new(),
                     })
                 },
@@ -2263,7 +2275,8 @@ impl Database {
                     COALESCE(c.custom_title, c.summary_title, c.automatic_title),
                     s.text, s.language, s.source, s.created_at,
                     s.speaker_profile_id, p.display_name, p.color, s.world_name, s.room_members,
-                    (s.audio_path IS NOT NULL AND s.audio_path <> '')
+                    (s.audio_path IS NOT NULL AND s.audio_path <> ''),
+                    COALESCE(s.audio_kept, 0)
              FROM subtitles AS s
              LEFT JOIN speaker_profiles AS p ON p.id = s.speaker_profile_id
              LEFT JOIN conversations AS c ON c.id = s.conversation_id
@@ -2280,6 +2293,7 @@ impl Database {
             .query_map(
                 params![&clean_world, q_pattern, before_id, fetch_limit],
                 |row| {
+                    let has_audio = row.get::<_, i64>(12)? != 0;
                     Ok(SpeakerTimelineItem {
                         subtitle_id: row.get(0)?,
                         conversation_id: row.get(1)?,
@@ -2293,7 +2307,8 @@ impl Database {
                         speaker_color: row.get(9)?,
                         world_name: row.get(10)?,
                         room_members: parse_room_members(row.get(11)?),
-                        has_audio: row.get::<_, i64>(12)? != 0,
+                        has_audio,
+                        audio_kept: has_audio && row.get::<_, i64>(13)? != 0,
                         translations: Vec::new(),
                     })
                 },

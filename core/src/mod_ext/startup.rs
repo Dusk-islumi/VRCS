@@ -9,18 +9,11 @@ use crate::mod_ext::translation::{HyMtRuntime, ModTranslationBackends};
 use crate::osc::OscChatboxDispatcher;
 
 pub(crate) fn on_database_opened(database: &mut Database) {
-    // 每次新启动 VRCS 时，若上一次活跃对话已有发言内容且开启了自动新对话，则开启干净的新会话。
-    #[cfg(not(test))]
-    if database
-        .speaker_settings()
-        .map(|s| s.auto_new_conversation)
-        .unwrap_or(true)
-        && let Err(error) = database.rotate_conversation_if_non_empty(None)
-    {
-        tracing::warn!(%error, "Could not auto-start a fresh conversation on startup");
+    // D10: Do not blindly rotate conversations on startup (avoids splitting an ongoing VRChat
+    // room session when VRCS restarts). Only clean up interrupted mod summary jobs.
+    if let Err(error) = database.recover_interrupted_mod_summaries() {
+        tracing::warn!(%error, "Could not recover interrupted mod conversation summaries");
     }
-    #[cfg(test)]
-    let _ = database;
 }
 
 pub(crate) fn load_osc_relay(db: &Mutex<Database>, osc: &OscChatboxDispatcher) {

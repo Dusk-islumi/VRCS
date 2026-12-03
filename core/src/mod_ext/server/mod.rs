@@ -1,5 +1,6 @@
 //! VRCS-mod HTTP routes and health endpoint enrichments extracted from `core/src/server/`.
 
+mod conversations;
 mod game_ocr;
 mod local_engine;
 mod osc_relay;
@@ -34,7 +35,10 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
             "/api/speakers",
             get(speakers::list_speakers).post(speakers::create_speaker),
         )
-        .route("/api/speakers/settings", put(speakers::update_settings))
+        .route(
+            "/api/speakers/settings",
+            get(speakers::get_settings).put(speakers::update_settings),
+        )
         .route("/api/speakers/merge", post(speakers::merge_speakers))
         .route(
             "/api/speakers/consolidate",
@@ -93,6 +97,30 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .route(
             "/api/speakers/{id}/audio/export",
             get(speakers::export_speaker_audio),
+        )
+        .route(
+            "/api/mod/conversations/meta",
+            get(conversations::conversations_meta),
+        )
+        .route(
+            "/api/mod/conversations/prepare-capture-start",
+            post(conversations::prepare_capture_start),
+        )
+        .route(
+            "/api/mod/conversations/{id}/summary",
+            get(conversations::get_summary),
+        )
+        .route(
+            "/api/mod/conversations/{id}/summary/generate",
+            post(conversations::generate_summary),
+        )
+        .route(
+            "/api/mod/conversations/{id}/audio-retention",
+            get(conversations::audio_retention),
+        )
+        .route(
+            "/api/mod/subtitles/{id}/audio-keep",
+            put(conversations::set_subtitle_audio_keep),
         )
 }
 

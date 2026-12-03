@@ -9,7 +9,7 @@ const LEGACY_MOD_MAX_USER_VERSION: u32 = 16;
 
 /// Independent VRCS-mod schema version tracked in `mod_schema_version`, completely
 /// decoupled from upstream `PRAGMA user_version`.
-pub(crate) const LATEST_MOD_SCHEMA_VERSION: u32 = 5;
+pub(crate) const LATEST_MOD_SCHEMA_VERSION: u32 = 6;
 
 const MOD_SCHEMA_VERSION_DDL: &str = "
 CREATE TABLE IF NOT EXISTS mod_schema_version (
@@ -202,6 +202,38 @@ pub(crate) fn migrate_mod_schema(conn: &mut Connection) -> AppResult<()> {
              );",
         )?;
         set_mod_version(&transaction, 5)?;
+        transaction.commit()?;
+    }
+
+    // Mod v6: D05 audio retention keep flag, D09 auto-summary toggle & conversation metadata
+    if version < 6 {
+        let transaction = conn.transaction()?;
+        ensure_column(
+            &transaction,
+            "subtitles",
+            "audio_kept",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        ensure_column(
+            &transaction,
+            "speaker_settings",
+            "auto_generate_summary",
+            "INTEGER NOT NULL DEFAULT 1",
+        )?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS mod_conversation_meta (
+                 conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                 vrchat_instance_key TEXT,
+                 vrchat_world_name TEXT,
+                 vrchat_room_type TEXT,
+                 summary_text TEXT,
+                 summary_status TEXT NOT NULL DEFAULT 'idle',
+                 summary_error TEXT,
+                 summary_source_max_subtitle_id INTEGER,
+                 summary_updated_at TEXT
+             );",
+        )?;
+        set_mod_version(&transaction, 6)?;
         transaction.commit()?;
     }
 

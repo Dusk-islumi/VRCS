@@ -1157,6 +1157,7 @@ pub(super) async fn capture_stop(State(state): State<CaptureContext>) -> Json<Va
     let osc =
         crate::config::apply_feature_gates(&state.config.config.read().expect("config lock")).osc;
     state.integrations.osc.update_config(osc);
+    crate::mod_ext::summary::maybe_spawn_auto_summary_for_active(&state);
     Json(json!({ "running": false }))
 }
 

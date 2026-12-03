@@ -164,6 +164,15 @@ pub(super) async fn list_speakers(
     })))
 }
 
+pub(super) async fn get_settings(State(state): State<CaptureContext>) -> ApiResult<Json<Value>> {
+    let settings = state
+        .content
+        .db_read_call(|db| db.speaker_settings())
+        .await
+        .map_err(|error| api_domain_error(error, "speakers.settings_read_failed"))?;
+    Ok(Json(json!(settings)))
+}
+
 pub(super) async fn update_settings(
     State(state): State<CaptureContext>,
     Json(payload): Json<SpeakerSettings>,

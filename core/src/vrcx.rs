@@ -50,6 +50,8 @@ impl VrcxRuntimeStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VrcxRoomContext {
     pub world_name: String,
+    #[serde(default)]
+    pub location: String,
     pub members: Vec<VrcxMemberContext>,
 }
 
@@ -66,6 +68,8 @@ pub struct VrcxMemberContext {
 struct WireRoom {
     #[serde(default)]
     world_name: String,
+    #[serde(default)]
+    location: String,
     #[serde(default)]
     members: Vec<WireMember>,
 }
@@ -91,7 +95,7 @@ struct ConnectorTask {
 struct Shared {
     status: RwLock<VrcxRuntimeStatus>,
     room: RwLock<Option<VrcxRoomContext>>,
-    world_tx: watch::Sender<Option<String>>,
+    world_tx: watch::Sender<(Option<String>, Option<String>)>,
 }
 
 #[derive(Clone)]
@@ -103,7 +107,7 @@ pub struct VrcxIntegration {
 
 impl VrcxIntegration {
     pub fn new(shutdown: watch::Receiver<bool>) -> Self {
-        let (world_tx, _) = watch::channel(None);
+        let (world_tx, _) = watch::channel((None, None));
         Self {
             shared: Arc::new(Shared {
                 status: RwLock::new(VrcxRuntimeStatus::disabled()),
@@ -151,8 +155,34 @@ impl VrcxIntegration {
         self.shared.room.read().expect("VRCX room lock").clone()
     }
 
-    pub(crate) fn subscribe_world(&self) -> watch::Receiver<Option<String>> {
+    pub(crate) fn subscribe_world(&self) -> watch::Receiver<(Option<String>, Option<String>)> {
         self.shared.world_tx.subscribe()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_room_for_test(&self, room: Option<VrcxRoomContext>) {
+        let next_world = (
+            room.as_ref()
+                .map(|r| r.world_name.trim().to_owned())
+                .filter(|w| !w.is_empty()),
+            room.as_ref()
+                .map(|r| r.location.trim().to_owned())
+                .filter(|l| !l.is_empty()),
+        );
+        *self.shared.room.write().expect("VRCX room lock") = room;
+        let _ = self.shared.world_tx.send_if_modified(|current| {
+            if *current != next_world {
+                *current = next_world;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_room_silent_for_test(&self, room: Option<VrcxRoomContext>) {
+        *self.shared.room.write().expect("VRCX room lock") = room;
     }
 
     pub fn translation_context_entry(&self) -> Option<TranslationContextEntry> {
@@ -208,8 +238,8 @@ impl VrcxIntegration {
     fn clear_room(&self) {
         *self.shared.room.write().expect("VRCX room lock") = None;
         let _ = self.shared.world_tx.send_if_modified(|current| {
-            if current.is_some() {
-                *current = None;
+            if current.0.is_some() || current.1.is_some() {
+                *current = (None, None);
                 true
             } else {
                 false
@@ -303,10 +333,14 @@ async fn run_connection(
                 match message_type(&value) {
                     Some("room.snapshot") => {
                         let room = parse_room_snapshot(&value)?;
-                        let next_world = room
-                            .as_ref()
-                            .map(|r| r.world_name.trim().to_owned())
-                            .filter(|w| !w.is_empty());
+                        let next_world = (
+                            room.as_ref()
+                                .map(|r| r.world_name.trim().to_owned())
+                                .filter(|w| !w.is_empty()),
+                            room.as_ref()
+                                .map(|r| r.location.trim().to_owned())
+                                .filter(|l| !l.is_empty()),
+                        );
                         *shared.room.write().expect("VRCX room lock") = room.clone();
                         let _ = shared.world_tx.send_if_modified(|current| {
                             if *current != next_world {
@@ -560,8 +594,8 @@ fn set_shared_status(shared: &Arc<Shared>, status: VrcxRuntimeStatus) {
 fn clear_shared_room(shared: &Arc<Shared>) {
     *shared.room.write().expect("VRCX room lock") = None;
     let _ = shared.world_tx.send_if_modified(|current| {
-        if current.is_some() {
-            *current = None;
+        if current.0.is_some() || current.1.is_some() {
+            *current = (None, None);
             true
         } else {
             false
@@ -573,6 +607,7 @@ impl From<WireRoom> for VrcxRoomContext {
     fn from(room: WireRoom) -> Self {
         Self {
             world_name: room.world_name,
+            location: room.location,
             members: room.members.into_iter().map(Into::into).collect(),
         }
     }
@@ -596,6 +631,7 @@ mod tests {
     fn room() -> VrcxRoomContext {
         VrcxRoomContext {
             world_name: "Test \"World\"".into(),
+            location: String::new(),
             members: vec![
                 VrcxMemberContext {
                     user_id: "usr-1".into(),
@@ -708,6 +744,7 @@ mod tests {
         });
         let room = parse_room_snapshot(&value).unwrap().unwrap();
         assert_eq!(room.world_name, "World");
+        assert_eq!(room.location, "private location");
         assert_eq!(room.members[0].display_name, "Alice");
     }
 }
