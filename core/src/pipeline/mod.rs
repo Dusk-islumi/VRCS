@@ -563,7 +563,9 @@ fn reduce_pipeline_event(state: &mut PipelineState, event: PipelineEvent) -> Vec
                     vec![PipelineEffect::CommitCloud { has_segment }]
                 }
                 SegmentationMode::ServerVad => {
-                    state.audio_buffer.clear_active();
+                    if !state.lifecycle.is_active() {
+                        state.audio_buffer.clear_active();
+                    }
                     Vec::new()
                 }
                 SegmentationMode::Continuous => Vec::new(),
@@ -827,6 +829,7 @@ impl PipelineEffectRunner<'_> {
                     .await?;
             }
             PipelineEffect::CancelEcho(utterance_id) => {
+                let _ = state.audio_buffer.take();
                 self.dependencies
                     .cancel_recognition(&utterance_id, self.source, "filtered");
             }
@@ -1860,5 +1863,72 @@ mod tests {
         // Next real utterance starts cleanly with zero trailing silence prefix
         state.audio_buffer.push(&[0.75]);
         assert_eq!(state.audio_buffer.take(), Some((vec![0.75], 16_000)));
+    }
+
+    #[test]
+    fn server_vad_segment_end_preserves_audio_while_partial_active_and_clears_after_final() {
+        let mut state = PipelineState::new(16_000);
+        // 1. Speech audio buffered and Partial activates lifecycle
+        state.audio_buffer.push(&[0.25, 0.35, 0.45]);
+        let partial_effects = reduce_pipeline_event(
+            &mut state,
+            PipelineEvent::Cloud {
+                event: CloudEvent::Partial {
+                    utterance_id: "u-delayed-1".into(),
+                    text: "hello".into(),
+                    language: Some("en".into()),
+                },
+                partial_publication: PartialPublication::Immediate,
+            },
+        );
+        assert!(matches!(
+            partial_effects.as_slice(),
+            [PipelineEffect::PublishPartial { utterance_id, .. }] if utterance_id == "u-delayed-1"
+        ));
+        assert!(state.lifecycle.is_active());
+
+        // 2. SegmentEnded arrives before delayed Final -> active audio must NOT be cleared
+        let early_end_effects = reduce_pipeline_event(
+            &mut state,
+            PipelineEvent::SegmentEnded {
+                has_segment: false,
+                segmentation_mode: SegmentationMode::ServerVad,
+            },
+        );
+        assert!(early_end_effects.is_empty());
+
+        // 3. Delayed Final arrives -> terminates lifecycle and PublishFinal takes full utterance audio
+        let final_effects = reduce_pipeline_event(
+            &mut state,
+            PipelineEvent::Cloud {
+                event: CloudEvent::Final {
+                    utterance_id: "u-delayed-1".into(),
+                    text: "hello world".into(),
+                    language: Some("en".into()),
+                },
+                partial_publication: PartialPublication::Immediate,
+            },
+        );
+        assert!(matches!(
+            final_effects.as_slice(),
+            [PipelineEffect::PublishFinal { utterance_id, .. }] if utterance_id == "u-delayed-1"
+        ));
+        assert!(!state.lifecycle.is_active());
+        assert_eq!(
+            state.audio_buffer.take(),
+            Some((vec![0.25, 0.35, 0.45], 16_000))
+        );
+
+        // 4. Subsequent trailing hangover silence is cleared once SegmentEnded fires while idle
+        state.audio_buffer.push(&[0.0, 0.0, 0.0]);
+        let idle_end_effects = reduce_pipeline_event(
+            &mut state,
+            PipelineEvent::SegmentEnded {
+                has_segment: false,
+                segmentation_mode: SegmentationMode::ServerVad,
+            },
+        );
+        assert!(idle_end_effects.is_empty());
+        assert!(state.audio_buffer.take().is_none());
     }
 }

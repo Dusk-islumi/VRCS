@@ -10,6 +10,10 @@ pub(super) struct RecognitionLifecycle {
 }
 
 impl RecognitionLifecycle {
+    pub(super) fn is_active(&self) -> bool {
+        !self.active.is_empty()
+    }
+
     pub(super) fn begin(&mut self, utterance_id: &str) -> bool {
         if self.terminated.contains(utterance_id) {
             return false;
