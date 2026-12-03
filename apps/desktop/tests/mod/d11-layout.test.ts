@@ -792,3 +792,116 @@ test("D11 P1-1 & P3-1 regression: expanded ModBottomChatboxBar never calls chatb
   assert.ok(!afterTranslationEdit.html.includes("mod-chatbox-disabled-error"), "Editing translation must clear disabledSendError");
   renderer.unmount();
 });
+
+test("D11 Round 3 P2 regression: smart_truncate local preview mirrors core truncation for original & bilingual while leaving block mode untouched", async (t) => {
+  installTestBrowserEnv(t);
+
+  const truncateHelperPath = fileURLToPath(
+    new URL("../../src/mod/chatbox/preview-truncate.ts", import.meta.url),
+  );
+  const { mod: helper } = await bundleWithReactHarness<{
+    applyLocalSmartTruncatePreview: (
+      preview: ReturnType<typeof previewChatboxLocally>,
+      draft: ReturnType<typeof createChatboxDraft>,
+      options?: { messageFormat?: string; customFormat?: string | null },
+    ) => ReturnType<typeof previewChatboxLocally>;
+  }>(truncateHelperPath, { locale: "zh-CN", onCleanup: (fn) => t.after(fn) });
+
+  // 1. Original mode: 200 chars (including surrogate-pair emoji) + smart_truncate -> 144 chars ending with "…"
+  const longOriginal = "😀".repeat(200);
+  const origDraft = {
+    ...createChatboxDraft(),
+    send_mode: "original" as const,
+    overflow_policy: "smart_truncate" as const,
+    original: longOriginal,
+  };
+  const rawOrigPreview = previewChatboxLocally(origDraft, { enforceOscLimit: true });
+  assert.equal(rawOrigPreview.char_count, 200);
+  assert.equal(rawOrigPreview.truncated, true);
+  const truncOrigPreview = helper.applyLocalSmartTruncatePreview(rawOrigPreview, origDraft);
+  assert.equal(truncOrigPreview.char_count, 144);
+  assert.equal([...truncOrigPreview.text].length, 144);
+  assert.ok(truncOrigPreview.text.endsWith("…"));
+  assert.equal(truncOrigPreview.text, `${"😀".repeat(143)}…`);
+  assert.equal(truncOrigPreview.over_limit, true);
+  assert.equal(truncOrigPreview.truncated, true);
+  assert.equal(truncOrigPreview.sendable, true);
+
+  // 2. Bilingual mode (symmetric overflow): "{original}\n{translation}" -> fixed=1, available=143, orig=71, trans=72
+  const biDraft = {
+    ...createChatboxDraft(),
+    send_mode: "bilingual" as const,
+    overflow_policy: "smart_truncate" as const,
+    original: "A".repeat(120),
+    translation: "訳".repeat(120),
+  };
+  const rawBiPreview = previewChatboxLocally(biDraft, { enforceOscLimit: true });
+  assert.equal(rawBiPreview.char_count, 241);
+  const truncBiPreview = helper.applyLocalSmartTruncatePreview(rawBiPreview, biDraft);
+  assert.equal(truncBiPreview.char_count, 144);
+  assert.equal([...truncBiPreview.text].length, 144);
+  assert.equal(truncBiPreview.text, `${"A".repeat(70)}…\n${"訳".repeat(71)}…`);
+
+  // 3. Bilingual mode (asymmetric overflow with slash_separated): short original donates remaining budget to translation
+  const asymDraft = {
+    ...createChatboxDraft(),
+    send_mode: "bilingual" as const,
+    overflow_policy: "smart_truncate" as const,
+    message_format: "slash_separated" as const,
+    original: "Hello",
+    translation: "B".repeat(200),
+  };
+  const rawAsymPreview = previewChatboxLocally(asymDraft, { enforceOscLimit: true });
+  const truncAsymPreview = helper.applyLocalSmartTruncatePreview(rawAsymPreview, asymDraft, {
+    messageFormat: "slash_separated",
+  });
+  // fixed = " / " (3 chars), available = 141, original = 5 (< 70) -> translation budget = 136 (135 B's + "…")
+  assert.equal(truncAsymPreview.char_count, 144);
+  assert.equal(truncAsymPreview.text, `Hello / ${"B".repeat(135)}…`);
+
+  // 4. Block mode: passes through untouched (200 / 144, truncated=false, sendable=false)
+  const blockDraft = {
+    ...createChatboxDraft(),
+    send_mode: "original" as const,
+    overflow_policy: "block" as const,
+    original: "X".repeat(200),
+  };
+  const rawBlockPreview = previewChatboxLocally(blockDraft, { enforceOscLimit: true });
+  const resultBlockPreview = helper.applyLocalSmartTruncatePreview(rawBlockPreview, blockDraft);
+  assert.equal(resultBlockPreview, rawBlockPreview);
+  assert.equal(resultBlockPreview.char_count, 200);
+  assert.equal(resultBlockPreview.truncated, false);
+  assert.equal(resultBlockPreview.sendable, false);
+
+  // 5. End-to-end render inside ModBottomChatboxBar shows "已截断 · 144 / 144" and exact 144-char truncated preview
+  const { mod: barMod, renderer } = await bundleWithReactHarness<{
+    ModBottomChatboxBar: React.ComponentType<Record<string, unknown>>;
+  }>(CHATBOX_BAR_PATH, { locale: "zh-CN", onCleanup: (fn) => t.after(fn) });
+
+  const initial = renderer.mount(React.createElement(barMod.ModBottomChatboxBar, {
+    draft: origDraft,
+    preferredTarget: "en",
+    preview: rawOrigPreview,
+    busy: null,
+    feedback: null,
+    translationStale: false,
+    settingsReady: true,
+    oscEnabled: true,
+    unitextEnabled: false,
+    languageCodes: ["en", "ja", "zh-CN"],
+    allowCustomLanguage: false,
+    onDraftChange: () => {},
+    onTranslate: async () => {},
+    onSend: async () => true,
+  }));
+  const detailsBtn = initial.elements.find(
+    (el) => el.type === "button" && el.props.className === "chatbox-expand-button",
+  );
+  assert.ok(detailsBtn);
+  (detailsBtn.props.onClick as () => void)();
+  const expanded = renderer.rerender();
+  assert.ok(expanded.html.includes("已截断 · 144 / 144"), "Preview badge must show truncated 144 / 144");
+  assert.ok(expanded.html.includes(`${"😀".repeat(143)}…`), "Preview text must show truncated content ending with ellipsis");
+  assert.ok(!expanded.html.includes("200 / 144"), "Preview must not show un-truncated 200 / 144");
+  renderer.unmount();
+});

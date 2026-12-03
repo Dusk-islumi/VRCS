@@ -12,7 +12,8 @@ import {
   type ChatboxDraft,
   updateChatboxTranslation,
 } from "../../chatbox/chatbox";
-import type { ChatboxPreview } from "../../chatbox/types";
+import type { ChatboxMessageFormat, ChatboxPreview } from "../../chatbox/types";
+import { applyLocalSmartTruncatePreview } from "./preview-truncate";
 import type { DropdownOption } from "../../shared/ui/DropdownField";
 import { LanguagePicker } from "../../shared/ui/LanguagePicker";
 import {
@@ -71,6 +72,8 @@ export function ModBottomChatboxBar({
   settingsReady = true,
   oscEnabled,
   unitextEnabled = false,
+  messageFormat,
+  customFormat,
   languageCodes,
   allowCustomLanguage,
   onDraftChange,
@@ -86,6 +89,8 @@ export function ModBottomChatboxBar({
   settingsReady?: boolean;
   oscEnabled: boolean;
   unitextEnabled?: boolean;
+  messageFormat?: ChatboxMessageFormat;
+  customFormat?: string | null;
   languageCodes: readonly string[];
   allowCustomLanguage: boolean;
   onDraftChange: (draft: ChatboxDraft) => void;
@@ -176,16 +181,20 @@ export function ModBottomChatboxBar({
 
   const translationAvailable = Boolean(draft.translation?.trim());
   const translationPending = usesTranslation && (!translationAvailable || translationStale);
-  const previewLimit = preview.limit;
-  const previewBlocked = !translationPending && preview.over_limit && !preview.sendable;
-  const previewTruncated = !translationPending && preview.truncated;
+  const displayPreview = useMemo(
+    () => applyLocalSmartTruncatePreview(preview, draft, { messageFormat, customFormat }),
+    [customFormat, draft, messageFormat, preview],
+  );
+  const previewLimit = displayPreview.limit;
+  const previewBlocked = !translationPending && displayPreview.over_limit && !displayPreview.sendable;
+  const previewTruncated = !translationPending && displayPreview.truncated;
   const overLimitReason = outputEnabled && previewBlocked && previewLimit !== null
     ? t("chatbox.overLimitHint", { limit: previewLimit })
     : null;
   const canSendWhenEnabled = outputEnabled
     && !controlsDisabled
     && Boolean(draft.original.trim())
-    && (translationPending || preview.sendable);
+    && (translationPending || displayPreview.sendable);
   // Keep Send clickable when output is disabled so clicking triggers the D11 on-demand red hint.
   const sendButtonDisabled = outputEnabled ? !canSendWhenEnabled : controlsDisabled;
 
@@ -343,18 +352,18 @@ export function ModBottomChatboxBar({
                 <span>{t("chatbox.preview")}</span>
                 <output>
                   {previewLimit === null
-                    ? (translationPending ? "—" : preview.char_count)
+                    ? (translationPending ? "—" : displayPreview.char_count)
                     : translationPending
                       ? `— / ${previewLimit}`
                       : previewTruncated
-                        ? `${t("chatbox.truncatedBadge")} · ${preview.char_count} / ${previewLimit}`
-                        : `${preview.char_count} / ${previewLimit}`}
+                        ? `${t("chatbox.truncatedBadge")} · ${displayPreview.char_count} / ${previewLimit}`
+                        : `${displayPreview.char_count} / ${previewLimit}`}
                 </output>
               </div>
-              <p className={translationPending || !preview.text ? "is-placeholder" : undefined}>
+              <p className={translationPending || !displayPreview.text ? "is-placeholder" : undefined}>
                 {translationPending
                   ? t("chatbox.translationPreviewPending")
-                  : preview.text || t("chatbox.previewEmpty")}
+                  : displayPreview.text || t("chatbox.previewEmpty")}
               </p>
               {previewLimit !== null && (
                 <label className="chatbox-checkbox">

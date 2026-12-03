@@ -406,6 +406,8 @@ export function DesktopShell({
               settingsReady={settings.value !== null}
               oscEnabled={settings.value?.osc.enabled ?? false}
               unitextEnabled={settings.value?.unitext?.enabled ?? false}
+              messageFormat={settings.value?.osc.message_format}
+              customFormat={settings.value?.osc.custom_format ?? null}
               languageCodes={providers.translationLanguageCodes}
               allowCustomLanguage={providers.allowCustomTranslationLanguage}
               onDraftChange={chatbox.setDraft}
