@@ -54,11 +54,15 @@ export function ModConversationHoverCardContent({
   meta,
   anchorRect,
   position: initialPosition,
+  onPointerEnter,
+  onPointerLeave,
 }: {
   conversationId: string;
   meta: ModConversationMetaItem | null | undefined;
   anchorRect?: HoverAnchorRect;
   position: HoverCardPosition;
+  onPointerEnter?: () => void;
+  onPointerLeave?: () => void;
 }) {
   const { t } = useTranslation();
   const cardRef = useRef<HTMLDivElement>(null);
@@ -92,6 +96,8 @@ export function ModConversationHoverCardContent({
       role="tooltip"
       data-mod-hover-card={conversationId}
       style={{ top: `${measuredPosition.top}px`, left: `${measuredPosition.left}px` }}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
     >
       <div className="mod-hover-section">
         <div className="mod-hover-heading">
@@ -135,10 +141,14 @@ export function ModConversationHoverCard({
   conversationId,
   meta,
   anchorRect,
+  onPointerEnter,
+  onPointerLeave,
 }: {
   conversationId: string;
   meta: ModConversationMetaItem | null | undefined;
   anchorRect: HoverAnchorRect;
+  onPointerEnter?: () => void;
+  onPointerLeave?: () => void;
 }) {
   if (typeof document === "undefined") return null;
   const position = computeHoverCardPosition(
@@ -152,6 +162,8 @@ export function ModConversationHoverCard({
       meta={meta}
       anchorRect={anchorRect}
       position={position}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
     />,
     document.body,
   );

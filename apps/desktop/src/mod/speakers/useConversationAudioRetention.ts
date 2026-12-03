@@ -19,7 +19,7 @@ export interface AudioCandidateSubtitle {
   source?: string | null;
 }
 
-const NON_AUDIO_SOURCES = new Set(["world", "chatbox", "vrchat_chatbox"]);
+const NON_AUDIO_SOURCES = new Set(["world", "chatbox", "vrchat_chatbox", "game_ocr"]);
 const INCREMENTAL_DEBOUNCE_MS = 220;
 export const AUDIO_RETENTION_RETRY_DELAYS_MS = [350, 900, 1800] as const;
 
@@ -105,6 +105,15 @@ export function useConversationAudioRetention(
     conversationId: null,
     maxAudioId: null,
   });
+  const pendingAudioIdRef = useRef<{
+    conversationId: string | null;
+    subtitleId: number | null;
+    attempts: number;
+  }>({
+    conversationId: null,
+    subtitleId: null,
+    attempts: 0,
+  });
 
   activeConversationRef.current = conversationId ?? null;
   clipsRef.current = clipsBySubtitleId;
@@ -123,9 +132,12 @@ export function useConversationAudioRetention(
   useEffect(() => {
     return subscribeModSettings((settings) => {
       saveAudioRef.current = settings.save_audio_recordings;
-      if (!settings.save_audio_recordings && retryTimerRef.current !== null) {
-        window.clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
+      if (!settings.save_audio_recordings) {
+        if (retryTimerRef.current !== null) {
+          window.clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
+        pendingAudioIdRef.current = { conversationId: null, subtitleId: null, attempts: 0 };
       }
     });
   }, []);
@@ -143,6 +155,7 @@ export function useConversationAudioRetention(
       observedConversationRef.current = null;
       completedRef.current = { conversationId: null, count: -1, latestAudioId: null };
       seenMaxAudioIdRef.current = { conversationId: null, maxAudioId: null };
+      pendingAudioIdRef.current = { conversationId: null, subtitleId: null, attempts: 0 };
       return;
     }
 
@@ -157,6 +170,7 @@ export function useConversationAudioRetention(
         conversationId,
         maxAudioId: latestAudioCandidateId,
       };
+      pendingAudioIdRef.current = { conversationId, subtitleId: null, attempts: 0 };
     }
 
     const prevCompleted = completedRef.current;
@@ -176,6 +190,14 @@ export function useConversationAudioRetention(
       seenMaxAudioIdRef.current = { conversationId, maxAudioId: latestAudioCandidateId };
     }
 
+    if (audioCandidateIncreased && latestAudioCandidateId !== null) {
+      pendingAudioIdRef.current = {
+        conversationId,
+        subtitleId: latestAudioCandidateId,
+        attempts: 0,
+      };
+    }
+
     const needsFetch =
       isConversationSwitch
       || initialNotCompleted
@@ -189,11 +211,10 @@ export function useConversationAudioRetention(
       return;
     }
 
-    const targetAudioIdForRetry = audioCandidateIncreased ? latestAudioCandidateId : null;
     const requestGeneration = ++generationRef.current;
     clearTimers();
 
-    const runFetch = async (retryIndex: number) => {
+    const runFetch = async () => {
       try {
         const response = await modConversationsApi.audioRetention(conversationId);
         if (
@@ -222,40 +243,53 @@ export function useConversationAudioRetention(
               : completedRef.current.latestAudioId,
         };
 
-        if (
-          targetAudioIdForRetry !== null
-          && !parsed[targetAudioIdForRetry]?.has_audio
-          && saveAudioRef.current
-          && retryIndex < AUDIO_RETENTION_RETRY_DELAYS_MS.length
-        ) {
-          retryTimerRef.current = window.setTimeout(() => {
-            retryTimerRef.current = null;
-            void runFetch(retryIndex + 1);
-          }, AUDIO_RETENTION_RETRY_DELAYS_MS[retryIndex]);
+        const pending = pendingAudioIdRef.current;
+        if (pending.conversationId === conversationId && pending.subtitleId !== null) {
+          if (parsed[pending.subtitleId]?.has_audio) {
+            pendingAudioIdRef.current = { conversationId, subtitleId: null, attempts: 0 };
+          } else if (
+            saveAudioRef.current
+            && pending.attempts < AUDIO_RETENTION_RETRY_DELAYS_MS.length
+          ) {
+            const delay = AUDIO_RETENTION_RETRY_DELAYS_MS[pending.attempts];
+            pendingAudioIdRef.current = { ...pending, attempts: pending.attempts + 1 };
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              void runFetch();
+            }, delay);
+          } else {
+            pendingAudioIdRef.current = { conversationId, subtitleId: null, attempts: 0 };
+          }
         }
       } catch {
         // Leave completedRef untouched so subsequent updates or bounded retries can recover.
+        const pending = pendingAudioIdRef.current;
         if (
           activeConversationRef.current === conversationId
           && generationRef.current === requestGeneration
-          && targetAudioIdForRetry !== null
+          && pending.conversationId === conversationId
+          && pending.subtitleId !== null
           && saveAudioRef.current
-          && retryIndex < AUDIO_RETENTION_RETRY_DELAYS_MS.length
+          && pending.attempts < AUDIO_RETENTION_RETRY_DELAYS_MS.length
         ) {
+          const delay = AUDIO_RETENTION_RETRY_DELAYS_MS[pending.attempts];
+          pendingAudioIdRef.current = { ...pending, attempts: pending.attempts + 1 };
           retryTimerRef.current = window.setTimeout(() => {
             retryTimerRef.current = null;
-            void runFetch(retryIndex + 1);
-          }, AUDIO_RETENTION_RETRY_DELAYS_MS[retryIndex]);
+            void runFetch();
+          }, delay);
+        } else if (pending.conversationId === conversationId && pending.subtitleId !== null) {
+          pendingAudioIdRef.current = { conversationId, subtitleId: null, attempts: 0 };
         }
       }
     };
 
     if (isConversationSwitch) {
-      void runFetch(0);
+      void runFetch();
     } else {
       debounceTimerRef.current = window.setTimeout(() => {
         debounceTimerRef.current = null;
-        void runFetch(0);
+        void runFetch();
       }, INCREMENTAL_DEBOUNCE_MS);
     }
   }, [clearTimers, conversationId, latestAudioCandidateId, subtitleCount]);

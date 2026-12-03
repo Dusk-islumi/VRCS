@@ -248,13 +248,14 @@ test("D05 P1-1 regression: newly arrived speech subtitle whose WAV lands late ge
     };
   }>(HOOK_PATH, { locale: "zh-CN", onCleanup: (fn) => t.after(fn) });
 
-  // Verify non-audio sources are excluded from candidate detection
+  // Verify non-audio sources (including game_ocr) are excluded from candidate detection
   assert.equal(
     mod.latestAudioCandidateSubtitleId([
       { id: 21, source: "speaker" },
       { id: 25, source: "world" },
       { id: 26, source: "chatbox" },
       { id: 27, source: "vrchat_chatbox" },
+      { id: 28, source: "game_ocr" },
       { id: null, source: "microphone" },
     ]),
     21,
@@ -308,5 +309,106 @@ test("D05 P1-1 regression: newly arrived speech subtitle whose WAV lands late ge
   assert.equal(getClip(30)?.has_audio, true);
   assert.equal(getClip(30)?.kept, false);
   assert.equal(timers.size, 0, "Retry timer must stop once latest clip appears");
+  renderer.unmount();
+});
+
+test("D05 P2 regression: non-audio subtitle (e.g. game_ocr/world) arriving mid-retry does NOT cancel pending audio retry for speech subtitle", async (t) => {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevFetch = globalThis.fetch;
+
+  const timers = new Map<number, { fn: () => void; delay: number }>();
+  let nextTimerId = 1;
+  let getCount = 0;
+
+  Object.assign(globalThis, {
+    window: {
+      setTimeout(fn: () => void, delay = 0) {
+        const id = nextTimerId++;
+        timers.set(id, { fn, delay });
+        return id;
+      },
+      clearTimeout(id: number) {
+        timers.delete(id);
+      },
+    },
+    fetch: async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/mod/conversations/conv-ocr-interleave/audio-retention")) {
+        getCount += 1;
+        // 1st GET (initial open): #21
+        // 2nd GET (after speech #30): #30 not flushed yet
+        // 3rd GET (after game_ocr #31 arrives before retry fires): #30 still not flushed yet -> must STILL schedule retry!
+        // 4th GET (retry after #31): #30 now has_audio: true!
+        const clips = getCount >= 4
+          ? { "21": { has_audio: true, kept: false }, "30": { has_audio: true, kept: false } }
+          : { "21": { has_audio: true, kept: false } };
+        return new Response(JSON.stringify({ retention_days: 7, clips }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    },
+  });
+  t.after(() => {
+    if (prevWindow === undefined) Reflect.deleteProperty(globalThis, "window");
+    else Object.assign(globalThis, { window: prevWindow });
+    globalThis.fetch = prevFetch;
+  });
+
+  const { mod, renderer } = await bundleWithReactHarness<{
+    useConversationAudioRetention: (
+      conversationId: string | null,
+      subtitleCount: number,
+      latestAudioCandidateId?: number | null,
+    ) => {
+      clipsBySubtitleId: Record<number, { has_audio: boolean; kept: boolean }>;
+    };
+  }>(HOOK_PATH, { locale: "zh-CN", onCleanup: (fn) => t.after(fn) });
+
+  const hookBox: { current?: ReturnType<typeof mod.useConversationAudioRetention> } = {};
+  function Probe({ count, latestAudioId }: { count: number; latestAudioId: number | null }) {
+    hookBox.current = mod.useConversationAudioRetention("conv-ocr-interleave", count, latestAudioId);
+    return React.createElement("div", null, Object.keys(hookBox.current.clipsBySubtitleId).join(","));
+  }
+
+  // Initial open
+  renderer.mount(React.createElement(Probe, { count: 1, latestAudioId: 21 }));
+  await new Promise((r) => setImmediate(r));
+  renderer.rerender();
+  assert.equal(getCount, 1);
+
+  // Speech #30 arrives -> debounced GET runs -> #30 missing -> 350ms retry scheduled
+  renderer.rerender(React.createElement(Probe, { count: 2, latestAudioId: 30 }));
+  const firstDebounce = [...timers.values()][0];
+  timers.clear();
+  firstDebounce.fn();
+  await new Promise((r) => setImmediate(r));
+  renderer.rerender();
+  assert.equal(getCount, 2);
+  assert.equal(timers.size, 1);
+
+  // Before the 350ms retry fires, a game_ocr subtitle (#31) arrives: count=3, latestAudioId STILL 30!
+  renderer.rerender(React.createElement(Probe, { count: 3, latestAudioId: 30 }));
+  const secondDebounce = [...timers.values()][0];
+  timers.clear();
+  secondDebounce.fn();
+  await new Promise((r) => setImmediate(r));
+  renderer.rerender();
+
+  // 3rd GET still missed #30 -> pending retry for #30 MUST survive and schedule next retry (900ms)!
+  assert.equal(getCount, 3);
+  assert.equal(timers.size, 1, "Pending audio retry must NOT be dropped by interleaved non-audio subtitle");
+  const nextRetry = [...timers.values()][0];
+  assert.equal(nextRetry.delay, 900);
+  timers.clear();
+  nextRetry.fn();
+  await new Promise((r) => setImmediate(r));
+  renderer.rerender();
+
+  // 4th GET delivers #30 -> resolved and cleared!
+  assert.equal(getCount, 4);
+  assert.equal(hookBox.current?.clipsBySubtitleId[30]?.has_audio, true);
+  assert.equal(timers.size, 0);
   renderer.unmount();
 });

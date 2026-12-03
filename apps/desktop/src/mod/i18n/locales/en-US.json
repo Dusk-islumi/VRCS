@@ -1,6 +1,8 @@
 {
   "navigation": {
-    "speakers": "Speaker Voiceprints & Worlds"
+    "speakers": "Speaker Voiceprints & Worlds",
+    "speakersShort": "Voiceprints",
+    "history": "History"
   },
   "speakers": {
     "title": "Speaker Voiceprints & Scene Archive",
@@ -303,5 +305,20 @@
       "loadFailed": "Could not load current module settings. Refresh to try again.",
       "saveFailed": "Could not save settings; restored the previous value."
     }
+  },
+  "modChatbox": {
+    "collapseBar": "Collapse Chatbox bar",
+    "expandBar": "Expand Chatbox bar",
+    "outputDisabled": "Enable OSC or UniText in Settings first"
+  },
+  "modToolbarSettings": {
+    "title": "Live Captions & Quick Tools",
+    "desc": "Former top-bar quick tools live here to keep the live view clean with zero idle polling.",
+    "autoTranslateTitle": "Automatic translation",
+    "autoTranslateDesc": "Automatically translate incoming subtitles; manual per-line translation remains available when off.",
+    "displayModeTitle": "Live caption display pacing",
+    "displayModeDesc": "Control how live recognition drafts update (Smooth / Settled / Instant).",
+    "toolsTitle": "Voiceprint Export · OSC Relay · Game OCR",
+    "toolsDesc": "Open any tool panel below; status is checked on demand only while Settings is open."
   }
 }

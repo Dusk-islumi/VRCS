@@ -11,7 +11,7 @@ import { useAnimatedPresence } from "../shared/hooks/use-animated-presence";
 import { ErrorBanner } from "./components/ErrorBanner";
 import { PastConversationNotice } from "./components/PastConversationNotice";
 import { WorkspaceFrame } from "./components/WorkspaceFrame";
-import { ChatboxComposer } from "../chatbox/ChatboxComposer";
+import { ModBottomChatboxBar } from "../mod/chatbox/ModBottomChatboxBar";
 import { conversationViewKey } from "../conversations/conversation-state";
 import { useConversationTransition } from "../conversations/useConversationTransition";
 import { useLiveConversationScroll } from "../conversations/useLiveConversationScroll";
@@ -19,15 +19,17 @@ import { ModConversationSidebar } from "../mod/shell/ModConversationSidebar";
 import { ModConversationSummaryCard } from "../mod/conversations/ModConversationSummaryCard";
 import {
   ModGlobalOverlays,
-  ModLiveToolbar,
   preloadModPage,
   renderModPage,
 } from "../mod/shell/ModShellExtensions";
+import {
+  ModTopCaptureControls,
+  ModWindowCompactButton,
+} from "../mod/shell/ModTopCaptureControls";
 
 import type { SettingsCategory } from "../settings/settings-types";
 import type { ApiSettingsTab } from "../settings/sections/ApiSettingsSection";
 import { errorRequiresTranslationModelSettings } from "../settings/translation/translation-readiness";
-import { BottomDock } from "../shell/BottomDock";
 import { WindowChrome } from "../shell/WindowChrome";
 import { LiveView, TopStatus } from "../subtitles/components/SubtitleViews";
 import { RuntimeUpdateNotice } from "../updates/RuntimeUpdateNotice";
@@ -158,7 +160,7 @@ export function DesktopShell({
     focusedSubtitleId: liveStage.displayedData.focusedSubtitleId,
   });
   const scrollButtonPresence = useAnimatedPresence(
-    page === "live" && !stageTransitioning && !liveScroll.followingLiveSubtitles && !chatbox.open,
+    page === "live" && !stageTransitioning && !liveScroll.followingLiveSubtitles,
     140,
   );
   const features = settings.value?.features;
@@ -179,7 +181,6 @@ export function DesktopShell({
     setVisionOpenError(false);
     void openDesktopVision().catch(() => setVisionOpenError(true));
   }, []);
-  const chatboxButtonRef = useRef<HTMLButtonElement | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const previewSidebarWidth = useCallback((width: number) => {
     shellRef.current?.style.setProperty("--conversation-sidebar-width", `${width}px`);
@@ -254,6 +255,14 @@ export function DesktopShell({
     onboarding.restart();
   }, [onboarding.restart, runtime.health?.capture_requested]);
 
+  const handlePageChange = useCallback((next: Page) => {
+    selection.clear();
+    if (next === "settings") {
+      setSettingsNavigation(null);
+      setSettingsInitialCategory("system");
+    }
+    setPage(next);
+  }, [selection.clear, setPage, setSettingsInitialCategory]);
   const selectConversation = useCallback((id: string) => {
     conversations.selectConversation(id);
     selection.clear();
@@ -263,22 +272,22 @@ export function DesktopShell({
     selection.clear();
   }, [conversations.selectConversationAt, selection.clear]);
   const createConversation = useCallback(async () => {
-    if (await conversations.createConversation()) selection.clear();
-  }, [conversations.createConversation, selection.clear]);
+    if (await conversations.createConversation()) {
+      selection.clear();
+      if (page !== "live") setPage("live");
+    }
+  }, [conversations.createConversation, page, selection.clear, setPage]);
   const toggleConversationSidebar = useCallback(() => {
     conversations.setSidebarOpen((current) => !current);
   }, [conversations.setSidebarOpen]);
-  const openChatbox = useCallback(() => {
-    selection.clear();
-    chatbox.show();
-  }, [chatbox.show, selection.clear]);
-  const closeChatbox = useCallback(() => {
-    chatbox.close();
-    requestAnimationFrame(() => chatboxButtonRef.current?.focus());
-  }, [chatbox.close]);
-  const chatboxVisible = !hidden && page === "live" && chatbox.open;
-  const chatboxPresence = useAnimatedPresence(chatboxVisible, hidden || page !== "live" ? 0 : 130);
-  const chatboxMounted = !hidden && page === "live" && chatboxPresence.mounted;
+  const handleChatboxBarExpandedChange = useCallback((expanded: boolean) => {
+    if (expanded) chatbox.show();
+    else chatbox.close();
+  }, [chatbox.close, chatbox.show]);
+  const activeConversationId = conversations.selectedConversation?.id ?? conversations.activeConversation?.id ?? null;
+  const handleConversationSpeakersUpdated = useCallback(() => {
+    if (activeConversationId) void subtitles.openConversation(activeConversationId);
+  }, [activeConversationId, subtitles.openConversation]);
 
   return (
     <div
@@ -296,32 +305,41 @@ export function DesktopShell({
         "--conversation-sidebar-width": `${conversations.sidebarWidth}px`,
       } as CSSProperties}
     >
-      {!hidden && <WindowChrome />}
+      {!hidden && (
+        <WindowChrome
+          leadingActions={
+            <ModWindowCompactButton onCompact={() => void compact.enterCompact()} />
+          }
+        />
+      )}
       <div className="app-body">
-        {page === "live" && (
-          <ModConversationSidebar
-            open={conversations.sidebarOpen}
-            conversations={conversations.conversations}
-            activeId={conversations.activeConversation?.id}
-            selectedId={conversations.selectedConversation?.id}
-            width={conversations.sidebarWidth}
-            onPreviewWidth={previewSidebarWidth}
-            onWidthChange={conversations.setSidebarWidth}
-            onResizeStateChange={setSidebarResizing}
-            onToggle={toggleConversationSidebar}
-            onNew={createConversation}
-            onSelect={selectConversation}
-            onRename={conversations.renameConversation}
-            onIconChange={conversations.setConversationIcon}
-            onResetCustomization={conversations.resetConversationCustomization}
-            onDelete={conversations.deleteConversation}
-            onGenerateTitle={conversations.generateTitle}
-            titleConfigured={titleConfigured}
-            onOpenTitleSettings={openTitleSettings}
-            onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
-          />
-        )}
-        {page === "live" && conversations.sidebarOpen && (
+        <ModConversationSidebar
+          open={conversations.sidebarOpen}
+          page={page}
+          learningAvailable={features?.learning ?? false}
+          updateAvailable={integrations.updater.hasUnreadUpdate}
+          conversations={conversations.conversations}
+          activeId={conversations.activeConversation?.id}
+          selectedId={conversations.selectedConversation?.id}
+          width={conversations.sidebarWidth}
+          onPreviewWidth={previewSidebarWidth}
+          onWidthChange={conversations.setSidebarWidth}
+          onResizeStateChange={setSidebarResizing}
+          onToggle={toggleConversationSidebar}
+          onNew={createConversation}
+          onSelect={selectConversation}
+          onPageChange={handlePageChange}
+          onPageIntent={preloadPage}
+          onRename={conversations.renameConversation}
+          onIconChange={conversations.setConversationIcon}
+          onResetCustomization={conversations.resetConversationCustomization}
+          onDelete={conversations.deleteConversation}
+          onGenerateTitle={conversations.generateTitle}
+          titleConfigured={titleConfigured}
+          onOpenTitleSettings={openTitleSettings}
+          onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
+        />
+        {conversations.sidebarOpen && (
           <button
             className="sidebar-scrim"
             type="button"
@@ -342,15 +360,6 @@ export function DesktopShell({
               providerDefinitions={providers.catalog.providerDefinitions}
               controls={
                 <>
-                  <ModLiveToolbar
-                    settings={settings.value}
-                    onUpdateSettings={settings.update}
-                    conversationId={conversations.selectedConversation?.id ?? conversations.activeConversation?.id ?? null}
-                    onConversationSpeakersUpdated={() => {
-                      const cid = conversations.selectedConversation?.id ?? conversations.activeConversation?.id;
-                      if (cid) void subtitles.openConversation(cid);
-                    }}
-                  />
                   <PlayerHistoryControls
                     subtitles={conversations.selectedSubtitles}
                     useLiveHealth
@@ -374,8 +383,39 @@ export function DesktopShell({
                     onProximityChange={handleProximityChange}
                     onViewPriorityChange={handleViewPriorityChange}
                   />
+                  <ModTopCaptureControls
+                    running={runtime.health?.capture_requested ?? false}
+                    captureDisabled={!runtime.ready || capture.pending || (!runtime.health?.capture_requested && !capture.available)}
+                    captureReason={capture.unavailableReason}
+                    onCapture={() => void capture.toggleCapture()}
+                    networkCaptureVisible={capture.networkCaptureVisible}
+                    networkCaptureRunning={runtime.health?.network_capture_requested ?? false}
+                    networkCaptureDisabled={!runtime.ready || capture.networkPending || (!runtime.health?.network_capture_requested && !capture.networkAvailable)}
+                    onNetworkCapture={() => void capture.toggleNetworkCapture()}
+                    onVision={features?.visual_question_answering && settings.value?.vision.enabled && settings.value.vision.desktop_enabled ? openVision : undefined}
+                    visionDisabled={!runtime.ready || !runtime.capabilities.desktop?.screenshot.available}
+                  />
                 </>
               }
+            />
+          }
+          footer={
+            <ModBottomChatboxBar
+              draft={chatbox.draft}
+              preferredTarget={chatbox.preferredTarget}
+              preview={chatbox.preview}
+              busy={chatbox.busy}
+              feedback={chatbox.feedback}
+              translationStale={chatbox.translationStale}
+              settingsReady={settings.value !== null}
+              oscEnabled={settings.value?.osc.enabled ?? false}
+              unitextEnabled={settings.value?.unitext?.enabled ?? false}
+              languageCodes={providers.translationLanguageCodes}
+              allowCustomLanguage={providers.allowCustomTranslationLanguage}
+              onDraftChange={chatbox.setDraft}
+              onTranslate={chatbox.translate}
+              onSend={chatbox.send}
+              onBarExpandedChange={handleChatboxBarExpandedChange}
             />
           }
         >
@@ -520,6 +560,8 @@ export function DesktopShell({
                   onTestOsc={settings.testOsc}
                   onStartOnboarding={handleStartOnboarding}
                   updater={integrations.updater}
+                  activeConversationId={activeConversationId}
+                  onConversationSpeakersUpdated={handleConversationSpeakersUpdated}
                 />
               </Suspense>
             )}
@@ -550,65 +592,6 @@ export function DesktopShell({
         >
           <ChevronDown size={20} strokeWidth={2} />
         </button>
-      )}
-
-      <BottomDock
-        learningAvailable={features?.learning ?? false}
-        chatboxAvailable={settings.value !== null}
-        onVision={features?.visual_question_answering && settings.value?.vision.enabled && settings.value.vision.desktop_enabled ? openVision : undefined}
-        visionDisabled={!runtime.ready || !runtime.capabilities.desktop?.screenshot.available}
-        page={page}
-        running={runtime.health?.capture_requested ?? false}
-        captureDisabled={!runtime.ready || capture.pending || (!runtime.health?.capture_requested && !capture.available)}
-        captureReason={capture.unavailableReason}
-        networkCaptureVisible={capture.networkCaptureVisible}
-        networkCaptureRunning={runtime.health?.network_capture_requested ?? false}
-        networkCaptureDisabled={!runtime.ready || capture.networkPending || (!runtime.health?.network_capture_requested && !capture.networkAvailable)}
-        chatboxOpen={page === "live" && chatbox.open}
-        chatboxDisabled={!runtime.ready || settings.value === null}
-        chatboxButtonRef={chatboxButtonRef}
-        onPageChange={(next) => {
-          selection.clear();
-          if (next === "settings") {
-            setSettingsNavigation(null);
-            setSettingsInitialCategory("system");
-          }
-          setPage(next);
-        }}
-        onPageIntent={preloadPage}
-        updateAvailable={integrations.updater.hasUnreadUpdate}
-        onCompact={() => void compact.enterCompact()}
-        onChatbox={() => {
-          if (page !== "live") {
-            setPage("live");
-            openChatbox();
-            return;
-          }
-          if (chatbox.open) closeChatbox();
-          else openChatbox();
-        }}
-        onCapture={() => void capture.toggleCapture()}
-        onNetworkCapture={() => void capture.toggleNetworkCapture()}
-      />
-
-      {chatboxMounted && (
-        <ChatboxComposer
-          draft={chatbox.draft}
-          preferredTarget={chatbox.preferredTarget}
-          preview={chatbox.preview}
-          busy={chatbox.busy}
-          feedback={chatbox.feedback}
-          translationStale={chatbox.translationStale}
-          oscEnabled={settings.value?.osc.enabled ?? false}
-          unitextEnabled={settings.value?.unitext?.enabled ?? false}
-          languageCodes={providers.translationLanguageCodes}
-          allowCustomLanguage={providers.allowCustomTranslationLanguage}
-          closing={chatboxPresence.closing}
-          onDraftChange={chatbox.setDraft}
-          onTranslate={chatbox.translate}
-          onSend={chatbox.send}
-          onClose={closeChatbox}
-        />
       )}
 
       {!hidden && (

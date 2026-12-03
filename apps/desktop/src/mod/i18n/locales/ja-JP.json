@@ -1,6 +1,8 @@
 {
   "navigation": {
-    "speakers": "話者声紋・ワールド記録"
+    "speakers": "話者声紋・ワールド記録",
+    "speakersShort": "声紋ライブラリ",
+    "history": "会話履歴"
   },
   "speakers": {
     "title": "話者声紋・ワールド記録",
@@ -303,5 +305,20 @@
       "loadFailed": "現在のモジュール設定を読み込めませんでした。更新して再試行してください。",
       "saveFailed": "設定の保存に失敗したため元の値に戻しました。しばらくしてから再試行してください。"
     }
+  },
+  "modChatbox": {
+    "collapseBar": "Chatbox 入力欄を折りたたむ",
+    "expandBar": "Chatbox 入力欄を展開",
+    "outputDisabled": "先に設定で OSC または UniText を有効にしてください"
+  },
+  "modToolbarSettings": {
+    "title": "ライブ字幕・クイックツール",
+    "desc": "旧トップバーのクイック切替をここに集約し、ライブ画面をすっきり保ちます。",
+    "autoTranslateTitle": "自動翻訳",
+    "autoTranslateDesc": "新しい字幕を自動で翻訳します。オフでも各行の手動翻訳は利用できます。",
+    "displayModeTitle": "字幕の表示モード",
+    "displayModeDesc": "ライブ認識ドラフトの更新方式を切り替えます（スムーズ / 確定のみ / 即時）。",
+    "toolsTitle": "声紋エクスポート・OSC リレー・ゲーム OCR",
+    "toolsDesc": "下のボタンから各ツールパネルを開けます。状態確認は設定を開いた時のみ行われます。"
   }
 }

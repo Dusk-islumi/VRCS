@@ -2,9 +2,10 @@ import { useLayoutEffect, useRef } from "react";
 import type { ReactNode, RefObject, UIEventHandler } from "react";
 import type { Page } from "../app-types";
 
-export function WorkspaceFrame({ page, toolbar, scrollRef, onScroll, children }: {
+export function WorkspaceFrame({ page, toolbar, footer, scrollRef, onScroll, children }: {
   page: Page;
   toolbar?: ReactNode;
+  footer?: ReactNode;
   scrollRef: RefObject<HTMLDivElement | null>;
   onScroll: UIEventHandler<HTMLDivElement>;
   children: ReactNode;
@@ -26,5 +27,6 @@ export function WorkspaceFrame({ page, toolbar, scrollRef, onScroll, children }:
     <div key={page} className="app-scroll-region" ref={scrollRef} onScroll={onScroll}>
       <main className={`workspace workspace-${page}`}>{children}</main>
     </div>
+    {page === "live" && footer && <div className="workspace-footer">{footer}</div>}
   </div>;
 }

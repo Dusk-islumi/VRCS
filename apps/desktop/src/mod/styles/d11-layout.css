@@ -1,0 +1,457 @@
+/* VRCS-mod D11 main layout (dock removed, persistent sidebar nav, top capture button, fixed bottom chatbox) */
+
+/* Remove legacy bottom-dock clearance now that footer occupies its own flex track */
+.workspace {
+  padding-bottom: 40px;
+}
+.workspace-live {
+  padding-bottom: 28px;
+}
+.workspace-settings {
+  padding-bottom: 48px;
+}
+
+/* Always keep scroll-to-bottom safely centered above the fixed footer bar */
+.app-shell.sidebar-open {
+  --dock-sidebar-offset: calc(var(--conversation-sidebar-width, 268px) * 0.5 + 14px);
+}
+.app-shell.sidebar-collapsed {
+  --dock-sidebar-offset: 42px;
+}
+.app-shell .live-scroll-to-bottom {
+  bottom: calc(var(--mod-chatbox-footer-height, 24px) + 14px);
+}
+@media (max-width: 680px) {
+  .app-shell.sidebar-open {
+    --dock-sidebar-offset: 0px;
+  }
+}
+
+/* Titlebar compact mode button (left of minimize) */
+.window-actions .window-compact-button {
+  margin-right: 4px;
+  border-radius: 9px;
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+  cursor: pointer;
+}
+.window-actions .window-compact-button:hover {
+  color: var(--primary-ink);
+  background: var(--primary-softer);
+}
+.window-actions .window-compact-button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -1px;
+}
+
+/* Top bar primary capture button (sole prominent primary CTA, left of TopStatus capsule) */
+.mod-top-capture-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.mod-top-capture-frame {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--control-shadow);
+}
+.mod-top-capture-btn {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #ffffff;
+  background: var(--primary);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--primary) 38%, transparent);
+  cursor: pointer;
+  transition: background-color 140ms ease-out, box-shadow 140ms ease-out, transform 120ms ease-out, opacity 120ms ease-out;
+}
+.mod-top-capture-btn:hover:not(:disabled) {
+  background: var(--primary-hover);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--primary) 48%, transparent);
+}
+.mod-top-capture-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+.mod-top-capture-btn:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--primary) 36%, transparent);
+  outline-offset: 2px;
+}
+.mod-top-capture-btn.running {
+  background: var(--error);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--error) 36%, transparent);
+}
+.mod-top-capture-btn.running:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--error) 88%, #000000);
+}
+.mod-top-capture-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+.mod-top-secondary-btn {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--text-secondary);
+  background: var(--surface);
+  box-shadow: var(--control-shadow);
+  cursor: pointer;
+  transition: color 130ms ease-out, border-color 130ms ease-out, background-color 130ms ease-out, transform 120ms ease-out;
+}
+.mod-top-secondary-btn:hover:not(:disabled) {
+  color: var(--primary-ink);
+  border-color: var(--border-strong);
+  background: var(--surface-elevated);
+}
+.mod-top-secondary-btn.active {
+  color: var(--primary-ink);
+  border-color: var(--primary);
+  background: var(--primary-softer);
+}
+.mod-top-secondary-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Sidebar primary navigation + collapsible History parent + pinned Settings footer */
+.mod-sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+  flex: 0 0 auto;
+}
+.mod-sidebar-nav-item {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+  transition: color 130ms ease-out, background-color 130ms ease-out, transform 120ms ease-out;
+}
+.mod-sidebar-nav-item > svg,
+.mod-sidebar-nav-item-main > svg {
+  flex: 0 0 auto;
+  color: var(--text-quiet);
+  transition: color 130ms ease-out;
+}
+.mod-sidebar-nav-item > span,
+.mod-sidebar-nav-item-main > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mod-sidebar-nav-item:focus-visible {
+  outline: 3px solid rgba(116, 214, 255, 0.18);
+  outline-offset: -1px;
+}
+.mod-sidebar-nav-item:active {
+  transform: scale(0.98);
+}
+.mod-sidebar-nav-item.active {
+  color: var(--primary-ink);
+  background: var(--primary-softer);
+  box-shadow: inset 0 0 0 1px rgba(116, 214, 255, 0.16);
+}
+.mod-sidebar-nav-item.active > svg,
+.mod-sidebar-nav-item.active .mod-sidebar-nav-item-main > svg {
+  color: var(--primary-ink);
+}
+@media (hover: hover) {
+  .mod-sidebar-nav-item:hover {
+    color: var(--text);
+    background: var(--surface-hover, var(--surface-subtle));
+  }
+  .mod-sidebar-nav-item:hover > svg,
+  .mod-sidebar-nav-item:hover .mod-sidebar-nav-item-main > svg {
+    color: var(--text);
+  }
+  .mod-sidebar-nav-item.active:hover {
+    color: var(--primary-ink);
+    background: var(--primary-soft);
+  }
+}
+.mod-sidebar-history-toggle {
+  justify-content: space-between;
+  margin-top: 2px;
+}
+.mod-sidebar-nav-item-main {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+.mod-sidebar-history-chevron {
+  flex: 0 0 auto;
+  color: var(--text-quiet);
+  transition: transform 150ms ease-out;
+}
+.mod-sidebar-history-chevron.collapsed {
+  transform: rotate(-90deg);
+}
+
+/* Keep sidebar list flex: 1 so bottom footer always pins to bottom */
+.conversation-sidebar > .conversation-sidebar-list {
+  flex: 1 1 auto;
+  margin-top: 10px;
+}
+
+.mod-sidebar-footer {
+  flex: 0 0 auto;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.mod-sidebar-settings-button {
+  justify-content: flex-start;
+}
+.mod-sidebar-update-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-softer);
+}
+
+/* Collapsed sidebar nav rail + pinned settings footer */
+.mod-collapsed-nav-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.mod-collapsed-nav-btn {
+  position: relative;
+}
+.mod-collapsed-nav-btn.active {
+  color: var(--primary-ink);
+  background: var(--primary-softer);
+  box-shadow: inset 0 0 0 1px rgba(116, 214, 255, 0.16);
+}
+.mod-collapsed-sidebar-footer {
+  display: flex;
+  width: 100%;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.mod-collapsed-sidebar-footer .mod-sidebar-update-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  margin-left: 0;
+  border: 1px solid var(--surface-elevated);
+  box-shadow: none;
+}
+
+/* Fixed non-floating collapsible Chatbox footer bar */
+.workspace-footer {
+  position: relative;
+  z-index: 35;
+  flex: 0 0 auto;
+  width: 100%;
+  padding: 0 24px 12px;
+  background: var(--canvas);
+}
+@media (max-width: 860px) {
+  .workspace-footer {
+    padding-inline: 20px;
+  }
+}
+
+.mod-chatbox-bar-wrap {
+  position: relative;
+  display: flex;
+  width: min(860px, 100%);
+  margin: 0 auto;
+  flex-direction: column;
+  align-items: center;
+}
+
+.mod-chatbox-bar-collapsed {
+  display: flex;
+  width: 100%;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.mod-chatbox-bar-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  color: var(--text-quiet);
+  background: var(--surface);
+  cursor: pointer;
+  transition: color 130ms ease-out, border-color 130ms ease-out, background-color 130ms ease-out, transform 120ms ease-out;
+}
+.mod-chatbox-bar-toggle:hover {
+  color: var(--primary-ink);
+  border-color: var(--border-strong);
+  background: var(--surface-elevated);
+}
+.mod-chatbox-bar-toggle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.mod-chatbox-bar-expand-pill {
+  min-width: 68px;
+  height: 24px;
+  padding: 0 14px;
+  border-radius: 999px;
+  box-shadow: var(--control-shadow);
+}
+
+.mod-chatbox-bar-collapse-tab {
+  width: 48px;
+  height: 18px;
+  margin-bottom: -1px;
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  background: var(--surface-elevated);
+  position: relative;
+  z-index: 2;
+}
+
+.mod-chatbox-bar {
+  container-type: inline-size;
+  container-name: chatbox-composer;
+  display: grid;
+  width: 100%;
+  gap: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-elevated);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+.mod-chatbox-bar .chatbox-details {
+  max-height: min(320px, 42vh);
+}
+
+.mod-chatbox-bar .chatbox-quick-input.is-output-disabled {
+  border-color: var(--border);
+  background: var(--surface-subtle);
+  box-shadow: none;
+  opacity: 0.78;
+}
+.mod-chatbox-bar .chatbox-quick-input.is-output-disabled:focus-within {
+  border-color: var(--border-strong);
+  background: var(--surface-subtle);
+  box-shadow: none;
+}
+.mod-chatbox-bar .chatbox-quick-input.is-output-disabled textarea {
+  color: var(--text-quiet);
+}
+.mod-chatbox-bar .chatbox-quick-input.is-output-disabled textarea::placeholder {
+  color: var(--text-quiet);
+  opacity: 0.9;
+}
+
+.mod-chatbox-bar .chatbox-send-button.is-output-disabled {
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+.mod-chatbox-bar .chatbox-send-button.is-output-disabled:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--border-strong);
+}
+
+.mod-chatbox-bar .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ModToolbarSettingsCard inside SystemSettingsSection */
+.mod-toolbar-settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mod-toolbar-settings-desc {
+  margin: -4px 0 2px;
+  color: var(--text-quiet);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.mod-toolbar-settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.mod-toolbar-settings-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.mod-toolbar-settings-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.mod-toolbar-settings-copy small {
+  font-size: 12px;
+  color: var(--text-quiet);
+  line-height: 1.45;
+}
+.mod-toolbar-settings-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.mod-toolbar-settings-card .game-ocr-popover {
+  left: 0;
+  right: auto;
+}

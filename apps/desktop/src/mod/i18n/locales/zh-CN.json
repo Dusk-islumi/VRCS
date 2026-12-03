@@ -1,6 +1,8 @@
 {
   "navigation": {
-    "speakers": "人物声纹与场景档案"
+    "speakers": "人物声纹与场景档案",
+    "speakersShort": "声纹库",
+    "history": "历史对话"
   },
   "speakers": {
     "title": "人物声纹与场景档案",
@@ -303,5 +305,20 @@
       "loadFailed": "无法读取当前模块设置，请刷新重试。",
       "saveFailed": "设置保存失败，已恢复原值，请稍后重试。"
     }
+  },
+  "modChatbox": {
+    "collapseBar": "收起 Chatbox 输入栏",
+    "expandBar": "展开 Chatbox 输入栏",
+    "outputDisabled": "请先在设置中启用 OSC 或 UniText"
+  },
+  "modToolbarSettings": {
+    "title": "实时字幕与快捷工具",
+    "desc": "原顶栏快捷开关已统一收拢至此，实时页面更简洁、零额外后台轮询。",
+    "autoTranslateTitle": "自动翻译",
+    "autoTranslateDesc": "实时自动翻译新字幕；关闭后仍可对单句手动点击翻译。",
+    "displayModeTitle": "字幕显示节奏",
+    "displayModeDesc": "调整实时识别草稿的刷新节奏（平滑防抖 / 稳态成句 / 极速逐字）。",
+    "toolsTitle": "声纹导出 · OSC 同传 · 游戏字幕 OCR",
+    "toolsDesc": "点击下方按钮可展开对应配置面板，仅在打开设置页时按需检查状态。"
   }
 }

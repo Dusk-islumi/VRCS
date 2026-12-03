@@ -30,6 +30,7 @@ import type { AppUpdaterState } from "../../updates/useAppUpdater";
 import { ConversationTitleSettingsSection } from "./ConversationTitleSettingsSection";
 import { DebugSettingsSection } from "./DebugSettingsSection";
 import { CapabilityNotice, usePlatformCapabilities } from "../../core-client/capabilities";
+import { ModToolbarSettingsCard } from "../../mod/shell/ModToolbarSettingsCard";
 
 export function SystemSettingsSection({
   desktopPreferences,
@@ -50,6 +51,8 @@ export function SystemSettingsSection({
   transcriptionRunning = false,
   profiles,
   debugRows,
+  activeConversationId,
+  onConversationSpeakersUpdated,
 }: {
   desktopPreferences: DesktopPreferences;
   desktopPreferencesReady: boolean;
@@ -69,6 +72,8 @@ export function SystemSettingsSection({
   transcriptionRunning?: boolean;
   profiles: ApiProfileView[];
   debugRows: DebugRow[];
+  activeConversationId?: string | null;
+  onConversationSpeakersUpdated?: () => void;
 }) {
   const { t } = useTranslation();
   const { core, desktop } = usePlatformCapabilities();
@@ -302,6 +307,7 @@ export function SystemSettingsSection({
             </button>
           </div>
         </section>
+        <ModToolbarSettingsCard draft={draft} applySettings={applySettings} conversationId={activeConversationId} onConversationSpeakersUpdated={onConversationSpeakersUpdated} />
         <ConversationTitleSettingsSection config={draft.conversation_titles} profiles={profiles}
           onChange={(patch) => applySettings((current) => ({
             ...current, conversation_titles: { ...current.conversation_titles, ...patch },

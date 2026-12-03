@@ -1,6 +1,8 @@
 {
   "navigation": {
-    "speakers": "人物聲紋與場景檔案"
+    "speakers": "人物聲紋與場景檔案",
+    "speakersShort": "聲紋庫",
+    "history": "歷史對話"
   },
   "speakers": {
     "title": "人物聲紋與場景檔案",
@@ -303,5 +305,20 @@
       "loadFailed": "無法讀取目前模組設定，請重新整理後重試。",
       "saveFailed": "設定儲存失敗，已恢復原值，請稍後重試。"
     }
+  },
+  "modChatbox": {
+    "collapseBar": "收起 Chatbox 輸入欄",
+    "expandBar": "展開 Chatbox 輸入欄",
+    "outputDisabled": "請先在設定中啟用 OSC 或 UniText"
+  },
+  "modToolbarSettings": {
+    "title": "即時字幕與快捷工具",
+    "desc": "原頂欄快捷開關已統一收攏至此，即時頁面更簡潔、零額外背景輪詢。",
+    "autoTranslateTitle": "自動翻譯",
+    "autoTranslateDesc": "即時自動翻譯新字幕；關閉後仍可對單句手動點擊翻譯。",
+    "displayModeTitle": "字幕顯示節奏",
+    "displayModeDesc": "調整即時辨識草稿的更新節奏（平滑防抖 / 穩態成句 / 極速逐字）。",
+    "toolsTitle": "聲紋匯出 · OSC 同傳 · 遊戲字幕 OCR",
+    "toolsDesc": "點擊下方按鈕可展開對應設定面板，僅在開啟設定頁時按需檢查狀態。"
   }
 }

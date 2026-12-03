@@ -62,19 +62,8 @@ function dataUrlToBlobUrl(dataUrl: string): string {
   return URL.createObjectURL(new Blob([bytes], { type: mimeMatch[1] }));
 }
 
-export function LiveModToolbarControls({
-  translationMode,
-  onToggleTranslation,
-  conversationId,
-  onConversationSpeakersUpdated,
-}: {
-  translationMode?: "disabled" | "manual" | "automatic";
-  onToggleTranslation?: () => void;
-  conversationId?: string | null;
-  onConversationSpeakersUpdated?: () => void;
-} = {}) {
+export function GameOcrRaceControl() {
   const { t } = useTranslation();
-  const [displayMode, setDisplayMode] = useLiveDisplayMode();
   const [open, setOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [status, setStatus] = useState<GameOcrStatus | null>(null);
@@ -141,12 +130,6 @@ export function LiveModToolbarControls({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [modalOpen]);
-
-  const cycleDisplayMode = () => {
-    const idx = MODE_ORDER.indexOf(displayMode);
-    const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
-    setDisplayMode(next);
-  };
 
   const handleToggleOcr = async () => {
     setBusy(true);
@@ -296,189 +279,160 @@ export function LiveModToolbarControls({
     : t("gameOcr.primaryAuto");
   const pxW = preview ? Math.round(draftRegion.width * preview.width) : 0;
   const pxH = preview ? Math.round(draftRegion.height * preview.height) : 0;
-  const autoTranslateOn = translationMode === "automatic";
 
   return (
-    <div className="live-mod-controls" ref={wrapRef}>
-      {onToggleTranslation && (
-        <button
-          type="button"
-          className={`live-mod-pill ${autoTranslateOn ? "active" : ""}`}
-          data-tooltip={t(autoTranslateOn ? "gameOcr.quickTranslateOnTip" : "gameOcr.quickTranslateOffTip")}
-          onClick={onToggleTranslation}
-        >
-          <Languages size={13} />
-          <span>{t(autoTranslateOn ? "gameOcr.quickTranslateOn" : "gameOcr.quickTranslateOff")}</span>
-        </button>
-      )}
-      <LiveConversationAudioControl
-        conversationId={conversationId}
-        onConversationUpdated={onConversationSpeakersUpdated}
-      />
-      <LiveOscRelayControl />
+    <div className="game-ocr-popover-wrap" ref={wrapRef}>
       <button
         type="button"
-        className={`live-mod-pill ${displayMode !== "instant" ? "active" : ""}`}
-        data-tooltip={t(`live.displayMode.${displayMode}Tip`)}
-        onClick={cycleDisplayMode}
+        className={`live-mod-pill ${status?.running ? "active" : ""}`}
+        data-tooltip={t("gameOcr.tooltip")}
+        onClick={() => {
+          setOpen((v) => !v);
+          void refreshStatus();
+        }}
       >
-        <Sparkles size={13} />
-        <span>{t(`live.displayMode.${displayMode}`)}</span>
+        {status?.running ? <span className="pill-dot" aria-hidden="true" /> : <ScanText size={13} />}
+        <span>
+          {t("gameOcr.pill")}
+          {status?.running && status.ocr_wins > 0 ? ` · ${status.ocr_wins}` : ""}
+        </span>
       </button>
 
-      <div className="game-ocr-popover-wrap">
-        <button
-          type="button"
-          className={`live-mod-pill ${status?.running ? "active" : ""}`}
-          data-tooltip={t("gameOcr.tooltip")}
-          onClick={() => {
-            setOpen((v) => !v);
-            void refreshStatus();
-          }}
-        >
-          {status?.running ? <span className="pill-dot" aria-hidden="true" /> : <ScanText size={13} />}
-          <span>
-            {t("gameOcr.pill")}
-            {status?.running && status.ocr_wins > 0 ? ` · ${status.ocr_wins}` : ""}
-          </span>
-        </button>
+      {open && (
+        <div className="game-ocr-popover" role="dialog" aria-label={t("gameOcr.title")}>
+          <div className="game-ocr-popover-head">
+            <strong><ScanText size={15} /> {t("gameOcr.title")}</strong>
+            <button type="button" className="secondary-button" onClick={() => setOpen(false)}>
+              <X size={13} />
+            </button>
+          </div>
+          <p className="game-ocr-popover-desc">{t("gameOcr.desc")}</p>
 
-        {open && (
-          <div className="game-ocr-popover" role="dialog" aria-label={t("gameOcr.title")}>
-            <div className="game-ocr-popover-head">
-              <strong><ScanText size={15} /> {t("gameOcr.title")}</strong>
-              <button type="button" className="secondary-button" onClick={() => setOpen(false)}>
-                <X size={13} />
-              </button>
-            </div>
-            <p className="game-ocr-popover-desc">{t("gameOcr.desc")}</p>
-
-            {status && !status.ocr_model_ready && (
-              <div className="game-ocr-row">
-                <button
-                  type="button"
-                  className="primary-button"
-                  disabled={busy}
-                  onClick={() => void handleDownloadModel()}
-                >
-                  <Download size={13} />
-                  {t("gameOcr.downloadModel")}
-                </button>
-              </div>
-            )}
-
+          {status && !status.ocr_model_ready && (
             <div className="game-ocr-row">
               <button
                 type="button"
-                className={status?.running ? "secondary-button" : "primary-button"}
-                disabled={busy || !status?.ocr_model_ready}
-                onClick={() => void handleToggleOcr()}
-              >
-                {status?.running ? <Square size={13} /> : <Play size={13} />}
-                {status?.running ? t("gameOcr.stop") : t("gameOcr.start")}
-              </button>
-              <button
-                type="button"
-                className="secondary-button"
-                disabled={busy || capturing}
-                onClick={() => void captureMonitorPreview(status?.config.monitor_index ?? null, false)}
-              >
-                <Camera size={13} />
-                {capturing ? t("gameOcr.capturing") : t("gameOcr.pickRegion")}
-              </button>
-              <button
-                type="button"
-                className="secondary-button"
-                disabled={busy || !status?.ocr_model_ready}
-                onClick={() => void handleFullScreenFallback()}
-              >
-                <Eye size={13} />
-                {t("gameOcr.fullScreenScan")}
-              </button>
-            </div>
-
-            <div className="game-ocr-region-summary">
-              <Monitor size={13} />
-              <span>
-                {savedMonitorLabel} · {Math.round(activeRegion.x * 100)}%,{Math.round(activeRegion.y * 100)}% ({Math.round(activeRegion.width * 100)}%×{Math.round(activeRegion.height * 100)}%)
-              </span>
-            </div>
-
-            <div className="game-ocr-mode-tabs" role="group" aria-label={t("gameOcr.modeHint")}>
-              <button
-                type="button"
-                className={`speaker-chip ${trackingMode === "fixed_hud" ? "active" : ""}`}
+                className="primary-button"
                 disabled={busy}
-                onClick={() => void handleTrackingMode("fixed_hud")}
+                onClick={() => void handleDownloadModel()}
               >
-                <Monitor size={12} />
-                {t("gameOcr.modeFixed")}
+                <Download size={13} />
+                {t("gameOcr.downloadModel")}
               </button>
+            </div>
+          )}
+
+          <div className="game-ocr-row">
+            <button
+              type="button"
+              className={status?.running ? "secondary-button" : "primary-button"}
+              disabled={busy || !status?.ocr_model_ready}
+              onClick={() => void handleToggleOcr()}
+            >
+              {status?.running ? <Square size={13} /> : <Play size={13} />}
+              {status?.running ? t("gameOcr.stop") : t("gameOcr.start")}
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={busy || capturing}
+              onClick={() => void captureMonitorPreview(status?.config.monitor_index ?? null, false)}
+            >
+              <Camera size={13} />
+              {capturing ? t("gameOcr.capturing") : t("gameOcr.pickRegion")}
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={busy || !status?.ocr_model_ready}
+              onClick={() => void handleFullScreenFallback()}
+            >
+              <Eye size={13} />
+              {t("gameOcr.fullScreenScan")}
+            </button>
+          </div>
+
+          <div className="game-ocr-region-summary">
+            <Monitor size={13} />
+            <span>
+              {savedMonitorLabel} · {Math.round(activeRegion.x * 100)}%,{Math.round(activeRegion.y * 100)}% ({Math.round(activeRegion.width * 100)}%×{Math.round(activeRegion.height * 100)}%)
+            </span>
+          </div>
+
+          <div className="game-ocr-mode-tabs" role="group" aria-label={t("gameOcr.modeHint")}>
+            <button
+              type="button"
+              className={`speaker-chip ${trackingMode === "fixed_hud" ? "active" : ""}`}
+              disabled={busy}
+              onClick={() => void handleTrackingMode("fixed_hud")}
+            >
+              <Monitor size={12} />
+              {t("gameOcr.modeFixed")}
+            </button>
+            <button
+              type="button"
+              className={`speaker-chip ${trackingMode === "auto_track" ? "active" : ""}`}
+              disabled={busy}
+              onClick={() => void handleTrackingMode("auto_track")}
+            >
+              <Compass size={12} />
+              {t("gameOcr.modeAutoTrack")}
+            </button>
+          </div>
+          <p className="game-ocr-popover-desc">{t("gameOcr.modeHint")}</p>
+
+          <div className="game-ocr-row">
+            {REGION_PRESETS.map((preset) => (
               <button
+                key={preset.key}
                 type="button"
-                className={`speaker-chip ${trackingMode === "auto_track" ? "active" : ""}`}
-                disabled={busy}
-                onClick={() => void handleTrackingMode("auto_track")}
+                className="speaker-chip"
+                onClick={() => void applyRegionConfig(preset.region)}
               >
-                <Compass size={12} />
-                {t("gameOcr.modeAutoTrack")}
+                {t(`gameOcr.presets.${preset.key}`)}
               </button>
-            </div>
-            <p className="game-ocr-popover-desc">{t("gameOcr.modeHint")}</p>
-
-            <div className="game-ocr-row">
-              {REGION_PRESETS.map((preset) => (
-                <button
-                  key={preset.key}
-                  type="button"
-                  className="speaker-chip"
-                  onClick={() => void applyRegionConfig(preset.region)}
-                >
-                  {t(`gameOcr.presets.${preset.key}`)}
-                </button>
-              ))}
-              {status && (
-                <select
-                  className="timeline-reassign"
-                  value={status.config.poll_interval_ms}
-                  onChange={(e) => void applyPollMs(Number(e.target.value))}
-                >
-                  <option value={200}>200ms</option>
-                  <option value={300}>300ms</option>
-                  <option value={500}>500ms</option>
-                  <option value={800}>800ms</option>
-                </select>
-              )}
-            </div>
-
+            ))}
             {status && (
-              <div className="game-ocr-stats">
-                <div className="game-ocr-stat-card">
-                  <span>{t("gameOcr.statOcrWins")}</span>
-                  <strong>{status.ocr_wins}</strong>
-                </div>
-                <div className="game-ocr-stat-card">
-                  <span>{t("gameOcr.statDedup")}</span>
-                  <strong>{status.dedup_suppressed}</strong>
-                </div>
-                <div className="game-ocr-stat-card">
-                  <span>{t("gameOcr.statLatency")}</span>
-                  <strong>{status.last_ocr_ms !== null ? `${status.last_ocr_ms}ms` : "—"}</strong>
-                </div>
-              </div>
-            )}
-
-            {status?.last_text && (
-              <div className="game-ocr-last-line" title={status.last_text}>
-                OCR: {status.last_text}
-              </div>
-            )}
-            {(feedback || status?.last_error) && (
-              <div className="game-ocr-last-line">{feedback ?? status?.last_error}</div>
+              <select
+                className="timeline-reassign"
+                value={status.config.poll_interval_ms}
+                onChange={(e) => void applyPollMs(Number(e.target.value))}
+              >
+                <option value={200}>200ms</option>
+                <option value={300}>300ms</option>
+                <option value={500}>500ms</option>
+                <option value={800}>800ms</option>
+              </select>
             )}
           </div>
-        )}
-      </div>
+
+          {status && (
+            <div className="game-ocr-stats">
+              <div className="game-ocr-stat-card">
+                <span>{t("gameOcr.statOcrWins")}</span>
+                <strong>{status.ocr_wins}</strong>
+              </div>
+              <div className="game-ocr-stat-card">
+                <span>{t("gameOcr.statDedup")}</span>
+                <strong>{status.dedup_suppressed}</strong>
+              </div>
+              <div className="game-ocr-stat-card">
+                <span>{t("gameOcr.statLatency")}</span>
+                <strong>{status.last_ocr_ms !== null ? `${status.last_ocr_ms}ms` : "—"}</strong>
+              </div>
+            </div>
+          )}
+
+          {status?.last_text && (
+            <div className="game-ocr-last-line" title={status.last_text}>
+              OCR: {status.last_text}
+            </div>
+          )}
+          {(feedback || status?.last_error) && (
+            <div className="game-ocr-last-line">{feedback ?? status?.last_error}</div>
+          )}
+        </div>
+      )}
 
       {modalOpen && preview && createPortal(
         <div
@@ -650,6 +604,58 @@ export function LiveModToolbarControls({
         </div>,
         document.body,
       )}
+    </div>
+  );
+}
+
+export function LiveModToolbarControls({
+  translationMode,
+  onToggleTranslation,
+  conversationId,
+  onConversationSpeakersUpdated,
+}: {
+  translationMode?: "disabled" | "manual" | "automatic";
+  onToggleTranslation?: () => void;
+  conversationId?: string | null;
+  onConversationSpeakersUpdated?: () => void;
+} = {}) {
+  const { t } = useTranslation();
+  const [displayMode, setDisplayMode] = useLiveDisplayMode();
+  const cycleDisplayMode = () => {
+    const idx = MODE_ORDER.indexOf(displayMode);
+    const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
+    setDisplayMode(next);
+  };
+  const autoTranslateOn = translationMode === "automatic";
+
+  return (
+    <div className="live-mod-controls">
+      {onToggleTranslation && (
+        <button
+          type="button"
+          className={`live-mod-pill ${autoTranslateOn ? "active" : ""}`}
+          data-tooltip={t(autoTranslateOn ? "gameOcr.quickTranslateOnTip" : "gameOcr.quickTranslateOffTip")}
+          onClick={onToggleTranslation}
+        >
+          <Languages size={13} />
+          <span>{t(autoTranslateOn ? "gameOcr.quickTranslateOn" : "gameOcr.quickTranslateOff")}</span>
+        </button>
+      )}
+      <LiveConversationAudioControl
+        conversationId={conversationId}
+        onConversationUpdated={onConversationSpeakersUpdated}
+      />
+      <LiveOscRelayControl />
+      <button
+        type="button"
+        className={`live-mod-pill ${displayMode !== "instant" ? "active" : ""}`}
+        data-tooltip={t(`live.displayMode.${displayMode}Tip`)}
+        onClick={cycleDisplayMode}
+      >
+        <Sparkles size={13} />
+        <span>{t(`live.displayMode.${displayMode}`)}</span>
+      </button>
+      <GameOcrRaceControl />
     </div>
   );
 }

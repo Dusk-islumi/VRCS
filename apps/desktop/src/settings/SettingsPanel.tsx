@@ -60,6 +60,8 @@ export function SettingsPanel({
   onTestOsc,
   onStartOnboarding,
   updater,
+  activeConversationId,
+  onConversationSpeakersUpdated,
 }: {
   initialCategory?: SettingsCategory;
   navigationTarget?: {
@@ -93,6 +95,8 @@ export function SettingsPanel({
   onTestOsc: () => Promise<void>;
   onStartOnboarding: () => void;
   updater: AppUpdaterState;
+  activeConversationId?: string | null;
+  onConversationSpeakersUpdated?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const capabilities = usePlatformCapabilities();
@@ -209,6 +213,8 @@ export function SettingsPanel({
           transcriptionRunning={health?.capture_requested ?? false}
           profiles={apiProfileCatalog.profiles}
           debugRows={debugRows}
+          activeConversationId={activeConversationId}
+          onConversationSpeakersUpdated={onConversationSpeakersUpdated}
         />
       )}
 

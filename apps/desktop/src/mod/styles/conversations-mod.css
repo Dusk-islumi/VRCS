@@ -17,7 +17,8 @@
   color: var(--text);
   background: var(--surface-elevated, var(--surface));
   box-shadow: var(--overlay-shadow, 0 14px 36px rgba(15, 23, 42, 0.18));
-  pointer-events: none;
+  pointer-events: auto;
+  overscroll-behavior: contain;
   animation: vrcs-menu-pop-in 120ms ease-out;
 }
 .mod-hover-section {
@@ -40,10 +41,7 @@
   font-size: 12px;
   line-height: 1.55;
   white-space: pre-line;
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-line-clamp: 5;
-  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
 }
 .mod-hover-summary.muted,
 .mod-hover-empty {
