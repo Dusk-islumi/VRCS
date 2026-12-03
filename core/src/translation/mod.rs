@@ -349,6 +349,12 @@ impl TranslationService {
         else {
             return false;
         };
+        if crate::mod_ext::translation::is_qwen_mt_adapter(
+            resolved.service.adapter,
+            &target_config.model,
+        ) {
+            return false;
+        }
         matches!(
             resolved.service.adapter,
             ServiceAdapter::OpenAiResponses

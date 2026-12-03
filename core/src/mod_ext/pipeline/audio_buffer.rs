@@ -45,6 +45,10 @@ impl UtteranceAudioBuffer {
         self.committed_audio.push_back(buf);
     }
 
+    pub(crate) fn clear_active(&mut self) {
+        self.utterance_audio.clear();
+    }
+
     pub(crate) fn take(&mut self) -> Option<(Vec<f32>, u32)> {
         if let Some(buf) = self.committed_audio.pop_front()
             && !buf.is_empty()
@@ -97,6 +101,24 @@ mod tests {
             taken.push(samples[0]);
         }
         assert_eq!(taken, vec![2.0, 3.0, 4.0, 5.0, 100.0]);
+        assert!(buf.take().is_none());
+    }
+
+    #[test]
+    fn clear_active_discards_trailing_silence_without_touching_committed_queue() {
+        let mut buf = UtteranceAudioBuffer::new(16_000);
+        // Queue a committed utterance first
+        buf.push(&[0.5, 0.6]);
+        buf.commit(true);
+        // Simulate ServerVad hangover trailing silence pushed into active buffer
+        buf.push(&[0.0, 0.0, 0.0]);
+        buf.clear_active();
+        // Push next real utterance
+        buf.push(&[0.9]);
+
+        // Committed utterance stays intact, trailing silence was discarded, next utterance is clean
+        assert_eq!(buf.take(), Some((vec![0.5, 0.6], 16_000)));
+        assert_eq!(buf.take(), Some((vec![0.9], 16_000)));
         assert!(buf.take().is_none());
     }
 }

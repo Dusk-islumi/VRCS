@@ -269,3 +269,46 @@ pub(crate) fn prompt_preview(
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::config::{ApiProfile, TranslationBackend, TranslationTargetConfig};
+    use crate::providers::{ALIBABA_PROVIDER, CAPABILITY_TEXT_TRANSLATION};
+    use crate::translation::TranslationService;
+
+    #[test]
+    fn supports_ocr_batch_excludes_qwen_mt_and_allows_regular_dashscope_llm() {
+        let profile = ApiProfile {
+            id: "dashscope-1".into(),
+            name: "DashScope".into(),
+            provider: ALIBABA_PROVIDER.into(),
+            enabled_capabilities: vec![CAPABILITY_TEXT_TRANSLATION.into()],
+            ..ApiProfile::default()
+        };
+        let profiles = [profile];
+
+        let qwen_mt_target = TranslationTargetConfig {
+            target_language: "zh-Hans".into(),
+            backend: TranslationBackend::Api,
+            profile_id: Some("dashscope-1".into()),
+            model: "qwen-mt-flash".into(),
+            ..TranslationTargetConfig::new("zh-Hans")
+        };
+        assert!(!TranslationService::supports_ocr_batch(
+            &qwen_mt_target,
+            &profiles
+        ));
+
+        let qwen_plus_target = TranslationTargetConfig {
+            target_language: "zh-Hans".into(),
+            backend: TranslationBackend::Api,
+            profile_id: Some("dashscope-1".into()),
+            model: "qwen-plus".into(),
+            ..TranslationTargetConfig::new("zh-Hans")
+        };
+        assert!(TranslationService::supports_ocr_batch(
+            &qwen_plus_target,
+            &profiles
+        ));
+    }
+}

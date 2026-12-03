@@ -562,7 +562,11 @@ fn reduce_pipeline_event(state: &mut PipelineState, event: PipelineEvent) -> Vec
                 SegmentationMode::LocalCommit => {
                     vec![PipelineEffect::CommitCloud { has_segment }]
                 }
-                SegmentationMode::ServerVad | SegmentationMode::Continuous => Vec::new(),
+                SegmentationMode::ServerVad => {
+                    state.audio_buffer.clear_active();
+                    Vec::new()
+                }
+                SegmentationMode::Continuous => Vec::new(),
             }
         }
         PipelineEvent::CloudCommitted(Some(utterance_id)) => {
@@ -1832,5 +1836,29 @@ mod tests {
         assert!(!stopping.is_finished());
         release_tx.send(()).unwrap();
         stopping.await.unwrap();
+    }
+
+    #[test]
+    fn server_vad_segment_end_clears_hangover_silence_without_polluting_next_utterance() {
+        let mut state = PipelineState::new(16_000);
+        // Utterance 1 speech captured and consumed on Final
+        state.audio_buffer.push(&[0.25, 0.35]);
+        assert_eq!(state.audio_buffer.take(), Some((vec![0.25, 0.35], 16_000)));
+
+        // Trailing hangover silence pushed after Final before ServerHangover ends
+        state.audio_buffer.push(&[0.0, 0.0, 0.0]);
+        let effects = reduce_pipeline_event(
+            &mut state,
+            PipelineEvent::SegmentEnded {
+                has_segment: false,
+                segmentation_mode: SegmentationMode::ServerVad,
+            },
+        );
+        assert!(effects.is_empty());
+        assert!(state.audio_buffer.take().is_none());
+
+        // Next real utterance starts cleanly with zero trailing silence prefix
+        state.audio_buffer.push(&[0.75]);
+        assert_eq!(state.audio_buffer.take(), Some((vec![0.75], 16_000)));
     }
 }
