@@ -3,14 +3,17 @@
 Two test layers:
   1. Pure unit tests (no disk models required, always executed):
      - Dynamic max_decoding_length curves for OPUS-MT (cap 128) and NLLB-200 (cap 192)
-     - OpusMtTranslator.translate decode args (no_repeat_ngram_size, repetition_penalty, max_decoding_length)
-     - NllbCt2Translator.translate invariants (src_flores + '</s>', target_prefix=[[tgt_flores]], disable_unk)
+     - OpusMtTranslator.translate decode args (no_repeat_ngram_size, dynamic max_decoding_length, no repetition_penalty)
+     - NllbCt2Translator.translate invariants (src_flores + '</s>', target_prefix=[[tgt_flores]], no disable_unk)
      - decode_nllb_hypothesis unknown-token / FLORES-code stripping & orphan leading punctuation cleanup
-     - Pure punctuation passthrough vs real short-word non-skipping guarantees
+     - Pure punctuation passthrough vs real short-word/numeric non-skipping guarantees
      - 2-gram repetition detector sanity checks
   2. Real-model integration tests (auto-run when disk models & ctranslate2/sentencepiece exist):
      - Full corpus from evidence/short-input-diag.txt (OPUS A/B + NLLB C/D)
      - Full sentences from evidence/opus-diag.txt and evidence/nllb-diag.txt
+     - 45-65 token multi-clause English long sentences (no tail truncation vs no-penalty baseline)
+     - Normal reduplications (wait wait, very good very good, bye bye, good good)
+     - NLLB emoji sentence (zero U+2047 and no filler repetition after removing disable_unk)
      - Exhaustive check of all CT2 shared_vocabulary tokens unknown to SentencePiece
 """
 
@@ -47,6 +50,43 @@ OPUS_FULL_SENTENCES: list[str] = [
     "Nice avatar! Wait, where did everyone go?",
     "Hold on, my headset battery is almost dead.",
 ]
+
+# 45-65 token multi-clause sentences with required trailing-clause keywords (guards against tail truncation)
+OPUS_LONG_MULTI_CLAUSE_SENTENCES: list[tuple[str, tuple[str, ...]]] = [
+    (
+        "The quick brown fox jumps over the lazy dog, and then the dog wakes up and chases the fox "
+        "around the garden until they both get tired and fall asleep under the big oak tree at the "
+        "edge of the field, where the birds are singing and the wind is blowing gently through the leaves.",
+        ("鸟", "风", "叶"),
+    ),
+    (
+        "The restaurant we went to last night was really crowded, and we had to wait for almost an hour "
+        "before we got a table, but the food was so good that none of us complained, and we all agreed "
+        "that we would come back again next month with more friends.",
+        ("同意", "下个月", "朋友"),
+    ),
+    (
+        "Before you update your avatar package for the weekend event, please make sure you back up the "
+        "entire project folder to another drive, because last time a shader conflict broke all of the "
+        "facial expressions and we had to rebuild the controller from scratch late at night.",
+        ("深夜", "重建", "控制器"),
+    ),
+    (
+        "My friend spent three hours teaching me how to tune the microphone filter and adjust the "
+        "headphone volume, so now my voice sounds clear even when there is loud music playing in the "
+        "background and everyone else is talking at the same time.",
+        ("清晰", "背景", "音乐"),
+    ),
+]
+
+OPUS_REDUPLICATIONS: list[tuple[str, str, tuple[str, ...]]] = [
+    ("wait wait", "等待等待", ("等候",)),
+    ("very good very good", "非常好 非常好", ("非常不错",)),
+    ("bye bye", "再见 再见", ()),
+    ("good good", "良好良好", ()),
+]
+
+NLLB_EMOJI_SENTENCE = "The 🐈⬛ cat sat on the 🛋️ and then 😴."
 
 NLLB_JA_SHORT_CORPUS: list[str] = [
     "?", "？", "え？", "なに？", "は？", "はい", "うん", "そう", "こんにちは",
@@ -190,7 +230,7 @@ class TestD13Unit(unittest.TestCase):
         self.assertEqual(vals, sorted(vals))
 
     def test_is_pure_punctuation_boundaries(self) -> None:
-        for punct in ("?", "??", "???", "？", "!", "!!!", "...", "!?", "——", "   ?  "):
+        for punct in ("?", "??", "???", "？", "!", "!!!", "...", "!?", "——", "   ?  ", "^_^", "😂"):
             self.assertTrue(es.is_pure_punctuation(punct), f"Expected pure punctuation: {punct!r}")
 
         # Empty / whitespace is not pure punctuation
@@ -199,7 +239,7 @@ class TestD13Unit(unittest.TestCase):
 
         # Real short words, letters, kana, hanzi, digits MUST NOT be treated as pure punctuation
         for real_text in (
-            "hello", "idk", "huh", "huh?", "hi", "w", "a", "123",
+            "hello", "idk", "huh", "huh?", "hi", "w", "a", "123", "50%",
             "はい", "え？", "あ", "笑", "草", "Hey!", "모르겠어요",
         ):
             self.assertFalse(es.is_pure_punctuation(real_text), f"Must NOT skip real input: {real_text!r}")
@@ -231,7 +271,7 @@ class TestD13Unit(unittest.TestCase):
         self.assertEqual(call["source"], [["▁hello", "</s>"]])
         self.assertEqual(call["kwargs"]["no_repeat_ngram_size"], es.OPUS_NO_REPEAT_NGRAM_SIZE)
         self.assertGreaterEqual(call["kwargs"]["no_repeat_ngram_size"], 2)
-        self.assertEqual(call["kwargs"]["repetition_penalty"], es.OPUS_REPETITION_PENALTY)
+        self.assertEqual(call["kwargs"].get("repetition_penalty", 1.0), 1.0)
         self.assertEqual(call["kwargs"]["max_decoding_length"], es.opus_max_decoding_length(1))
 
         # Longer input gets proportionally larger dynamic max_decoding_length
@@ -291,7 +331,7 @@ class TestD13Unit(unittest.TestCase):
         self.assertEqual(src_toks[0], "jpn_Jpan")
         self.assertEqual(src_toks[-1], "</s>")
         self.assertEqual(call["kwargs"]["target_prefix"], [["zho_Hans"]])
-        self.assertTrue(call["kwargs"]["disable_unk"])
+        self.assertFalse(call["kwargs"].get("disable_unk", False))
         self.assertEqual(call["kwargs"]["no_repeat_ngram_size"], es.NLLB_NO_REPEAT_NGRAM_SIZE)
         self.assertEqual(call["kwargs"]["max_decoding_length"], es.nllb_max_decoding_length(1))
 
@@ -360,6 +400,64 @@ class TestD13RealModelsIntegration(unittest.TestCase):
             rep_cnt, rep_gram = max_2gram_repeat(out)
             self.assertLess(rep_cnt, 5, f"OPUS full sentence repeated {rep_gram!r} x{rep_cnt}: {out!r}")
 
+    def test_opus_long_multi_clause_sentences_no_tail_truncation(self) -> None:
+        if not self.has_deps or self.opus is None:
+            self.skipTest("OPUS-MT disk model or ctranslate2/sentencepiece unavailable")
+
+        assert self.opus._sp_src is not None
+        assert self.opus._sp_tgt is not None
+        assert self.opus._translator is not None
+
+        for text, tail_keywords in OPUS_LONG_MULTI_CLAUSE_SENTENCES:
+            src_pieces = self.opus._sp_src.encode(text, out_type=str)
+            self.assertGreaterEqual(len(src_pieces), 45)
+            self.assertLessEqual(len(src_pieces), 65)
+
+            # Raw no-penalty baseline with max_decoding_length=128
+            base_res = self.opus._translator.translate_batch(
+                [src_pieces + ["</s>"]],
+                beam_size=1,
+                max_decoding_length=128,
+            )
+            base_out = self.opus._sp_tgt.decode(base_res[0].hypotheses[0]).strip()
+
+            self.opus._cache.clear()
+            out, _ = self.opus.translate(text)
+            ratio = len(out) / max(1, len(base_out))
+            self.assertGreaterEqual(
+                ratio,
+                0.90,
+                f"OPUS long sentence length collapsed ({len(out)}/{len(base_out)}={ratio:.2f}): "
+                f"out={out!r} vs base={base_out!r}",
+            )
+            for kw in tail_keywords:
+                self.assertIn(
+                    kw,
+                    out,
+                    f"OPUS trailing clause keyword {kw!r} missing in {out!r} (baseline={base_out!r})",
+                )
+            self.assertLessEqual(
+                ratio,
+                1.25,
+                f"OPUS long sentence expanded unexpectedly ({len(out)}/{len(base_out)}={ratio:.2f}): {out!r}",
+            )
+            self.assertNotIn("\u2047", out)
+
+    def test_opus_reduplications_not_distorted(self) -> None:
+        if not self.has_deps or self.opus is None:
+            self.skipTest("OPUS-MT disk model or ctranslate2/sentencepiece unavailable")
+
+        for text, expected, forbidden_substrings in OPUS_REDUPLICATIONS:
+            self.opus._cache.clear()
+            out, _ = self.opus.translate(text)
+            self.assertEqual(
+                out,
+                expected,
+                f"OPUS reduplication distorted on {text!r}: got {out!r}, expected {expected!r}",
+            )
+            for bad in forbidden_substrings:
+                self.assertNotIn(bad, out, f"OPUS reduplication produced distorted token {bad!r}: {out!r}")
+
     def test_nllb_short_input_corpus_zero_u2047(self) -> None:
         if not self.has_deps or self.nllb is None:
             self.skipTest("NLLB-200 disk model or ctranslate2/sentencepiece unavailable")
@@ -401,6 +499,19 @@ class TestD13RealModelsIntegration(unittest.TestCase):
             self.assertTrue(has_cjk(out), f"NLLB full sentence should produce Chinese: ({lang}) {text!r} -> {out!r}")
             self.assertNotIn("\u2047", out, f"NLLB full sentence leaked U+2047: {out!r}")
             self.assertGreaterEqual(len(out), 4, f"NLLB full sentence looks truncated: {text!r} -> {out!r}")
+
+    def test_nllb_emoji_sentence_zero_u2047_and_no_filler_repetition(self) -> None:
+        if not self.has_deps or self.nllb is None:
+            self.skipTest("NLLB-200 disk model or ctranslate2/sentencepiece unavailable")
+
+        self.nllb._cache.clear()
+        out, _ = self.nllb.translate(NLLB_EMOJI_SENTENCE, source_language="en", target_language="zh-Hans")
+        self.assertTrue(has_cjk(out), f"NLLB emoji sentence should produce Chinese: {out!r}")
+        self.assertIn("猫", out, f"NLLB emoji sentence lost subject: {out!r}")
+        self.assertNotIn("\u2047", out, f"NLLB emoji sentence leaked U+2047: {out!r}")
+        self.assertNotIn("小小小", out, f"NLLB emoji sentence hallucinated filler repetition: {out!r}")
+        rep_cnt, rep_gram = max_2gram_repeat(out)
+        self.assertLess(rep_cnt, 5, f"NLLB emoji sentence repeated {rep_gram!r} x{rep_cnt}: {out!r}")
 
 
 if __name__ == "__main__":

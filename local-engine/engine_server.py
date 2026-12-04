@@ -141,7 +141,6 @@ def detect_source_language(text: str, hint: str | None = None) -> str:
 
 
 OPUS_NO_REPEAT_NGRAM_SIZE = 3
-OPUS_REPETITION_PENALTY = 1.15
 OPUS_MAX_DECODING_LENGTH_CAP = 128
 NLLB_NO_REPEAT_NGRAM_SIZE = 3
 NLLB_MAX_DECODING_LENGTH_CAP = 192
@@ -294,7 +293,6 @@ class NllbCt2Translator:
                 beam_size=max(1, min(beam_size, 4)),
                 max_decoding_length=max_len,
                 no_repeat_ngram_size=NLLB_NO_REPEAT_NGRAM_SIZE,
-                disable_unk=True,
             )
             out = decode_nllb_hypothesis(self._sp, res[0].hypotheses[0], tgt_flores)
             dt_ms = (time.perf_counter() - t0) * 1000.0
@@ -364,7 +362,6 @@ class OpusMtTranslator:
                 beam_size=beam_size,
                 max_decoding_length=max_len,
                 no_repeat_ngram_size=OPUS_NO_REPEAT_NGRAM_SIZE,
-                repetition_penalty=OPUS_REPETITION_PENALTY,
             )
             out = self._sp_tgt.decode(res[0].hypotheses[0]).strip()
             dt_ms = (time.perf_counter() - t0) * 1000.0
