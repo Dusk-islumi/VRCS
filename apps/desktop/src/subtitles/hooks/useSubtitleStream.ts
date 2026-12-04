@@ -23,14 +23,17 @@ export function useSubtitleStream({
   });
   const handlers = useMemo(() => ({
     onConnected: () => {
+      history.clearTranslating();
       void history.refreshOpenConversation();
     },
+    onDisconnected: history.clearTranslating,
     onSubtitle: history.receiveSubtitle,
     onSubtitlesSpeakerUpdated: history.subtitlesSpeakerUpdated,
     onTranslationStarted: history.translationStarted,
     onTranslationCompleted: history.translationCompleted,
     onTranslationFailed: history.translationFailed,
   }), [
+    history.clearTranslating,
     history.receiveSubtitle,
     history.refreshOpenConversation,
     history.subtitlesSpeakerUpdated,

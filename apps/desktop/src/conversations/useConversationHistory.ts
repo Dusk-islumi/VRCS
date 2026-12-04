@@ -380,6 +380,7 @@ export function useConversationHistory({
         });
         return merged;
       });
+      setTranslatingSubtitleIds([]);
       clearErrorFrom("subtitle-history");
     } catch (reason) {
       // A reconnect refresh must not replace or clear the current pool.
@@ -550,6 +551,10 @@ export function useConversationHistory({
     }
   }, [clearErrorFrom, reportError]);
 
+  const clearTranslating = useCallback(() => {
+    setTranslatingSubtitleIds([]);
+  }, []);
+
   useEffect(() => {
     if (!coreConfigured) clearPool(null);
   }, [clearPool, coreConfigured]);
@@ -586,5 +591,6 @@ export function useConversationHistory({
     translationCompleted,
     translationFailed,
     translateSubtitle,
+    clearTranslating,
   };
 }

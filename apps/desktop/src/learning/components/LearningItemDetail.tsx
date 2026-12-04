@@ -7,6 +7,7 @@ import { ConfirmDialog } from "../../app/components/ConfirmDialog";
 import { useDismissibleLayer } from "../../shared/hooks/use-dismissible-layer";
 import { useDropdownMenuMotion } from "../../shared/hooks/use-dropdown-menu-motion";
 import { DropdownField } from "../../shared/ui/DropdownField";
+import { InlineAlert } from "../../shared/ui/InlineAlert";
 import { localizedLanguageName } from "../../translation/translation-languages";
 import type { LearningWorkspaceController } from "../hooks/useLearningWorkspace";
 import {
@@ -155,6 +156,24 @@ export function LearningItemDetail({
   const analysisDisabled = busy || archived || !canUseAi || !workingText.trim();
   const analyzing = workspace.busyByItem[item.id] === "analysis";
   const generating = workspace.busyByItem[item.id] === "draft";
+  const streamingAnalysis = workspace.streamingAnalysisByItem?.[item.id];
+  const hasStreamingContent = Boolean(
+    streamingAnalysis && (
+      streamingAnalysis.partial.summary?.trim()
+      || streamingAnalysis.partial.sentence_translation?.trim()
+      || streamingAnalysis.partial.current_meaning?.trim()
+      || streamingAnalysis.partial.reading?.trim()
+      || streamingAnalysis.partial.base_form?.trim()
+      || streamingAnalysis.partial.part_of_speech?.trim()
+      || streamingAnalysis.partial.register?.trim()
+      || streamingAnalysis.partial.memory_tip?.trim()
+      || streamingAnalysis.partial.segments.length > 0
+      || streamingAnalysis.partial.grammar_points.length > 0
+      || streamingAnalysis.partial.examples.length > 0
+      || streamingAnalysis.partial.uncertainties.length > 0
+      || (streamingAnalysis.partial.custom_blocks?.length ?? 0) > 0
+    ),
+  );
   const textLabel = t(`learning.detail.textLabels.${item.kind}`);
   const selectedTerm = item.selected_text?.trim();
   const importedEntries = item.dictionary_entries.filter((entry) => Boolean(entry.dictionary?.trim()));
@@ -181,7 +200,7 @@ export function LearningItemDetail({
     });
   };
   const openCard = async () => {
-    if (!draft) {
+    if (!draft && cardType !== "fill_blank") {
       if (busy || archived || !await prepareWorkingText()) return;
       const generated = await workspace.generateDraft(item.id, cardType, {
         templateId,
@@ -259,7 +278,11 @@ export function LearningItemDetail({
       </header>
 
       <div className="learning-detail-scroll" ref={scrollRef} onScroll={onScroll} data-floating-boundary>
-        {workspace.itemErrors[item.id] && <p className="learning-error" role="alert">{workspace.itemErrors[item.id]}</p>}
+        {workspace.itemErrors[item.id] && (
+          <InlineAlert tone="error" compact className="learning-error">
+            {workspace.itemErrors[item.id]}
+          </InlineAlert>
+        )}
 
         <div className="learning-detail-view" hidden={view !== "study"}>
           <section className="learning-copy-section">
@@ -424,7 +447,9 @@ export function LearningItemDetail({
             </div>}
             {analyzing && (
               <div className="learning-analyzing-row">
-                <p className="learning-inline-hint" role="status">{t("learning.ai.analyzing")}</p>
+                <p className="learning-inline-hint" role="status">
+                  {t(streamingAnalysis?.stage === "repairing" ? "learning.ai.repairing" : "learning.ai.analyzing")}
+                </p>
                 {workspace.cancelAnalysis && (
                   <button className="secondary-button" type="button" onClick={() => workspace.cancelAnalysis(item.id)}>
                     {t("common.cancel")}
@@ -432,7 +457,9 @@ export function LearningItemDetail({
                 )}
               </div>
             )}
-            {item.analysis && (
+            {analyzing && hasStreamingContent && streamingAnalysis ? (
+              <LearningAnalysisView analysis={streamingAnalysis.partial} streaming showHeading={false} />
+            ) : item.analysis && (
               <>
                 <div className="learning-focus-actions" role="group" aria-label={t("learning.ai.quickFocus")}>
                   <span>{t("learning.ai.quickFocus")}</span>
@@ -457,6 +484,9 @@ export function LearningItemDetail({
             ankiEnabled={ankiEnabled}
             ankiAvailable={ankiAvailable}
             workingText={workingText}
+            active={view === "card"}
+            speakingLanguage={languages.effectiveSpeakingLanguage}
+            explanationLanguage={languages.explainInLanguage}
             prepareWorkingText={prepareWorkingText}
             appendFeedback={appendFeedback}
             onAppendFeedbackChange={setAppendFeedback}

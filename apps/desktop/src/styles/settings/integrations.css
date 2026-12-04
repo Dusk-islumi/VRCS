@@ -85,7 +85,6 @@
 
 .anki-section > .settings-feature-toggle,
 .dictionary-section > .settings-feature-toggle { margin-top: 0; }
-.learning-ai-settings-description { margin: -4px 0 14px; color: var(--text-secondary); font-size: var(--settings-text-body); line-height: var(--settings-leading-reading); }
 .learning-ai-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px 16px; }
 .learning-ai-settings-grid .field { min-width: 0; }
 .anki-section .section-heading h3 { white-space: nowrap; }
@@ -116,12 +115,12 @@
 }
 .anki-connection.needs-setup .anki-connection-dot {
   background: var(--warning);
-  box-shadow: 0 0 0 4px rgba(154, 100, 24, 0.13);
+  box-shadow: 0 0 0 4px var(--warning-ring);
 }
 .anki-connection.offline .anki-connection-dot,
 .osc-connection.error .osc-connection-dot {
   background: var(--error);
-  box-shadow: 0 0 0 4px rgba(168, 70, 61, 0.12);
+  box-shadow: 0 0 0 4px var(--error-ring);
 }
 .anki-connection > div,
 .osc-connection > div { display: grid; min-width: 0; gap: 4px; }
@@ -131,7 +130,7 @@
 .osc-connection p { margin: 0; color: var(--text-secondary); font-size: var(--settings-text-caption); line-height: var(--settings-leading-copy); text-wrap: pretty; }
 .anki-section .anki-connection,
 .osc-section .osc-connection { min-height: 0; margin-bottom: 12px; padding: 10px 14px; border-radius: var(--radius-sm); }
-.osc-connection.error { background: var(--error-soft); }
+.osc-connection.error { border: 1px solid var(--error-border); background: var(--error-soft); }
 .osc-connection.error strong,
 .osc-connection.error p { color: var(--error); }
 .anki-panel,

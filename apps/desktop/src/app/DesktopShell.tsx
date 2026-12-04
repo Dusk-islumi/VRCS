@@ -3,11 +3,13 @@ import type { ComponentProps, CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, LoaderCircle } from "lucide-react";
 
-import { useHealth } from "../core-client/health-store";
+import { useHealthSelector } from "../core-client/health-store";
+import type { Health } from "../core-client/types";
 import { ALIBABA_FREE_TIER_ERROR, AlibabaQuotaHelp } from "../providers/AlibabaQuotaHelp";
 
 import type { Page } from "./app-types";
 import { useAnimatedPresence } from "../shared/hooks/use-animated-presence";
+import { SectionErrorBoundary } from "../shared/ui/AppErrorBoundary";
 import { ErrorBanner } from "./components/ErrorBanner";
 import { PastConversationNotice } from "./components/PastConversationNotice";
 import { WorkspaceFrame } from "./components/WorkspaceFrame";
@@ -30,11 +32,13 @@ import {
 
 import type { SettingsCategory } from "../settings/settings-types";
 import type { ApiSettingsTab } from "../settings/sections/ApiSettingsSection";
-import { errorRequiresTranslationModelSettings } from "../settings/translation/translation-readiness";
+import {
+  errorRequiresApiProfileSettings,
+  errorRequiresTranslationModelSettings,
+} from "../settings/translation/translation-readiness";
 import { WindowChrome } from "../shell/WindowChrome";
 import { LiveView, TopStatus } from "../subtitles/components/SubtitleViews";
 import { RuntimeUpdateNotice } from "../updates/RuntimeUpdateNotice";
-import { UpdateDetailsDialog } from "../updates/UpdateDetailsDialog";
 import { UpdateNotice } from "../updates/UpdateNotice";
 import { SelectionToolOverlays } from "./SelectionToolOverlays";
 import type { AppWorkspace } from "./useAppWorkspace";
@@ -67,6 +71,9 @@ const LearningWorkspace = lazy(() => loadLearningWorkspace().then(
 const SettingsPanel = lazy(() => loadSettingsPanel().then(
   ({ ModSettingsPanel }) => ({ default: ModSettingsPanel }),
 ));
+const UpdateDetailsDialog = lazy(() => import("../updates/UpdateDetailsDialog").then(
+  ({ UpdateDetailsDialog }) => ({ default: UpdateDetailsDialog }),
+));
 
 function preloadPage(page: Page) {
   if (page === "learning") void loadLearningWorkspace().catch(() => undefined);
@@ -74,8 +81,22 @@ function preloadPage(page: Page) {
   preloadModPage(page);
 }
 
+function settingsHealthKey(health: Health | null): string | null {
+  if (!health) return null;
+  return JSON.stringify({
+    ...health,
+    network_players: undefined,
+    player_audio: health.player_audio ? { ...health.player_audio, players: undefined } : undefined,
+    network_capture: health.network_capture ? { ...health.network_capture, players: undefined } : undefined,
+  });
+}
+
+function isSettingsHealthEqual(previous: Health | null, next: Health | null): boolean {
+  return settingsHealthKey(previous) === settingsHealthKey(next);
+}
+
 function LiveSettingsPanel(props: ComponentProps<typeof SettingsPanel>) {
-  const liveHealth = useHealth();
+  const liveHealth = useHealthSelector((health) => health, isSettingsHealthEqual);
   return <SettingsPanel {...props} health={liveHealth ?? props.health} />;
 }
 
@@ -203,6 +224,17 @@ export function DesktopShell({
     }));
     setPage("settings");
   }, [runtime.clearErrorFrom, selection.clear, setPage, setSettingsInitialCategory]);
+  const openApiProfiles = useCallback(() => {
+    selection.clear();
+    runtime.clearErrorFrom("settings");
+    setSettingsInitialCategory("api");
+    setSettingsNavigation((current) => ({
+      category: "api",
+      apiTab: "profiles",
+      token: (current?.token ?? 0) + 1,
+    }));
+    setPage("settings");
+  }, [runtime.clearErrorFrom, selection.clear, setPage, setSettingsInitialCategory]);
   const openLocalModels = useCallback(() => {
     selection.clear();
     runtime.clearErrorFrom("settings");
@@ -244,6 +276,8 @@ export function DesktopShell({
       && !integrations.updater.detailsOpen,
   );
   const showModelAssignmentsAction = errorRequiresTranslationModelSettings(runtime.errorCode);
+  const showApiProfilesAction = !showModelAssignmentsAction
+    && errorRequiresApiProfileSettings(runtime.errorCode);
   const activeAsrProfile = providers.catalog.profiles.find(
     (profile) => profile.id === settings.value?.asr.active_profile_id,
   );
@@ -445,9 +479,17 @@ export function DesktopShell({
                 error={runtime.error}
                 retryable={runtime.startupFailed && runtime.errorCode !== ALIBABA_FREE_TIER_ERROR}
                 onRetry={() => void runtime.retry()}
-                actionLabel={showModelAssignmentsAction ? t("settings.translation.goToModelAssignments") : undefined}
-                onAction={showModelAssignmentsAction ? openModelAssignments : undefined}
-                onClose={runtime.clearError}
+                actionLabel={showModelAssignmentsAction
+                  ? t("settings.translation.goToModelAssignments")
+                  : showApiProfilesAction
+                    ? t("settings.apiManagement.goToProfiles")
+                    : undefined}
+                onAction={showModelAssignmentsAction
+                  ? openModelAssignments
+                  : showApiProfilesAction
+                    ? openApiProfiles
+                    : undefined}
+                onClose={runtime.dismissError}
               >
                 {runtime.errorCode === ALIBABA_FREE_TIER_ERROR && (
                   <AlibabaQuotaHelp
@@ -534,8 +576,9 @@ export function DesktopShell({
             })}
 
             {page === "learning" && features?.learning && (
-              <Suspense fallback={<PageLoading />}>
-                <ModLearningWorkspaceShell
+              <SectionErrorBoundary section="learning" resetKey={page}>
+                <Suspense fallback={<PageLoading />}>
+                  <ModLearningWorkspaceShell
                   settings={settings.value}
                   locale={locale}
                   dictionaries={dictionary.sources}
@@ -543,8 +586,8 @@ export function DesktopShell({
                   onImportDictionary={dictionary.importFile}
                   onDeleteDictionary={dictionary.deleteById}
                   openRequested={learningSettingsPendingOpen}
-                  onConsumeOpenRequest={consumeLearningSettingsOpen}
-                >
+                    onConsumeOpenRequest={consumeLearningSettingsOpen}
+                  >
                   <LearningWorkspace
                     conversation={conversations.selectedConversation}
                     conversations={conversations.conversations}
@@ -565,44 +608,47 @@ export function DesktopShell({
                     targetViewKey={subtitles.targetViewKey}
                     committedViewKey={subtitles.committedViewKey}
                   />
-                </ModLearningWorkspaceShell>
-              </Suspense>
+                  </ModLearningWorkspaceShell>
+                </Suspense>
+              </SectionErrorBoundary>
             )}
 
             {page === "settings" && settings.value && (
-              <Suspense fallback={<PageLoading />}>
-                <LiveSettingsPanel
-                  initialCategory={settingsInitialCategory}
-                  navigationTarget={settingsNavigation}
-                  settings={settings.value}
-                  playerAudioStart={capture.playerAudioStart}
-                  interfaceScale={settings.interfaceScale}
-                  devices={settings.devices.items}
-                  devicesReady={settings.devices.ready}
-                  devicesError={settings.devices.error}
-                  onStartMicrophoneTest={capture.startMicrophoneTest}
-                  onStopMicrophoneTest={capture.stopMicrophoneTest}
-                  dictionaries={dictionary.sources}
-                  disabled={runtime.health?.capture_requested ?? false}
-                  health={runtime.health}
-                  modelStatus={runtime.health?.asr_status ?? "unknown"}
-                  onRefresh={settings.devices.refresh}
-                  onRefreshSettings={settings.refresh}
-                  onImportDictionary={dictionary.importFile}
-                  onDeleteDictionary={dictionary.deleteById}
-                  onModelsChanged={settings.asr.refresh}
-                  onInterfaceScaleChange={settings.setInterfaceScale}
-                  onSave={settings.save}
-                  onClearSettingsError={handleClearSettingsError}
-                  onTestOsc={settings.testOsc}
-                  onStartOnboarding={handleStartOnboarding}
-                  updater={integrations.updater}
-                  activeConversationId={activeConversationId}
-                  onConversationSpeakersUpdated={handleConversationSpeakersUpdated}
-                  onOpenGlossary={openGlossary}
-                  onOpenLearningSettings={openLearningSettings}
-                />
-              </Suspense>
+              <SectionErrorBoundary section="settings" resetKey={page}>
+                <Suspense fallback={<PageLoading />}>
+                  <LiveSettingsPanel
+                    initialCategory={settingsInitialCategory}
+                    navigationTarget={settingsNavigation}
+                    settings={settings.value}
+                    playerAudioStart={capture.playerAudioStart}
+                    interfaceScale={settings.interfaceScale}
+                    devices={settings.devices.items}
+                    devicesReady={settings.devices.ready}
+                    devicesError={settings.devices.error}
+                    onStartMicrophoneTest={capture.startMicrophoneTest}
+                    onStopMicrophoneTest={capture.stopMicrophoneTest}
+                    dictionaries={dictionary.sources}
+                    disabled={runtime.health?.capture_requested ?? false}
+                    health={runtime.health}
+                    modelStatus={runtime.health?.asr_status ?? "unknown"}
+                    onRefresh={settings.devices.refresh}
+                    onRefreshSettings={settings.refresh}
+                    onImportDictionary={dictionary.importFile}
+                    onDeleteDictionary={dictionary.deleteById}
+                    onModelsChanged={settings.asr.refresh}
+                    onInterfaceScaleChange={settings.setInterfaceScale}
+                    onSave={settings.save}
+                    onClearSettingsError={handleClearSettingsError}
+                    onTestOsc={settings.testOsc}
+                    onStartOnboarding={handleStartOnboarding}
+                    updater={integrations.updater}
+                    activeConversationId={activeConversationId}
+                    onConversationSpeakersUpdated={handleConversationSpeakersUpdated}
+                    onOpenGlossary={openGlossary}
+                    onOpenLearningSettings={openLearningSettings}
+                  />
+                </Suspense>
+              </SectionErrorBoundary>
             )}
         </WorkspaceFrame>
       </div>
@@ -672,6 +718,15 @@ export function DesktopShell({
             updater={integrations.updater}
             transcriptionRunning={runtime.health?.capture_requested ?? false}
           />
+
+          {integrations.updater.detailsOpen && integrations.updater.update && (
+            <Suspense fallback={null}>
+              <UpdateDetailsDialog
+                updater={integrations.updater}
+                transcriptionRunning={runtime.health?.capture_requested ?? false}
+              />
+            </Suspense>
+          )}
         </>
       )}
     </div>

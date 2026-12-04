@@ -25,6 +25,11 @@ impl TapResampler {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    pub(crate) fn output_rate(&self) -> u32 {
+        self.output_rate
+    }
+
     pub(crate) fn reset(&mut self) {
         self.source_frames = 0;
         self.output_frames = 0;

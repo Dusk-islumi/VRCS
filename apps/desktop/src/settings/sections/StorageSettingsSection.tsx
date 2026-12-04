@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Database, HardDrive, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -9,6 +9,7 @@ import type { Settings } from "../types";
 import type { DatabaseStorageStats } from "../../storage/types";
 import { formatBytes } from "../settings-derived";
 import type { ApplySettings } from "../settings-types";
+import { InlineAlert } from "../../shared/ui/InlineAlert";
 
 const MEBIBYTE = 1024 * 1024;
 const MIN_QUOTA_MIB = 10;
@@ -32,6 +33,7 @@ export function StorageSettingsSection({
   const [message, setMessage] = useState("");
   const [messageError, setMessageError] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const statsErrorRef = useRef(false);
 
   useEffect(() => {
     setQuotaText(String(Math.round(draft.storage.subtitle_history_max_bytes / MEBIBYTE)));
@@ -46,10 +48,14 @@ export function StorageSettingsSection({
       const next = await storageApi.storageStats();
       if (isCancelled()) return;
       setStats(next);
-      setMessage("");
-      setMessageError(false);
+      if (showBusy || statsErrorRef.current) {
+        setMessage("");
+        setMessageError(false);
+      }
+      statsErrorRef.current = false;
     } catch (reason) {
       if (!isCancelled()) {
+        statsErrorRef.current = true;
         setMessageError(true);
         setMessage(localizedError(reason, t, "errors.storage.stats_failed"));
       }
@@ -75,6 +81,7 @@ export function StorageSettingsSection({
   const commitQuota = () => {
     const value = Number.parseInt(quotaText, 10);
     if (!Number.isInteger(value) || value < MIN_QUOTA_MIB || value > MAX_QUOTA_MIB) {
+      statsErrorRef.current = false;
       setMessageError(true);
       setMessage(t("settings.storage.quotaInvalid", {
         min: MIN_QUOTA_MIB,
@@ -100,6 +107,7 @@ export function StorageSettingsSection({
   const clearHistory = async () => {
     if (busy === "clear") return;
     setBusy("clear");
+    statsErrorRef.current = false;
     setMessage("");
     setMessageError(false);
     try {
@@ -149,7 +157,11 @@ export function StorageSettingsSection({
             <div><span>{t("settings.storage.reclaimable")}</span><strong>{formatBytes(stats.reclaimable_bytes, locale)}</strong></div>
           </div>
         )}
-        {stats?.over_limit && <p className="storage-over-limit">{t("settings.storage.overLimit")}</p>}
+        {stats?.over_limit && (
+          <InlineAlert tone="warning" compact role="status" className="storage-over-limit">
+            {t("settings.storage.overLimit")}
+          </InlineAlert>
+        )}
       </div>
 
       <div className="storage-setting-row">
@@ -197,7 +209,15 @@ export function StorageSettingsSection({
         onClose={() => setConfirmClear(false)}
         onConfirm={clearHistory}
       />
-      {message && <p className={messageError ? "storage-feedback is-error" : "storage-feedback"} role={messageError ? "alert" : "status"}>{message}</p>}
+      {message && (
+        messageError ? (
+          <InlineAlert tone="error" compact className="storage-feedback is-error">
+            {message}
+          </InlineAlert>
+        ) : (
+          <p className="storage-feedback" role="status">{message}</p>
+        )
+      )}
     </section>
   );
 }

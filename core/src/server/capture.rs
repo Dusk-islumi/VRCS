@@ -166,7 +166,11 @@ fn supports_asr_context(config: &AsrConfig) -> bool {
 }
 
 fn supports_live_translation_glossary(config: &AsrConfig) -> bool {
-    config.backend == crate::providers::SERVICE_QWEN_LIVE_TRANSLATE
+    matches!(
+        config.backend.as_str(),
+        crate::providers::SERVICE_QWEN_LIVE_TRANSLATE
+            | crate::providers::SERVICE_GEMINI_LIVE_TRANSLATE
+    )
 }
 
 fn glossary_used_by_capture(config: &AppConfig) -> bool {
@@ -460,6 +464,7 @@ pub(crate) fn pipeline_dependencies(state: &CaptureContext) -> PipelineDependenc
         Arc::clone(&state.config.language_session),
         state.content.subtitle_output.clone(),
     )
+    .with_catalog_db(Arc::clone(&state.content.db_read))
     .with_managed_qwen(
         Arc::clone(&state.capture.qwen_runtime),
         Arc::clone(&state.capture.model_manager),
@@ -698,15 +703,10 @@ async fn start_planned_pipelines(
                                 detail: String| {
         // Chatbox can keep capture running, so this failure won't reach the HTTP caller.
         if text_active && code == crate::asr::alibaba_quota::ERROR_CODE {
-            let _ = state
-                .capture
-                .live_tx
-                .send(crate::models::LiveTranscription::Failed {
-                    utterance_id: None,
-                    source: source.into(),
-                    code: code.into(),
-                    detail: detail.clone(),
-                });
+            state
+                .content
+                .subtitle_output
+                .asr_failed(None, source, code, &detail);
         }
         pipeline.set_start_error(detail);
     };
@@ -1148,6 +1148,15 @@ pub(super) async fn capture_stop(State(state): State<CaptureContext>) -> Json<Va
         .await
     {
         tracing::warn!(%error, "could not stop PLaMo translation runtime after capture");
+    }
+    state
+        .capture
+        .speaker_pipeline
+        .lock()
+        .await
+        .unload_smart_turn();
+    if !keep_network {
+        crate::vad::clear_shared_silero();
     }
     *state
         .config

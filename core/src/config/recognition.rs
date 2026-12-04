@@ -145,7 +145,7 @@ pub fn default_service_settings() -> BTreeMap<String, RecognitionServiceSettings
         (
             crate::providers::SERVICE_GEMINI_LIVE_TRANSLATE,
             RecognitionServiceSettings {
-                model: "gemini-3.5-live-translate-preview".into(),
+                model: "gemini-4-live-translate".into(),
                 context: String::new(),
             },
         ),

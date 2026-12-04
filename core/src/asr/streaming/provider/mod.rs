@@ -34,6 +34,7 @@ pub(super) struct NormalizationState {
     fallback_id: Option<String>,
     snapshot_id: Option<String>,
     live_translation: live_translation::State,
+    gemini_translation: gemini_live_translate::State,
     qwen_translation: qwen_live_translate::State,
     question_source: question_source::State,
 }
@@ -41,8 +42,13 @@ pub(super) struct NormalizationState {
 impl NormalizationState {
     pub(super) fn live_source_len(&self) -> usize {
         self.live_translation.source_len()
+            + self.gemini_translation.source_len()
             + self.qwen_translation.source_len()
             + self.question_source.source_len()
+    }
+
+    pub(super) fn live_activity_count(&self) -> u64 {
+        self.gemini_translation.activity_count() + self.live_source_len() as u64
     }
 
     fn delta_id(&mut self, value: &Value) -> String {
@@ -192,10 +198,14 @@ impl Provider {
         if config.question_source {
             return None;
         }
-        if matches!(self, Self::GeminiLiveTranslate | Self::OpenAiLiveTranslate) {
-            live_translation::poll(config, &mut state.live_translation)
-        } else {
-            None
+        match self {
+            Self::GeminiLiveTranslate => {
+                gemini_live_translate::poll(config, &mut state.gemini_translation)
+            }
+            Self::OpenAiLiveTranslate => {
+                live_translation::poll(config, &mut state.live_translation)
+            }
+            _ => None,
         }
     }
 
@@ -207,13 +217,15 @@ impl Provider {
         if config.question_source {
             return None;
         }
-        if self == Self::QwenLiveTranslate {
-            return state.qwen_translation.finish(config);
-        }
-        if matches!(self, Self::GeminiLiveTranslate | Self::OpenAiLiveTranslate) {
-            live_translation::finish(config, &mut state.live_translation)
-        } else {
-            None
+        match self {
+            Self::QwenLiveTranslate => state.qwen_translation.finish(config),
+            Self::GeminiLiveTranslate => {
+                gemini_live_translate::finish(config, &mut state.gemini_translation)
+            }
+            Self::OpenAiLiveTranslate => {
+                live_translation::finish(config, &mut state.live_translation)
+            }
+            _ => None,
         }
     }
     pub(super) fn from_config(config: &AsrConfig) -> Result<Self, String> {
@@ -278,11 +290,22 @@ impl Provider {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn start_message(
         self,
         config: &AsrConfig,
         silence_seconds: f64,
         task_id: Option<&str>,
+    ) -> Result<Value, String> {
+        self.start_message_with_resumption(config, silence_seconds, task_id, None)
+    }
+
+    pub(super) fn start_message_with_resumption(
+        self,
+        config: &AsrConfig,
+        silence_seconds: f64,
+        task_id: Option<&str>,
+        resumption_handle: Option<&str>,
     ) -> Result<Value, String> {
         match self {
             Self::Qwen => qwen::session_update(config),
@@ -296,9 +319,40 @@ impl Provider {
             Self::OpenAi => openai::session_update(config),
             Self::OpenAiLiveTranslate => openai_live_translate::session_update(config),
             Self::Gemini => gemini::setup(config),
-            Self::GeminiLiveTranslate => gemini_live_translate::setup(config),
+            Self::GeminiLiveTranslate => gemini_live_translate::setup(config, resumption_handle),
             Self::ElevenLabs => Ok(Value::Null),
         }
+    }
+
+    pub(super) fn resumption_handle(self, value: &Value) -> Option<String> {
+        if self != Self::GeminiLiveTranslate {
+            return None;
+        }
+        let update = value.get("sessionResumptionUpdate")?;
+        (update.get("resumable").and_then(Value::as_bool) == Some(true))
+            .then(|| {
+                update
+                    .get("newHandle")
+                    .and_then(Value::as_str)
+                    .filter(|handle| !handle.is_empty())
+                    .map(str::to_owned)
+            })
+            .flatten()
+    }
+
+    pub(super) fn is_go_away(self, value: &Value) -> bool {
+        self == Self::GeminiLiveTranslate && value.get("goAway").is_some()
+    }
+
+    pub(super) fn is_turn_finished(self, value: &Value) -> bool {
+        if self != Self::GeminiLiveTranslate {
+            return false;
+        }
+        let Some(content) = value.get("serverContent") else {
+            return false;
+        };
+        content.get("turnComplete").and_then(Value::as_bool) == Some(true)
+            || content.get("generationComplete").and_then(Value::as_bool) == Some(true)
     }
 
     pub(super) fn initialization_event(self, value: &Value, update: &Value) -> InitializationEvent {
@@ -359,7 +413,7 @@ impl Provider {
             }
             Self::Gemini => gemini::normalize_event(config, value, state),
             Self::GeminiLiveTranslate => {
-                gemini_live_translate::normalize_event(config, value, &mut state.live_translation)
+                gemini_live_translate::normalize_event(config, value, &mut state.gemini_translation)
             }
             Self::ElevenLabs => elevenlabs::normalize_event(config, value, state),
         }
@@ -432,11 +486,31 @@ impl Provider {
 
     pub(super) fn connection_error(self, error: impl std::fmt::Display) -> String {
         if matches!(self, Self::Gemini | Self::GeminiLiveTranslate) {
+            tracing::warn!(
+                error = %redact_query_key(&error.to_string()),
+                "Gemini transcription WebSocket connection failed"
+            );
             "Failed to connect to Gemini transcription service".into()
         } else {
             format!("Failed to connect to cloud recognition service: {error}")
         }
     }
+}
+
+fn redact_query_key(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(idx) = rest.find("key=") {
+        out.push_str(&rest[..idx]);
+        out.push_str("key=[redacted]");
+        let after = &rest[idx + 4..];
+        let end = after
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, '&' | '"' | '\'' | ')'))
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 pub(super) fn service_settings<'a>(
