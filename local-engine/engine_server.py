@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from typing import Any
 
 from aiohttp import WSMsgType, web
@@ -139,6 +140,85 @@ def detect_source_language(text: str, hint: str | None = None) -> str:
     return h or "en"
 
 
+OPUS_NO_REPEAT_NGRAM_SIZE = 3
+OPUS_REPETITION_PENALTY = 1.15
+OPUS_MAX_DECODING_LENGTH_CAP = 128
+NLLB_NO_REPEAT_NGRAM_SIZE = 3
+NLLB_MAX_DECODING_LENGTH_CAP = 192
+
+
+def is_pure_punctuation(text: str) -> bool:
+    """Return True iff non-empty text contains no letters or digits (pure punctuation/symbols).
+
+    Used to pass through inputs like '?', '???', '!', '...' unchanged so NMT models do not
+    amplify punctuation echoes or hallucinate unrelated phrases. Real words/letters/digits
+    (e.g. 'hi', 'idk', 'w', 'あ', 'はい', '123') always return False and still go to the model.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return False
+    for ch in stripped:
+        if ch.isspace():
+            continue
+        if unicodedata.category(ch)[0] in ("L", "N"):
+            return False
+    return True
+
+
+def opus_max_decoding_length(src_token_count: int) -> int:
+    """Compute a dynamic decoding length cap for OPUS-MT based on source SentencePiece tokens."""
+    if src_token_count <= 0:
+        return 8
+    if src_token_count <= 3:
+        return min(OPUS_MAX_DECODING_LENGTH_CAP, src_token_count * 2 + 6)
+    return min(OPUS_MAX_DECODING_LENGTH_CAP, max(16, src_token_count * 3 + 8))
+
+
+def nllb_max_decoding_length(src_token_count: int) -> int:
+    """Compute a dynamic decoding length cap for NLLB-200 (includes leading target language token)."""
+    if src_token_count <= 0:
+        return 12
+    if src_token_count <= 3:
+        return min(NLLB_MAX_DECODING_LENGTH_CAP, src_token_count * 3 + 10)
+    return min(NLLB_MAX_DECODING_LENGTH_CAP, max(20, src_token_count * 4 + 12))
+
+
+def decode_nllb_hypothesis(sp: Any, hypothesis: list[str] | tuple[str, ...], tgt_flores: str) -> str:
+    """Decode an NLLB CT2 hypothesis while stripping leading language prefix and all SP-unknown tokens.
+
+    CT2's NLLB vocabulary (256,206) contains 206 FLORES language codes plus special tokens that
+    SentencePiece (256,000) maps to unk_id and decodes as '⁇' (U+2047). Dropping every token
+    unknown to SentencePiece before decode guarantees '⁇' never leaks into output.
+    """
+    hyp = list(hypothesis)
+    if hyp and hyp[0] == tgt_flores:
+        hyp = hyp[1:]
+
+    unk_id = sp.unk_id()
+    is_unknown_fn = getattr(sp, "is_unknown", None)
+    filtered: list[str] = []
+    dropped_leading_unk = False
+    seen_content = False
+
+    for tok in hyp:
+        tid = sp.piece_to_id(tok)
+        is_unk = bool(is_unknown_fn(tid)) if callable(is_unknown_fn) else (tid == unk_id)
+        if is_unk or tid == unk_id:
+            if not seen_content:
+                dropped_leading_unk = True
+            continue
+        if tok != "▁":
+            seen_content = True
+        filtered.append(tok)
+
+    out = sp.decode(filtered).strip()
+    if dropped_leading_unk:
+        out = out.lstrip(" ,，、;；:：").strip()
+    if "\u2047" in out:
+        out = out.replace("\u2047", "").strip()
+    return out
+
+
 class NllbCt2Translator:
     """Lazy-loaded CTranslate2 INT8 NLLB-200-distilled-600M multilingual translator (0 VRAM pure CPU)."""
 
@@ -189,6 +269,8 @@ class NllbCt2Translator:
         cleaned = text.strip()
         if not cleaned:
             return "", 0.0
+        if is_pure_punctuation(cleaned):
+            return cleaned, 0.0
         src_lang = detect_source_language(cleaned, source_language)
         tgt_lang = _canonical_lang(target_language) or "zh-hans"
         if src_lang == tgt_lang or (src_lang.startswith("zh") and tgt_lang.startswith("zh")):
@@ -203,18 +285,18 @@ class NllbCt2Translator:
                 return cached, 0.1
             t0 = time.perf_counter()
             self._ensure_loaded()
-            toks = [src_flores] + self._sp.encode(cleaned, out_type=str) + ["</s>"]
+            src_pieces = self._sp.encode(cleaned, out_type=str)
+            toks = [src_flores] + src_pieces + ["</s>"]
+            max_len = nllb_max_decoding_length(len(src_pieces))
             res = self._translator.translate_batch(
                 [toks],
                 target_prefix=[[tgt_flores]],
                 beam_size=max(1, min(beam_size, 4)),
-                max_decoding_length=192,
-                no_repeat_ngram_size=3,
+                max_decoding_length=max_len,
+                no_repeat_ngram_size=NLLB_NO_REPEAT_NGRAM_SIZE,
+                disable_unk=True,
             )
-            hyp = list(res[0].hypotheses[0])
-            if hyp and hyp[0] == tgt_flores:
-                hyp = hyp[1:]
-            out = self._sp.decode(hyp).strip()
+            out = decode_nllb_hypothesis(self._sp, res[0].hypotheses[0], tgt_flores)
             dt_ms = (time.perf_counter() - t0) * 1000.0
             self._cache[cache_key] = out
             if len(self._cache) > self._cache_max:
@@ -264,6 +346,8 @@ class OpusMtTranslator:
         cleaned = text.strip()
         if not cleaned:
             return "", 0.0
+        if is_pure_punctuation(cleaned):
+            return cleaned, 0.0
         cache_key = f"{beam_size}:{cleaned}"
         with self._lock:
             cached = self._cache.get(cache_key)
@@ -272,8 +356,16 @@ class OpusMtTranslator:
                 return cached, 0.1
             t0 = time.perf_counter()
             self._ensure_loaded()
-            toks = self._sp_src.encode(cleaned, out_type=str) + ["</s>"]
-            res = self._translator.translate_batch([toks], beam_size=beam_size, max_decoding_length=128)
+            src_pieces = self._sp_src.encode(cleaned, out_type=str)
+            toks = src_pieces + ["</s>"]
+            max_len = opus_max_decoding_length(len(src_pieces))
+            res = self._translator.translate_batch(
+                [toks],
+                beam_size=beam_size,
+                max_decoding_length=max_len,
+                no_repeat_ngram_size=OPUS_NO_REPEAT_NGRAM_SIZE,
+                repetition_penalty=OPUS_REPETITION_PENALTY,
+            )
             out = self._sp_tgt.decode(res[0].hypotheses[0]).strip()
             dt_ms = (time.perf_counter() - t0) * 1000.0
             self._cache[cache_key] = out

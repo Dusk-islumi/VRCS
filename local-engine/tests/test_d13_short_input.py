@@ -1,0 +1,407 @@
+"""D13 regression tests: OPUS-MT short-input repetition control & NLLB-200 U+2047 ('⁇') elimination.
+
+Two test layers:
+  1. Pure unit tests (no disk models required, always executed):
+     - Dynamic max_decoding_length curves for OPUS-MT (cap 128) and NLLB-200 (cap 192)
+     - OpusMtTranslator.translate decode args (no_repeat_ngram_size, repetition_penalty, max_decoding_length)
+     - NllbCt2Translator.translate invariants (src_flores + '</s>', target_prefix=[[tgt_flores]], disable_unk)
+     - decode_nllb_hypothesis unknown-token / FLORES-code stripping & orphan leading punctuation cleanup
+     - Pure punctuation passthrough vs real short-word non-skipping guarantees
+     - 2-gram repetition detector sanity checks
+  2. Real-model integration tests (auto-run when disk models & ctranslate2/sentencepiece exist):
+     - Full corpus from evidence/short-input-diag.txt (OPUS A/B + NLLB C/D)
+     - Full sentences from evidence/opus-diag.txt and evidence/nllb-diag.txt
+     - Exhaustive check of all CT2 shared_vocabulary tokens unknown to SentencePiece
+"""
+
+from __future__ import annotations
+
+import collections
+import json
+import os
+import pathlib
+import sys
+import types
+import unittest
+from typing import Any
+
+LOCAL_ENGINE_DIR = pathlib.Path(__file__).resolve().parent.parent
+if str(LOCAL_ENGINE_DIR) not in sys.path:
+    sys.path.insert(0, str(LOCAL_ENGINE_DIR))
+
+import engine_server as es  # noqa: E402
+from model_registry import find_model_path  # noqa: E402
+
+
+# --- Shared test corpora (matching evidence/short-input-diag.txt, opus-diag.txt, nllb-diag.txt) ---
+
+OPUS_SHORT_CORPUS: list[str] = [
+    "?", "??", "???", "huh?", "huh", "what?", "what", "yeah", "ok", "okay",
+    "hey", "hi", "hello", "no", "yes", "lol", "haha", "wait", "oh", "hmm",
+    "nice", "thanks", "wut", "idk", "brb", "afk", "gg", "omg", "sorry", "bye",
+    "!", "...", "?", "Hey!", "Nice!", "Thank you", "I'm sorry",
+]
+
+OPUS_FULL_SENTENCES: list[str] = [
+    "Hey guys, welcome to the world! Can you hear me okay?",
+    "Nice avatar! Wait, where did everyone go?",
+    "Hold on, my headset battery is almost dead.",
+]
+
+NLLB_JA_SHORT_CORPUS: list[str] = [
+    "?", "？", "え？", "なに？", "は？", "はい", "うん", "そう", "こんにちは",
+    "ありがとう", "待って", "えっと", "うわ", "笑", "草", "w", "あ", "え",
+    "なん", "すごい", "かわいい", "おはよう", "すみません", "大丈夫です", " 모르겠어요",
+]
+
+NLLB_EN_SHORT_CORPUS: list[str] = [
+    "?", "huh?", "yeah", "ok", "hello", "what?", "lol", "thanks",
+]
+
+NLLB_FULL_SENTENCES: list[tuple[str, str]] = [
+    ("ja", "こんにちは、元気ですか"),
+    ("ja", "おはようございます！今日は何をしますか？"),
+    ("en", "Hello, how are you doing today?"),
+]
+
+
+def max_2gram_repeat(text: str) -> tuple[int, str]:
+    """Return (max_count, gram) across whitespace word 2-grams and adjacent 2-char grams."""
+    best_count = 0
+    best_gram = ""
+
+    words = text.split()
+    if len(words) >= 2:
+        word_counts = collections.Counter(zip(words, words[1:]))
+        gram, count = word_counts.most_common(1)[0]
+        if count > best_count:
+            best_count, best_gram = count, " ".join(gram)
+
+    compact = "".join(text.split())
+    if len(compact) >= 2:
+        char_counts = collections.Counter(compact[i : i + 2] for i in range(len(compact) - 1))
+        gram2, count2 = char_counts.most_common(1)[0]
+        if count2 > best_count:
+            best_count, best_gram = count2, gram2
+
+    return best_count, best_gram
+
+
+def has_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def _discover_models_dir() -> pathlib.Path:
+    env_dir = os.environ.get("VRCS_MODELS_DIR", "").strip()
+    if env_dir:
+        return pathlib.Path(env_dir)
+    # Default sibling layout: <root>/VRCS-mod/local-engine/tests -> <root>/models
+    return pathlib.Path(__file__).resolve().parents[3] / "models"
+
+
+def _has_ct2_and_sp() -> bool:
+    try:
+        import ctranslate2  # noqa: F401
+        import sentencepiece  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
+class _FakeSentencePiece:
+    """Minimal SentencePiece stand-in for deterministic offline unit tests."""
+
+    def __init__(self, known_pieces: set[str] | None = None) -> None:
+        self._unk_id = 0
+        self._known = known_pieces or {
+            "▁", "▁你", "好", "我", "知道", ",", ".", "?", "!", "…", "的",
+            "▁hello", "▁id", "k", "▁huh", "▁はい", "▁あ", "▁え", "▁lol",
+            "▁欢迎", "来到", "世界", "很", "棒",
+        }
+        self._id_map = {p: idx + 3 for idx, p in enumerate(sorted(self._known))}
+
+    def unk_id(self) -> int:
+        return self._unk_id
+
+    def piece_to_id(self, piece: str) -> int:
+        return self._id_map.get(piece, self._unk_id)
+
+    def is_unknown(self, tid: int) -> bool:
+        return tid == self._unk_id
+
+    def encode(self, text: str, out_type: Any = str) -> list[str]:
+        parts = text.split()
+        if not parts:
+            return []
+        return [f"▁{p}" for p in parts]
+
+    def decode(self, pieces: list[str]) -> str:
+        out = []
+        for p in pieces:
+            if self.is_unknown(self.piece_to_id(p)):
+                out.append("\u2047")
+            else:
+                out.append(p.replace("▁", " "))
+        return "".join(out).strip()
+
+
+class _RecordingTranslator:
+    """Fake CT2 Translator capturing every translate_batch call."""
+
+    def __init__(self, hypothesis: list[str]) -> None:
+        self.hypothesis = hypothesis
+        self.calls: list[dict[str, Any]] = []
+
+    def translate_batch(self, source: list[list[str]], **kwargs: Any) -> list[Any]:
+        self.calls.append({"source": source, "kwargs": kwargs})
+        return [types.SimpleNamespace(hypotheses=[list(self.hypothesis)])]
+
+
+class TestD13Unit(unittest.TestCase):
+    """Offline unit tests (zero model dependency)."""
+
+    def test_opus_dynamic_max_decoding_length_curve(self) -> None:
+        # Ultra-short (1-3 tokens) strictly capped to prevent runaway repetition
+        self.assertEqual(es.opus_max_decoding_length(0), 8)
+        self.assertEqual(es.opus_max_decoding_length(1), 8)
+        self.assertEqual(es.opus_max_decoding_length(2), 10)
+        self.assertEqual(es.opus_max_decoding_length(3), 12)
+        # Normal sentences expand smoothly without truncation
+        self.assertEqual(es.opus_max_decoding_length(4), 20)
+        self.assertEqual(es.opus_max_decoding_length(14), 50)
+        # Long sentences cap cleanly at 128
+        self.assertEqual(es.opus_max_decoding_length(40), 128)
+        self.assertEqual(es.opus_max_decoding_length(200), 128)
+        # Monotonic non-decreasing across all lengths
+        vals = [es.opus_max_decoding_length(n) for n in range(0, 80)]
+        self.assertEqual(vals, sorted(vals))
+
+    def test_nllb_dynamic_max_decoding_length_curve(self) -> None:
+        self.assertEqual(es.nllb_max_decoding_length(0), 12)
+        self.assertEqual(es.nllb_max_decoding_length(1), 13)
+        self.assertEqual(es.nllb_max_decoding_length(2), 16)
+        self.assertEqual(es.nllb_max_decoding_length(3), 19)
+        self.assertEqual(es.nllb_max_decoding_length(4), 28)
+        self.assertEqual(es.nllb_max_decoding_length(10), 52)
+        self.assertEqual(es.nllb_max_decoding_length(60), 192)
+        self.assertEqual(es.nllb_max_decoding_length(300), 192)
+        vals = [es.nllb_max_decoding_length(n) for n in range(0, 80)]
+        self.assertEqual(vals, sorted(vals))
+
+    def test_is_pure_punctuation_boundaries(self) -> None:
+        for punct in ("?", "??", "???", "？", "!", "!!!", "...", "!?", "——", "   ?  "):
+            self.assertTrue(es.is_pure_punctuation(punct), f"Expected pure punctuation: {punct!r}")
+
+        # Empty / whitespace is not pure punctuation
+        self.assertFalse(es.is_pure_punctuation(""))
+        self.assertFalse(es.is_pure_punctuation("   "))
+
+        # Real short words, letters, kana, hanzi, digits MUST NOT be treated as pure punctuation
+        for real_text in (
+            "hello", "idk", "huh", "huh?", "hi", "w", "a", "123",
+            "はい", "え？", "あ", "笑", "草", "Hey!", "모르겠어요",
+        ):
+            self.assertFalse(es.is_pure_punctuation(real_text), f"Must NOT skip real input: {real_text!r}")
+
+    def test_max_2gram_repeat_helper(self) -> None:
+        cnt, _ = max_2gram_repeat("你好 你好 你好 你好 你好")
+        self.assertGreaterEqual(cnt, 5)
+        cnt2, _ = max_2gram_repeat("哈哈哈哈哈哈")
+        self.assertGreaterEqual(cnt2, 5)
+        cnt3, _ = max_2gram_repeat("idk id k idK idsk idki idik")
+        self.assertGreaterEqual(cnt3, 5)
+        cnt_ok, _ = max_2gram_repeat("你好")
+        self.assertLess(cnt_ok, 5)
+        cnt_ok2, _ = max_2gram_repeat("欢迎来到这个世界,听得见吗?")
+        self.assertLess(cnt_ok2, 5)
+
+    def test_opus_translate_passes_repeat_control_and_dynamic_max_length(self) -> None:
+        tr = es.OpusMtTranslator(pathlib.Path("."), threads=2)
+        rec = _RecordingTranslator(["▁你", "好"])
+        tr._translator = rec
+        tr._sp_src = _FakeSentencePiece()
+        tr._sp_tgt = _FakeSentencePiece()
+
+        # Short real word MUST still call model (never skipped) and enforce short max_decoding_length
+        out, _ = tr.translate("hello")
+        self.assertEqual(out, "你好")
+        self.assertEqual(len(rec.calls), 1)
+        call = rec.calls[0]
+        self.assertEqual(call["source"], [["▁hello", "</s>"]])
+        self.assertEqual(call["kwargs"]["no_repeat_ngram_size"], es.OPUS_NO_REPEAT_NGRAM_SIZE)
+        self.assertGreaterEqual(call["kwargs"]["no_repeat_ngram_size"], 2)
+        self.assertEqual(call["kwargs"]["repetition_penalty"], es.OPUS_REPETITION_PENALTY)
+        self.assertEqual(call["kwargs"]["max_decoding_length"], es.opus_max_decoding_length(1))
+
+        # Longer input gets proportionally larger dynamic max_decoding_length
+        long_text = " ".join(["word"] * 10)
+        tr.translate(long_text)
+        self.assertEqual(rec.calls[1]["kwargs"]["max_decoding_length"], es.opus_max_decoding_length(10))
+
+        # Pure punctuation passes through verbatim without calling model
+        calls_before = len(rec.calls)
+        out_q, dt_q = tr.translate("???")
+        self.assertEqual(out_q, "???")
+        self.assertEqual(dt_q, 0.0)
+        self.assertEqual(len(rec.calls), calls_before)
+
+    def test_nllb_decode_hypothesis_strips_unknown_and_flores_tokens(self) -> None:
+        sp = _FakeSentencePiece()
+
+        # Leading <unk> + orphan comma (exact pattern from eh?/etto/a/nan in short-input-diag)
+        out = es.decode_nllb_hypothesis(sp, ["zho_Hans", "▁", "<unk>", ",", "我", "知道", "."], "zho_Hans")
+        self.assertEqual(out, "我知道.")
+        self.assertNotIn("\u2047", out)
+
+        # CT2 extra FLORES language tokens (all 206 unknown to SP) + special tokens stripped cleanly
+        flores_sample = ["ace_Arab", "eng_Latn", "jpn_Jpan", "kor_Hang", "zho_Hant", "zul_Latn", "<pad>", "<mask>"]
+        out2 = es.decode_nllb_hypothesis(sp, ["zho_Hans", *flores_sample, ",", "▁你", "好"], "zho_Hans")
+        self.assertEqual(out2, "你好")
+        self.assertNotIn("\u2047", out2)
+
+        # Mid-sentence unknown token dropped without touching legitimate punctuation
+        out3 = es.decode_nllb_hypothesis(sp, ["zho_Hans", "▁你", "好", "kor_Hang", "!", "▁欢迎"], "zho_Hans")
+        self.assertEqual(out3, "你好! 欢迎")
+        self.assertNotIn("\u2047", out3)
+
+        # Normal sentence with leading ellipsis (no unknown dropped) preserves punctuation
+        out4 = es.decode_nllb_hypothesis(sp, ["zho_Hans", "▁", "…", "好"], "zho_Hans")
+        self.assertEqual(out4, "…好")
+
+        # Hypothesis containing only unknown tokens never leaks U+2047
+        out5 = es.decode_nllb_hypothesis(sp, ["zho_Hans", "<unk>", "eng_Latn"], "zho_Hans")
+        self.assertEqual(out5, "")
+        self.assertNotIn("\u2047", out5)
+
+    def test_nllb_translate_preserves_eos_and_target_prefix_invariants(self) -> None:
+        tr = es.NllbCt2Translator(pathlib.Path("."), threads=2)
+        rec = _RecordingTranslator(["zho_Hans", "▁", "<unk>", ",", "我", "知道", "."])
+        tr._translator = rec
+        tr._sp = _FakeSentencePiece()
+
+        # Real short Japanese input MUST NOT be skipped, MUST end with </s>, MUST pass target_prefix
+        out, _ = tr.translate("え？", source_language="ja", target_language="zh-Hans")
+        self.assertEqual(out, "我知道.")
+        self.assertNotIn("\u2047", out)
+        self.assertEqual(len(rec.calls), 1)
+
+        call = rec.calls[0]
+        src_toks = call["source"][0]
+        self.assertEqual(src_toks[0], "jpn_Jpan")
+        self.assertEqual(src_toks[-1], "</s>")
+        self.assertEqual(call["kwargs"]["target_prefix"], [["zho_Hans"]])
+        self.assertTrue(call["kwargs"]["disable_unk"])
+        self.assertEqual(call["kwargs"]["no_repeat_ngram_size"], es.NLLB_NO_REPEAT_NGRAM_SIZE)
+        self.assertEqual(call["kwargs"]["max_decoding_length"], es.nllb_max_decoding_length(1))
+
+        # Pure punctuation passes through verbatim without calling model
+        calls_before = len(rec.calls)
+        out_p, dt_p = tr.translate("？", source_language="ja", target_language="zh-Hans")
+        self.assertEqual(out_p, "？")
+        self.assertEqual(dt_p, 0.0)
+        self.assertEqual(len(rec.calls), calls_before)
+
+
+class TestD13RealModelsIntegration(unittest.TestCase):
+    """Real-model regression tests against on-disk CT2 INT8 OPUS-MT and NLLB-200."""
+
+    models_dir: pathlib.Path
+    opus: es.OpusMtTranslator | None = None
+    nllb: es.NllbCt2Translator | None = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.models_dir = _discover_models_dir()
+        cls.has_deps = _has_ct2_and_sp()
+        if not cls.has_deps:
+            return
+        if find_model_path("opus_mt_en_zh", cls.models_dir) is not None:
+            cls.opus = es.OpusMtTranslator(cls.models_dir, threads=6)
+            cls.opus._ensure_loaded()
+        if find_model_path("nllb_200_600m_zh", cls.models_dir) is not None:
+            cls.nllb = es.NllbCt2Translator(cls.models_dir, threads=6)
+            cls.nllb._ensure_loaded()
+
+    def test_opus_short_input_corpus_no_repetition_or_blowup(self) -> None:
+        if not self.has_deps or self.opus is None:
+            self.skipTest("OPUS-MT disk model or ctranslate2/sentencepiece unavailable")
+
+        for text in OPUS_SHORT_CORPUS:
+            self.opus._cache.clear()
+            out, _ = self.opus.translate(text)
+            self.assertTrue(out, f"OPUS returned empty output for {text!r}")
+            self.assertNotIn("\u2047", out, f"OPUS leaked U+2047 for {text!r}")
+
+            if es.is_pure_punctuation(text):
+                self.assertEqual(out, text.strip(), f"Pure punctuation should pass through: {text!r} -> {out!r}")
+            else:
+                rep_cnt, rep_gram = max_2gram_repeat(out)
+                self.assertLess(
+                    rep_cnt,
+                    5,
+                    f"OPUS repetition regression on {text!r} -> {out!r} ({rep_gram!r} x{rep_cnt})",
+                )
+                self.assertLessEqual(
+                    len(out),
+                    24,
+                    f"OPUS output length blowup on short input {text!r} -> {out!r} (len={len(out)})",
+                )
+
+    def test_opus_full_sentences_quality_intact(self) -> None:
+        if not self.has_deps or self.opus is None:
+            self.skipTest("OPUS-MT disk model or ctranslate2/sentencepiece unavailable")
+
+        for text in OPUS_FULL_SENTENCES:
+            self.opus._cache.clear()
+            out, _ = self.opus.translate(text)
+            self.assertTrue(has_cjk(out), f"OPUS full sentence should produce Chinese: {text!r} -> {out!r}")
+            self.assertGreaterEqual(len(out), 8, f"OPUS full sentence looks truncated: {text!r} -> {out!r}")
+            rep_cnt, rep_gram = max_2gram_repeat(out)
+            self.assertLess(rep_cnt, 5, f"OPUS full sentence repeated {rep_gram!r} x{rep_cnt}: {out!r}")
+
+    def test_nllb_short_input_corpus_zero_u2047(self) -> None:
+        if not self.has_deps or self.nllb is None:
+            self.skipTest("NLLB-200 disk model or ctranslate2/sentencepiece unavailable")
+
+        for lang, corpus in (("ja", NLLB_JA_SHORT_CORPUS), ("en", NLLB_EN_SHORT_CORPUS)):
+            for text in corpus:
+                self.nllb._cache.clear()
+                out, _ = self.nllb.translate(text, source_language=lang, target_language="zh-Hans")
+                self.assertTrue(out, f"NLLB returned empty output for ({lang}) {text!r}")
+                self.assertNotIn("\u2047", out, f"NLLB leaked U+2047 on ({lang}) {text!r} -> {out!r}")
+                if es.is_pure_punctuation(text):
+                    self.assertEqual(out, text.strip(), f"Pure punctuation should pass through: {text!r} -> {out!r}")
+
+    def test_nllb_all_ct2_unknown_vocab_tokens_stripped(self) -> None:
+        if not self.has_deps or self.nllb is None:
+            self.skipTest("NLLB-200 disk model or ctranslate2/sentencepiece unavailable")
+
+        model_dir = find_model_path("nllb_200_600m_zh", self.models_dir)
+        assert model_dir is not None
+        vocab = json.loads((model_dir / "shared_vocabulary.json").read_text(encoding="utf-8"))
+        sp = self.nllb._sp
+        assert sp is not None
+
+        unk_tokens = [tok for tok in vocab if sp.is_unknown(sp.piece_to_id(tok))]
+        self.assertGreaterEqual(len(unk_tokens), 206)
+
+        # Feed every SP-unknown CT2 token directly through decode_nllb_hypothesis
+        out = es.decode_nllb_hypothesis(sp, ["zho_Hans", *unk_tokens, ",", "▁你", "好", "."], "zho_Hans")
+        self.assertEqual(out, "你好.")
+        self.assertNotIn("\u2047", out)
+
+    def test_nllb_full_sentences_quality_intact(self) -> None:
+        if not self.has_deps or self.nllb is None:
+            self.skipTest("NLLB-200 disk model or ctranslate2/sentencepiece unavailable")
+
+        for lang, text in NLLB_FULL_SENTENCES:
+            self.nllb._cache.clear()
+            out, _ = self.nllb.translate(text, source_language=lang, target_language="zh-Hans")
+            self.assertTrue(has_cjk(out), f"NLLB full sentence should produce Chinese: ({lang}) {text!r} -> {out!r}")
+            self.assertNotIn("\u2047", out, f"NLLB full sentence leaked U+2047: {out!r}")
+            self.assertGreaterEqual(len(out), 4, f"NLLB full sentence looks truncated: {text!r} -> {out!r}")
+
+
+if __name__ == "__main__":
+    unittest.main()
