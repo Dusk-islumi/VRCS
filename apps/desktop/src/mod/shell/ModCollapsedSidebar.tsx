@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  BookOpenText,
   GraduationCap,
   Mic,
   PanelLeftOpen,
@@ -32,6 +33,7 @@ const TOOLTIP_EXIT_MS = 110;
 export function ModCollapsedSidebar({
   page = "live",
   learningAvailable = false,
+  glossaryAvailable = false,
   updateAvailable = false,
   autoNewConversation = null,
   conversations,
@@ -46,6 +48,7 @@ export function ModCollapsedSidebar({
 }: {
   page?: Page;
   learningAvailable?: boolean;
+  glossaryAvailable?: boolean;
   updateAvailable?: boolean;
   autoNewConversation?: boolean | null;
   conversations: ConversationSummary[];
@@ -300,6 +303,38 @@ export function ModCollapsedSidebar({
           >
             <Mic size={18} />
           </button>
+
+          {glossaryAvailable && (
+            <button
+              className={`sidebar-icon-button mod-collapsed-nav-btn ${page === "glossary" ? "active" : ""}`}
+              type="button"
+              aria-label={t("navigation.glossary")}
+              aria-current={page === "glossary" ? "page" : undefined}
+              onPointerEnter={(event) => {
+                onPageIntent?.("glossary");
+                showTooltip(event.currentTarget, t("navigation.glossary"));
+              }}
+              onPointerDown={() => onPageIntent?.("glossary")}
+              onPointerLeave={hideTooltip}
+              onFocus={(event) => {
+                onPageIntent?.("glossary");
+                showTooltip(
+                  event.currentTarget,
+                  t("navigation.glossary"),
+                  undefined,
+                  false,
+                  event.currentTarget.matches(":focus-visible"),
+                );
+              }}
+              onBlur={hideTooltip}
+              onClick={() => {
+                hideTooltip();
+                onPageChange?.("glossary");
+              }}
+            >
+              <BookOpenText size={18} />
+            </button>
+          )}
         </nav>
 
         <div className="sidebar-rail-divider" />

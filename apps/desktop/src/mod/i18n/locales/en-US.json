@@ -2,6 +2,7 @@
   "navigation": {
     "speakers": "Speaker Voiceprints & Worlds",
     "speakersShort": "Voiceprints",
+    "glossary": "Glossaries",
     "history": "History"
   },
   "speakers": {
@@ -320,5 +321,15 @@
     "displayModeDesc": "Control how live recognition drafts update (Smooth / Settled / Instant).",
     "toolsTitle": "Voiceprint Export · OSC Relay · Game OCR",
     "toolsDesc": "Open any tool panel below; status is checked on demand only while Settings is open."
+  },
+  "modSettings": {
+    "api": {
+      "providersTab": "Providers",
+      "profileCount": "{{count}}"
+    },
+    "system": {
+      "versionBadge": "v{{version}}",
+      "updateAvailableBadge": "Update available"
+    }
   }
 }

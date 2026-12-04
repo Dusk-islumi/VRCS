@@ -1,0 +1,183 @@
+/* VRCS-mod Phase 1: 8-tab settings, collapsible system & providers groups, glossary workspace, learning settings shell */
+
+/* Collapsible group cards inside System & Providers */
+.mod-collapsible-group {
+  display: grid;
+  gap: 0;
+}
+
+.mod-collapsible-trigger {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color 140ms ease-out;
+}
+
+.mod-collapsible-trigger:hover {
+  color: var(--primary-ink);
+}
+
+.mod-collapsible-trigger:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 4px;
+}
+
+.mod-collapsible-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+}
+
+.mod-collapsible-title > svg {
+  flex: 0 0 auto;
+  color: var(--primary-ink);
+}
+
+.mod-collapsible-title > h3 {
+  min-width: 0;
+  margin: 0;
+  color: inherit;
+  font-size: var(--settings-text-section-title);
+  font-weight: var(--settings-weight-heading);
+  line-height: var(--settings-leading-tight);
+}
+
+.mod-collapsible-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  color: var(--primary-ink);
+  background: var(--primary-softer);
+  font-size: var(--settings-text-micro);
+  font-weight: var(--settings-weight-heading);
+  line-height: var(--settings-leading-label);
+  white-space: nowrap;
+}
+
+.mod-collapsible-chevron {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mod-collapsible-chevron.expanded {
+  transform: rotate(180deg);
+}
+
+.mod-collapsible-body {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+}
+
+/* Flatten nested upstream section cards inside a collapsible group to avoid double borders/headings */
+.mod-collapsible-body > .system-settings-group {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.mod-collapsible-body > .system-settings-group > .section-heading {
+  display: none;
+}
+
+.mod-collapsible-body > .about-section {
+  padding: 4px 0 0;
+}
+
+/* API & Models: Providers merged stack */
+.mod-providers-stack {
+  display: grid;
+  gap: var(--settings-group-gap);
+  min-width: 0;
+}
+
+.mod-provider-group[data-focused="true"] {
+  border-color: var(--primary);
+}
+
+.mod-provider-group-body > .api-section {
+  padding: 0;
+}
+
+/* Standalone Glossary Workspace page */
+.workspace-glossary {
+  width: 100%;
+  min-width: 0;
+  padding-bottom: 48px;
+}
+
+.mod-glossary-workspace {
+  padding-top: 4px;
+}
+
+/* Learning Workspace shell with integrated full Learning Settings modal */
+.mod-learning-workspace-shell {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mod-learning-shell-toolbar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.mod-learning-settings-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mod-learning-shell-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.api-profile-dialog.mod-learning-settings-dialog {
+  width: min(900px, 100%);
+  max-height: min(86vh, 840px);
+}
+
+.mod-learning-settings-editor {
+  min-height: 0;
+}
+
+.mod-learning-settings-dialog-body {
+  padding-right: 4px;
+}
+
+.mod-learning-settings-dialog-body .learning-section {
+  padding: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mod-collapsible-chevron {
+    transition: none;
+  }
+}

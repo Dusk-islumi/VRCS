@@ -2,6 +2,7 @@
   "navigation": {
     "speakers": "人物声纹与场景档案",
     "speakersShort": "声纹库",
+    "glossary": "术语表",
     "history": "历史对话"
   },
   "speakers": {
@@ -320,5 +321,15 @@
     "displayModeDesc": "调整实时识别草稿的刷新节奏（平滑防抖 / 稳态成句 / 极速逐字）。",
     "toolsTitle": "声纹导出 · OSC 同传 · 游戏字幕 OCR",
     "toolsDesc": "点击下方按钮可展开对应配置面板，仅在打开设置页时按需检查状态。"
+  },
+  "modSettings": {
+    "api": {
+      "providersTab": "提供商",
+      "profileCount": "{{count}} 项"
+    },
+    "system": {
+      "versionBadge": "v{{version}}",
+      "updateAvailableBadge": "有新版本"
+    }
   }
 }

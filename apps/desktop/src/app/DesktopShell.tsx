@@ -17,6 +17,7 @@ import { useConversationTransition } from "../conversations/useConversationTrans
 import { useLiveConversationScroll } from "../conversations/useLiveConversationScroll";
 import { ModConversationSidebar } from "../mod/shell/ModConversationSidebar";
 import { ModConversationSummaryCard } from "../mod/conversations/ModConversationSummaryCard";
+import { ModLearningWorkspaceShell } from "../mod/learning/ModLearningWorkspaceShell";
 import {
   ModGlobalOverlays,
   preloadModPage,
@@ -42,7 +43,7 @@ import { PlayerHistoryControls } from "../subtitles/components/PlayerHistoryCont
 import { applyPlayerProximity, applyPlayerSourceAction, applyPlayerSourceMode, applyPlayerViewPriority, sourceMode } from "../subtitles/player-controls";
 
 let learningWorkspaceModule: Promise<typeof import("../learning/components/LearningWorkspace")> | undefined;
-let settingsPanelModule: Promise<typeof import("../settings/SettingsPanel")> | undefined;
+let settingsPanelModule: Promise<typeof import("../mod/settings/ModSettingsPanel")> | undefined;
 
 function loadLearningWorkspace() {
   learningWorkspaceModule ??= import("../learning/components/LearningWorkspace").catch((error) => {
@@ -53,7 +54,7 @@ function loadLearningWorkspace() {
 }
 
 function loadSettingsPanel() {
-  settingsPanelModule ??= import("../settings/SettingsPanel").catch((error) => {
+  settingsPanelModule ??= import("../mod/settings/ModSettingsPanel").catch((error) => {
     settingsPanelModule = undefined;
     throw error;
   });
@@ -64,7 +65,7 @@ const LearningWorkspace = lazy(() => loadLearningWorkspace().then(
   ({ LearningWorkspace }) => ({ default: LearningWorkspace }),
 ));
 const SettingsPanel = lazy(() => loadSettingsPanel().then(
-  ({ SettingsPanel }) => ({ default: SettingsPanel }),
+  ({ ModSettingsPanel }) => ({ default: ModSettingsPanel }),
 ));
 
 function preloadPage(page: Page) {
@@ -172,6 +173,7 @@ export function DesktopShell({
   const [visionOpenError, setVisionOpenError] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [initialSpeakerId, setInitialSpeakerId] = useState<string | null>(null);
+  const [learningSettingsToken, setLearningSettingsToken] = useState(0);
   const [settingsNavigation, setSettingsNavigation] = useState<{
     category: SettingsCategory;
     apiTab?: ApiSettingsTab;
@@ -218,6 +220,15 @@ export function DesktopShell({
     setSettingsNavigation((current) => ({ category: "recognition", token: (current?.token ?? 0) + 1 }));
     setPage("settings");
   }, [selection.clear, setPage, setSettingsInitialCategory]);
+  const openGlossary = useCallback(() => {
+    selection.clear();
+    setPage("glossary");
+  }, [selection.clear, setPage]);
+  const openLearningSettings = useCallback(() => {
+    selection.clear();
+    setLearningSettingsToken((current) => current + 1);
+    setPage("learning");
+  }, [selection.clear, setPage]);
   const appUpdateNoticeVisible = Boolean(
     integrations.updater.noticeVisible
       && integrations.updater.update
@@ -313,6 +324,7 @@ export function DesktopShell({
           open={conversations.sidebarOpen}
           page={page}
           learningAvailable={features?.learning ?? false}
+          glossaryAvailable={Boolean(features?.glossary)}
           updateAvailable={integrations.updater.hasUnreadUpdate}
           conversations={conversations.conversations}
           activeId={conversations.activeConversation?.id}
@@ -502,30 +514,48 @@ export function DesktopShell({
               </div>
             )}
 
-            {renderModPage({ page, locale, initialSpeakerId, fallback: <PageLoading /> })}
+            {renderModPage({
+              page,
+              locale,
+              initialSpeakerId,
+              settings: settings.value,
+              onSave: settings.save,
+              onClearSettingsError: handleClearSettingsError,
+              fallback: <PageLoading />,
+            })}
 
             {page === "learning" && features?.learning && (
               <Suspense fallback={<PageLoading />}>
-                <LearningWorkspace
-                  conversation={conversations.selectedConversation}
-                  conversations={conversations.conversations}
-                  activeConversationId={conversations.activeConversation?.id}
-                  onSelectConversation={selectConversation}
-                  subtitles={conversations.selectedSubtitles}
-                  workspace={learning.workspace}
-                  ankiAvailable={features?.anki ?? false}
-                  ankiEnabled={Boolean(features?.anki && settings.value?.anki.enabled)}
-                  onOpenAiSettings={openTitleSettings}
-                  onSelect={selection.selectText}
-                  onTranslate={subtitles.translationHandler}
-                  translatingSubtitleIds={subtitles.translatingIds}
-                  hasOlder={conversations.selectedConversationHasOlder}
-                  loading={conversations.selectedLoading}
-                  loadingOlder={subtitles.loadingOlder}
-                  onLoadOlder={subtitles.loadOlder}
-                  targetViewKey={subtitles.targetViewKey}
-                  committedViewKey={subtitles.committedViewKey}
-                />
+                <ModLearningWorkspaceShell
+                  settings={settings.value}
+                  locale={locale}
+                  dictionaries={dictionary.sources}
+                  onSave={settings.save}
+                  onImportDictionary={dictionary.importFile}
+                  onDeleteDictionary={dictionary.deleteById}
+                  openToken={learningSettingsToken}
+                >
+                  <LearningWorkspace
+                    conversation={conversations.selectedConversation}
+                    conversations={conversations.conversations}
+                    activeConversationId={conversations.activeConversation?.id}
+                    onSelectConversation={selectConversation}
+                    subtitles={conversations.selectedSubtitles}
+                    workspace={learning.workspace}
+                    ankiAvailable={features?.anki ?? false}
+                    ankiEnabled={Boolean(features?.anki && settings.value?.anki.enabled)}
+                    onOpenAiSettings={openLearningSettings}
+                    onSelect={selection.selectText}
+                    onTranslate={subtitles.translationHandler}
+                    translatingSubtitleIds={subtitles.translatingIds}
+                    hasOlder={conversations.selectedConversationHasOlder}
+                    loading={conversations.selectedLoading}
+                    loadingOlder={subtitles.loadingOlder}
+                    onLoadOlder={subtitles.loadOlder}
+                    targetViewKey={subtitles.targetViewKey}
+                    committedViewKey={subtitles.committedViewKey}
+                  />
+                </ModLearningWorkspaceShell>
               </Suspense>
             )}
 
@@ -559,6 +589,8 @@ export function DesktopShell({
                   updater={integrations.updater}
                   activeConversationId={activeConversationId}
                   onConversationSpeakersUpdated={handleConversationSpeakersUpdated}
+                  onOpenGlossary={openGlossary}
+                  onOpenLearningSettings={openLearningSettings}
                 />
               </Suspense>
             )}

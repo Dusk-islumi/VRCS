@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  BookOpenText,
   ChevronDown,
   Folder,
   FolderOpen,
@@ -60,6 +61,7 @@ type ModSidebarProps = {
   open: boolean;
   page?: Page;
   learningAvailable?: boolean;
+  glossaryAvailable?: boolean;
   updateAvailable?: boolean;
   conversations: ConversationSummary[];
   activeId?: string;
@@ -92,6 +94,7 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
   open,
   page = "live",
   learningAvailable = false,
+  glossaryAvailable = false,
   updateAvailable = false,
   conversations,
   activeId,
@@ -401,6 +404,7 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
         <ModCollapsedSidebar
           page={page}
           learningAvailable={learningAvailable}
+          glossaryAvailable={glossaryAvailable}
           updateAvailable={updateAvailable}
           autoNewConversation={autoNewConversation}
           conversations={conversations}
@@ -505,6 +509,20 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
               <Mic size={17} aria-hidden="true" />
               <span>{t("navigation.speakersShort")}</span>
             </button>
+            {glossaryAvailable && (
+              <button
+                type="button"
+                className={`mod-sidebar-nav-item ${page === "glossary" ? "active" : ""}`}
+                aria-current={page === "glossary" ? "page" : undefined}
+                onFocus={() => onPageIntent?.("glossary")}
+                onPointerDown={() => onPageIntent?.("glossary")}
+                onPointerEnter={() => onPageIntent?.("glossary")}
+                onClick={() => navigateTo("glossary")}
+              >
+                <BookOpenText size={17} aria-hidden="true" />
+                <span>{t("navigation.glossary")}</span>
+              </button>
+            )}
             <button
               type="button"
               className="mod-sidebar-nav-item mod-sidebar-history-toggle"

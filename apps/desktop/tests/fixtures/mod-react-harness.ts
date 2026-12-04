@@ -103,6 +103,7 @@ export async function bundleWithReactHarness<TMod>(
   }
 
   const reactShim = {
+    Component: React.Component,
     Fragment: React.Fragment,
     StrictMode: React.StrictMode,
     createElement: React.createElement,
@@ -372,8 +373,25 @@ export async function bundleWithReactHarness<TMod>(
     plugins: [{
       name: "mod-react-test-boundaries",
       setup(builder) {
-        builder.onResolve({ filter: /\/i18n\/catalog(?:\.ts)?$/ }, () => ({
-          path: "i18n-catalog-stub",
+        builder.onResolve({ filter: /\?raw$/ }, (args) => ({
+          path: args.path,
+          namespace: "mod-test-raw",
+        }));
+        builder.onLoad({ filter: /.*/, namespace: "mod-test-raw" }, () => ({
+          contents: 'export default "";',
+          loader: "js",
+        }));
+        builder.onResolve({ filter: /(?:\/i18n\/|^\.\/)catalog(?:\.ts)?$/ }, (args) => {
+          if (args.path.startsWith("./") && !args.resolveDir.replaceAll("\\", "/").endsWith("/i18n")) {
+            return null;
+          }
+          return {
+            path: "i18n-catalog-stub",
+            namespace: "mod-test-boundary",
+          };
+        });
+        builder.onResolve({ filter: /\/mod\/i18n\/register(?:\.ts)?$/ }, () => ({
+          path: "mod-i18n-register-stub",
           namespace: "mod-test-boundary",
         }));
         builder.onResolve(
@@ -381,6 +399,14 @@ export async function bundleWithReactHarness<TMod>(
           (args) => ({ path: args.path, namespace: "mod-test-boundary" }),
         );
         builder.onLoad({ filter: /.*/, namespace: "mod-test-boundary" }, (args) => {
+          if (args.path === "mod-i18n-register-stub") {
+            return {
+              contents: `
+                export async function loadModLocaleTranslation() { return null; }
+                export async function mergeModLocaleTranslation(_locale, base) { return base; }
+              `,
+            };
+          }
           if (args.path === "i18n-catalog-stub") {
             return {
               contents: `
@@ -400,7 +426,7 @@ export async function bundleWithReactHarness<TMod>(
               contents: `
                 const r = globalThis.${bridgeKey}.react;
                 export const {
-                  Fragment, StrictMode, createContext, createElement, forwardRef, memo,
+                  Component, Fragment, StrictMode, createContext, createElement, forwardRef, memo,
                   useCallback, useContext, useEffect, useId, useImperativeHandle,
                   useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore,
                 } = r;
@@ -421,6 +447,7 @@ export async function bundleWithReactHarness<TMod>(
           if (args.path === "react-i18next") {
             return {
               contents: `
+                export const initReactI18next = { type: "3rdParty", init() {} };
                 export const useTranslation = () => ({
                   t: globalThis.${bridgeKey}.t,
                   i18n: { resolvedLanguage: globalThis.${bridgeKey}.locale },
@@ -430,6 +457,8 @@ export async function bundleWithReactHarness<TMod>(
           }
           return {
             contents: `
+              export class Channel { constructor() { this.onmessage = null; } }
+              export class Resource { constructor(rid) { this.rid = rid; } async close() {} }
               export const isTauri = () => false;
               export const invoke = async () => undefined;
             `,

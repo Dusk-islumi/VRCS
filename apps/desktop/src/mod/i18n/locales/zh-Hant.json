@@ -2,6 +2,7 @@
   "navigation": {
     "speakers": "人物聲紋與場景檔案",
     "speakersShort": "聲紋庫",
+    "glossary": "術語表",
     "history": "歷史對話"
   },
   "speakers": {
@@ -320,5 +321,15 @@
     "displayModeDesc": "調整即時辨識草稿的更新節奏（平滑防抖 / 穩態成句 / 極速逐字）。",
     "toolsTitle": "聲紋匯出 · OSC 同傳 · 遊戲字幕 OCR",
     "toolsDesc": "點擊下方按鈕可展開對應設定面板，僅在開啟設定頁時按需檢查狀態。"
+  },
+  "modSettings": {
+    "api": {
+      "providersTab": "提供商",
+      "profileCount": "{{count}} 項"
+    },
+    "system": {
+      "versionBadge": "v{{version}}",
+      "updateAvailableBadge": "有新版本"
+    }
   }
 }

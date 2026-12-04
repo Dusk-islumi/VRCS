@@ -4,12 +4,14 @@ import { useTranslation } from "react-i18next";
 
 import type { Page } from "../../app/app-types";
 import type { ConversationSummary } from "../../conversations/conversations";
+import type { SettingsSaveHandler } from "../../settings/hooks/useSettingsDraft";
 import type { Settings } from "../../settings/types";
 import { LiveModToolbarControls } from "../ocr/GameOcrRaceControl";
 import { GlobalSearchModal } from "../search/GlobalSearchModal";
 import { createGlobalSearchShortcutHandlers } from "./global-search-shortcut";
 
 let speakersWorkspaceModule: Promise<typeof import("../speakers/SpeakersWorkspace")> | undefined;
+let glossaryWorkspaceModule: Promise<typeof import("../glossary/GlossaryWorkspace")> | undefined;
 
 function loadSpeakersWorkspace() {
   speakersWorkspaceModule ??= import("../speakers/SpeakersWorkspace").catch((error) => {
@@ -19,31 +21,62 @@ function loadSpeakersWorkspace() {
   return speakersWorkspaceModule;
 }
 
+function loadGlossaryWorkspace() {
+  glossaryWorkspaceModule ??= import("../glossary/GlossaryWorkspace").catch((error) => {
+    glossaryWorkspaceModule = undefined;
+    throw error;
+  });
+  return glossaryWorkspaceModule;
+}
+
 const SpeakersWorkspace = lazy(() => loadSpeakersWorkspace().then(
   ({ SpeakersWorkspace }) => ({ default: SpeakersWorkspace }),
+));
+const GlossaryWorkspace = lazy(() => loadGlossaryWorkspace().then(
+  ({ GlossaryWorkspace }) => ({ default: GlossaryWorkspace }),
 ));
 
 export function preloadModPage(page: Page) {
   if (page === "speakers") void loadSpeakersWorkspace().catch(() => undefined);
+  if (page === "glossary") void loadGlossaryWorkspace().catch(() => undefined);
 }
 
 export function renderModPage({
   page,
   locale,
   initialSpeakerId,
+  settings,
+  onSave,
+  onClearSettingsError,
   fallback,
 }: {
   page: Page;
   locale: string;
   initialSpeakerId: string | null;
+  settings?: Settings | null;
+  onSave?: SettingsSaveHandler;
+  onClearSettingsError?: () => void;
   fallback: ReactNode;
 }): ReactNode {
-  if (page !== "speakers") return null;
-  return (
-    <Suspense fallback={fallback}>
-      <SpeakersWorkspace locale={locale} initialSpeakerId={initialSpeakerId} />
-    </Suspense>
-  );
+  if (page === "speakers") {
+    return (
+      <Suspense fallback={fallback}>
+        <SpeakersWorkspace locale={locale} initialSpeakerId={initialSpeakerId} />
+      </Suspense>
+    );
+  }
+  if (page === "glossary" && onSave && settings?.features.glossary !== false) {
+    return (
+      <Suspense fallback={fallback}>
+        <GlossaryWorkspace
+          settings={settings ?? null}
+          onSave={onSave}
+          onClearSettingsError={onClearSettingsError}
+        />
+      </Suspense>
+    );
+  }
+  return null;
 }
 
 export function ModDockButtons({
