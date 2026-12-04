@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AudioDevice } from "../../capture/types";
@@ -59,15 +59,9 @@ export type ModSettingsPanelProps = {
   modelStatus: string;
   onRefresh: () => Promise<void>;
   onRefreshSettings: () => Promise<void>;
-  onImportDictionary?: (
-    file: File,
-    onProgress?: (progress: number) => void,
-  ) => Promise<DictionarySource>;
-  onDeleteDictionary?: (id: number) => Promise<void>;
   onModelsChanged: () => Promise<void>;
   onInterfaceScaleChange: (value: number) => void;
   onSave: SettingsSaveHandler;
-  onClearSettingsError?: () => void;
   onTestOsc: () => Promise<void>;
   onStartOnboarding: () => void;
   updater: AppUpdaterState;
@@ -75,6 +69,13 @@ export type ModSettingsPanelProps = {
   onConversationSpeakersUpdated?: () => void;
   onOpenGlossary?: () => void;
   onOpenLearningSettings?: () => void;
+  /** Optional upstream SettingsPanel props kept for drop-in DesktopShell contract parity. */
+  onImportDictionary?: (
+    file: File,
+    onProgress?: (progress: number) => void,
+  ) => Promise<DictionarySource>;
+  onDeleteDictionary?: (id: number) => Promise<void>;
+  onClearSettingsError?: () => void;
 };
 
 export function ModSettingsPanel({
@@ -254,8 +255,16 @@ export function ModSettingsPanel({
   };
   const openModelAssignments = () => {
     setApiTab("models");
+    setProvidersFocus(null);
     setRequestedCategory("api");
   };
+  const handleApiTabChange = useCallback((nextTab: ModApiSettingsTab) => {
+    setApiTab(nextTab);
+    if (nextTab !== "providers") setProvidersFocus(null);
+  }, []);
+  const handleConsumeProvidersFocus = useCallback(() => {
+    setProvidersFocus(null);
+  }, []);
 
   const anki = useAnkiSettings({
     active: activeCategory === "connections" && settings.features.anki,
@@ -398,9 +407,10 @@ export function ModSettingsPanel({
           onRefreshSettings={onRefreshSettings}
           onOpenRecognition={() => setRequestedCategory("recognition")}
           activeTab={apiTab}
-          onTabChange={setApiTab}
+          onTabChange={handleApiTabChange}
           providersFocus={providersFocus}
           providersFocusToken={providersFocusToken}
+          onConsumeProvidersFocus={handleConsumeProvidersFocus}
           asrModels={recognitionModels}
           asrActions={recognitionActions}
           saveState={saveState}
@@ -430,7 +440,6 @@ export function ModSettingsPanel({
           debugRows={debugRows}
           activeConversationId={activeConversationId}
           onConversationSpeakersUpdated={onConversationSpeakersUpdated}
-          initialExpandAbout={initialResolution.kind === "category" && Boolean(initialResolution.expandAbout)}
           expandAboutToken={expandAboutToken}
         />
       )}

@@ -85,7 +85,8 @@ export function ModLearningWorkspaceShell({
   onSave,
   onImportDictionary,
   onDeleteDictionary,
-  openToken = 0,
+  openRequested = false,
+  onConsumeOpenRequest,
   children,
 }: {
   settings: Settings | null;
@@ -97,19 +98,19 @@ export function ModLearningWorkspaceShell({
     onProgress?: (progress: number) => void,
   ) => Promise<DictionarySource>;
   onDeleteDictionary: (id: number) => Promise<void>;
-  openToken?: number;
+  openRequested?: boolean;
+  onConsumeOpenRequest?: () => void;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
-  const [settingsOpen, setSettingsOpen] = useState(() => openToken > 0);
-  const lastHandledTokenRef = useRef(openToken);
+  const [settingsOpen, setSettingsOpen] = useState(() => Boolean(openRequested));
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (openToken <= 0 || openToken === lastHandledTokenRef.current) return;
-    lastHandledTokenRef.current = openToken;
+    if (!openRequested) return;
     setSettingsOpen(true);
-  }, [openToken]);
+    onConsumeOpenRequest?.();
+  }, [openRequested, onConsumeOpenRequest]);
 
   return (
     <div className="mod-learning-workspace-shell">

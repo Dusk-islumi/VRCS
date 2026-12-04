@@ -169,6 +169,9 @@ export function ModSystemSettingsSection({
     shortcuts?: string;
     error?: boolean;
   } | null>(null);
+  const effectiveAboutToken = expandAboutToken > 0
+    ? expandAboutToken
+    : (initialExpandAbout ? 1 : 0);
   const [expandedGroups, setExpandedGroups] = useState<Record<SystemGroupId, boolean>>(() => ({
     general: true,
     toolbar: false,
@@ -176,10 +179,10 @@ export function ModSystemSettingsSection({
     features: false,
     storage: false,
     updates: false,
-    about: initialExpandAbout || expandAboutToken > 0,
+    about: effectiveAboutToken > 0,
   }));
   const aboutGroupRef = useRef<HTMLElement>(null);
-  const lastHandledAboutTokenRef = useRef(expandAboutToken);
+  const lastHandledAboutTokenRef = useRef(0);
 
   useEffect(() => {
     setInterfaceScaleText(String(interfaceScale));
@@ -188,11 +191,11 @@ export function ModSystemSettingsSection({
     setPlayerIdText(draft.vrchat_player_id ?? "");
   }, [draft.vrchat_player_id]);
   useEffect(() => {
-    if (expandAboutToken <= 0 || expandAboutToken === lastHandledAboutTokenRef.current) return;
-    lastHandledAboutTokenRef.current = expandAboutToken;
-    setExpandedGroups((current) => ({ ...current, about: true }));
+    if (effectiveAboutToken <= 0 || effectiveAboutToken === lastHandledAboutTokenRef.current) return;
+    lastHandledAboutTokenRef.current = effectiveAboutToken;
+    setExpandedGroups((current) => (current.about ? current : { ...current, about: true }));
     aboutGroupRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-  }, [expandAboutToken]);
+  }, [effectiveAboutToken]);
 
   const toggleGroup = (id: SystemGroupId) => {
     setExpandedGroups((current) => ({ ...current, [id]: !current[id] }));

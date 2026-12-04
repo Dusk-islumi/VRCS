@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, LoaderCircle } from "lucide-react";
@@ -173,7 +173,7 @@ export function DesktopShell({
   const [visionOpenError, setVisionOpenError] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [initialSpeakerId, setInitialSpeakerId] = useState<string | null>(null);
-  const [learningSettingsToken, setLearningSettingsToken] = useState(0);
+  const [learningSettingsPendingOpen, setLearningSettingsPendingOpen] = useState(false);
   const [settingsNavigation, setSettingsNavigation] = useState<{
     category: SettingsCategory;
     apiTab?: ApiSettingsTab;
@@ -226,9 +226,18 @@ export function DesktopShell({
   }, [selection.clear, setPage]);
   const openLearningSettings = useCallback(() => {
     selection.clear();
-    setLearningSettingsToken((current) => current + 1);
+    setLearningSettingsPendingOpen(true);
     setPage("learning");
   }, [selection.clear, setPage]);
+  const consumeLearningSettingsOpen = useCallback(() => {
+    setLearningSettingsPendingOpen(false);
+  }, []);
+  useEffect(() => {
+    if (settings.value && !features?.glossary && page === "glossary") setPage("live");
+  }, [features?.glossary, page, setPage, settings.value]);
+  useEffect(() => {
+    if (page !== "learning") setLearningSettingsPendingOpen(false);
+  }, [page]);
   const appUpdateNoticeVisible = Boolean(
     integrations.updater.noticeVisible
       && integrations.updater.update
@@ -533,7 +542,8 @@ export function DesktopShell({
                   onSave={settings.save}
                   onImportDictionary={dictionary.importFile}
                   onDeleteDictionary={dictionary.deleteById}
-                  openToken={learningSettingsToken}
+                  openRequested={learningSettingsPendingOpen}
+                  onConsumeOpenRequest={consumeLearningSettingsOpen}
                 >
                   <LearningWorkspace
                     conversation={conversations.selectedConversation}

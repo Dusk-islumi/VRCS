@@ -38,6 +38,7 @@ export function ModApiAndModelsSection({
   onTabChange,
   providersFocus = null,
   providersFocusToken = 0,
+  onConsumeProvidersFocus,
   asrModels,
   asrActions,
   saveState,
@@ -52,6 +53,7 @@ export function ModApiAndModelsSection({
   onTabChange: (tab: ModApiSettingsTab) => void;
   providersFocus?: ModProvidersFocus | null;
   providersFocusToken?: number;
+  onConsumeProvidersFocus?: () => void;
   asrModels: RecognitionModels;
   asrActions: RecognitionActions;
   saveState: SaveState;
@@ -61,13 +63,25 @@ export function ModApiAndModelsSection({
   const locale = i18n.resolvedLanguage ?? "en-US";
   const [profilesExpanded, setProfilesExpanded] = useState(true);
   const [localExpanded, setLocalExpanded] = useState(true);
+  const [highlightedFocus, setHighlightedFocus] = useState<ModProvidersFocus | null>(() => (
+    activeTab === "providers" && providersFocusToken > 0 ? providersFocus : null
+  ));
+  const lastHandledFocusTokenRef = useRef(0);
   const profilesSectionRef = useRef<HTMLElement>(null);
   const localSectionRef = useRef<HTMLElement>(null);
   const profilesBodyId = useId();
   const localBodyId = useId();
 
   useEffect(() => {
-    if (activeTab !== "providers" || !providersFocus) return;
+    if (activeTab !== "providers") {
+      setHighlightedFocus(null);
+      return;
+    }
+    if (!providersFocus || providersFocusToken <= 0 || providersFocusToken === lastHandledFocusTokenRef.current) {
+      return;
+    }
+    lastHandledFocusTokenRef.current = providersFocusToken;
+    setHighlightedFocus(providersFocus);
     if (providersFocus === "local") {
       setLocalExpanded(true);
       localSectionRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
@@ -75,7 +89,15 @@ export function ModApiAndModelsSection({
       setProfilesExpanded(true);
       profilesSectionRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
     }
-  }, [activeTab, providersFocus, providersFocusToken]);
+    onConsumeProvidersFocus?.();
+  }, [activeTab, onConsumeProvidersFocus, providersFocus, providersFocusToken]);
+
+  const effectiveFocus = activeTab === "providers"
+    && providersFocus
+    && providersFocusToken > 0
+    && providersFocusToken !== lastHandledFocusTokenRef.current
+    ? providersFocus
+    : highlightedFocus;
 
   return (
     <div
@@ -122,13 +144,13 @@ export function ModApiAndModelsSection({
       {activeTab === "providers" && (
         <div
           className="mod-providers-stack"
-          data-focused-provider-section={providersFocus ?? undefined}
+          data-focused-provider-section={effectiveFocus ?? undefined}
         >
           <section
             ref={profilesSectionRef}
             id="mod-providers-profiles"
             data-provider-section="profiles"
-            data-focused={providersFocus === "profiles" ? "true" : undefined}
+            data-focused={effectiveFocus === "profiles" ? "true" : undefined}
             className="system-settings-group mod-collapsible-group mod-provider-group"
           >
             <button
@@ -136,7 +158,10 @@ export function ModApiAndModelsSection({
               className="mod-collapsible-trigger"
               aria-expanded={profilesExpanded}
               aria-controls={profilesBodyId}
-              onClick={() => setProfilesExpanded((current) => !current)}
+              onClick={() => {
+                setHighlightedFocus(null);
+                setProfilesExpanded((current) => !current);
+              }}
             >
               <span className="mod-collapsible-title">
                 <Cloud size={18} aria-hidden="true" />
@@ -167,7 +192,7 @@ export function ModApiAndModelsSection({
             ref={localSectionRef}
             id="mod-providers-local"
             data-provider-section="local"
-            data-focused={providersFocus === "local" ? "true" : undefined}
+            data-focused={effectiveFocus === "local" ? "true" : undefined}
             className="system-settings-group mod-collapsible-group mod-provider-group"
           >
             <button
@@ -175,7 +200,10 @@ export function ModApiAndModelsSection({
               className="mod-collapsible-trigger"
               aria-expanded={localExpanded}
               aria-controls={localBodyId}
-              onClick={() => setLocalExpanded((current) => !current)}
+              onClick={() => {
+                setHighlightedFocus(null);
+                setLocalExpanded((current) => !current);
+              }}
             >
               <span className="mod-collapsible-title">
                 <HardDrive size={18} aria-hidden="true" />

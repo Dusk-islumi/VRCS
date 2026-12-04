@@ -290,6 +290,9 @@ const GLOSSARY_WORKSPACE_PATH = fileURLToPath(
 const LEARNING_SHELL_PATH = fileURLToPath(
   new URL("../../src/mod/learning/ModLearningWorkspaceShell.tsx", import.meta.url),
 );
+const MOD_SYSTEM_SECTION_PATH = fileURLToPath(
+  new URL("../../src/mod/settings/ModSystemSettingsSection.tsx", import.meta.url),
+);
 const DESKTOP_SHELL_PATH = fileURLToPath(
   new URL("../../src/app/DesktopShell.tsx", import.meta.url),
 );
@@ -546,6 +549,38 @@ test("ModSettingsPanel renders exact 8 tabs, preserves Vision label, handles abo
     "useAsrModels must activate and fetch /api/asr/local-models/qwen when apiTab === 'providers'",
   );
 
+  // P3-1 regression: user collapses local section, switches to "models" and back to "providers" ->
+  // collapse state must be preserved and stale data-focused="true" highlight must NOT return!
+  const localCollapseBtn = apiLocal.elements.find(
+    (el) =>
+      el.type === "button"
+      && el.props.className === "mod-collapsible-trigger"
+      && JSON.stringify(el.props.children).includes("本地模型"),
+  );
+  assert.ok(localCollapseBtn);
+  (localCollapseBtn.props.onClick as () => void)();
+  const afterCollapseLocal = renderer.rerender();
+  assert.ok(!afterCollapseLocal.html.includes("local-models-section"));
+  assert.ok(!afterCollapseLocal.html.includes('data-focused="true"'));
+
+  const modelsSubTab = afterCollapseLocal.elements.find(
+    (el) => el.type === "button" && el.props["data-api-subtab"] === "models",
+  );
+  assert.ok(modelsSubTab);
+  (modelsSubTab.props.onClick as () => void)();
+  const onModelsSubTab = renderer.rerender();
+  assert.ok(!onModelsSubTab.html.includes("mod-providers-stack"));
+
+  const providersSubTab = onModelsSubTab.elements.find(
+    (el) => el.type === "button" && el.props["data-api-subtab"] === "providers",
+  );
+  assert.ok(providersSubTab);
+  (providersSubTab.props.onClick as () => void)();
+  const returnedToProviders = renderer.rerender();
+  assert.ok(!returnedToProviders.html.includes("local-models-section"), "Manual collapse must persist across sub-tab switches");
+  assert.ok(!returnedToProviders.html.includes('data-focused="true"'), "Stale deep-link focus highlight must stay cleared");
+
+  // New deep link to "profiles" focuses profiles cleanly
   renderer.rerender(
     React.createElement(
       mod.ModSettingsPanel,
@@ -753,7 +788,7 @@ test("ModLearningWorkspaceShell opens full LearningSettingsSection (AI + card te
           throw new Error("not used");
         },
         onDeleteDictionary: async () => {},
-        openToken: 0,
+        openRequested: false,
       },
       React.createElement("div", { className: "fake-learning-workspace" }, "workspace-body"),
     ),
@@ -786,34 +821,74 @@ test("ModLearningWorkspaceShell opens full LearningSettingsSection (AI + card te
   assert.equal(savedSnapshots[0].dictionary.selection_lookup_enabled, false);
   shell.renderer.unmount();
 
-  // Mounting with openToken > 0 (e.g. redirected from Settings "learning") opens dialog immediately
-  const redirected = shell.renderer.mount(
-    React.createElement(
-      shell.mod.ModLearningWorkspaceShell,
-      {
-        settings,
-        locale: "zh-CN",
-        dictionaries: [],
-        onSave: async (next: Settings) => next,
-        onImportDictionary: async () => {
-          throw new Error("not used");
-        },
-        onDeleteDictionary: async () => {},
-        openToken: 1,
+  // P2-1 regression: opening via deep link / AI settings consumes the pending flag so closing,
+  // unmounting (leaving Learning page), and remounting (returning) NEVER re-opens the modal.
+  let pendingOpen = true;
+  let consumeCalls = 0;
+  const renderShell = () => React.createElement(
+    shell.mod.ModLearningWorkspaceShell,
+    {
+      settings,
+      locale: "zh-CN",
+      dictionaries: [],
+      onSave: async (next: Settings) => next,
+      onImportDictionary: async () => {
+        throw new Error("not used");
       },
-      React.createElement("div", null, "workspace-body"),
-    ),
+      onDeleteDictionary: async () => {},
+      openRequested: pendingOpen,
+      onConsumeOpenRequest: () => {
+        consumeCalls += 1;
+        pendingOpen = false;
+      },
+    },
+    React.createElement("div", null, "workspace-body"),
   );
+
+  const redirected = shell.renderer.mount(renderShell());
   assert.equal(redirected.portalsHtml.length, 1);
   assert.ok(redirected.portalsHtml[0].includes("learning-dictionary-title"));
+  assert.equal(consumeCalls, 1, "openRequested must be consumed immediately on mount");
+  assert.equal(pendingOpen, false);
+
+  // Close the dialog via the close button
+  const closeBtn = shell.renderer.getPortalElements().find(
+    (el) => el.type === "button" && el.props.className === "api-profile-dialog-close",
+  );
+  assert.ok(closeBtn);
+  (closeBtn.props.onClick as () => void)();
+  const afterClose = shell.renderer.rerender(renderShell());
+  assert.ok(afterClose.portalsHtml.length === 0 || afterClose.portalsHtml[0].includes("closing"));
+
+  // Simulate leaving Learning page (unmount) and coming back (remount)
+  shell.renderer.unmount();
+  const remounted = shell.renderer.mount(renderShell());
+  assert.equal(remounted.portalsHtml.length, 0, "Returning to Learning page must NOT auto-reopen settings dialog");
+
+  // Triggering openRequested again while mounted opens the dialog cleanly and consumes again
+  pendingOpen = true;
+  shell.renderer.rerender(renderShell());
+  const reopened = shell.renderer.rerender(renderShell());
+  assert.equal(reopened.portalsHtml.length, 1);
+  assert.equal(consumeCalls, 2);
+  assert.equal(pendingOpen, false);
   shell.renderer.unmount();
 });
 
-test("DesktopShell mounts ModSettingsPanel, ModLearningWorkspaceShell, and sidebar glossaryAvailable cleanly", () => {
+test("DesktopShell and ModSystemSettingsSection enforce P2-1, P3-2, and P3-5 invariants", () => {
   const source = readFileSync(DESKTOP_SHELL_PATH, "utf8");
   assert.ok(source.includes("../mod/settings/ModSettingsPanel"));
   assert.ok(source.includes("ModLearningWorkspaceShell"));
   assert.ok(source.includes("glossaryAvailable={Boolean(features?.glossary)}"));
   assert.ok(source.includes("onOpenGlossary={openGlossary}"));
   assert.ok(source.includes("onOpenLearningSettings={openLearningSettings}"));
+  // P2-1: consumable pending open state instead of sticky non-zero token
+  assert.ok(source.includes("openRequested={learningSettingsPendingOpen}"));
+  assert.ok(source.includes("onConsumeOpenRequest={consumeLearningSettingsOpen}"));
+  // P3-5: defensive fallback from glossary to live when features.glossary turns false
+  assert.ok(source.includes('!features?.glossary && page === "glossary"'));
+
+  // P3-2: ModSystemSettingsSection starts lastHandledAboutTokenRef at 0 so fresh mount from "about" also scrolls
+  const systemSource = readFileSync(MOD_SYSTEM_SECTION_PATH, "utf8");
+  assert.ok(systemSource.includes("const lastHandledAboutTokenRef = useRef(0);"));
 });
