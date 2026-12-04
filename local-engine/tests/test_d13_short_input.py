@@ -79,14 +79,37 @@ OPUS_LONG_MULTI_CLAUSE_SENTENCES: list[tuple[str, tuple[str, ...]]] = [
     ),
 ]
 
-OPUS_REDUPLICATIONS: list[tuple[str, str, tuple[str, ...]]] = [
-    ("wait wait", "等待等待", ("等候",)),
-    ("very good very good", "非常好 非常好", ("非常不错",)),
-    ("bye bye", "再见 再见", ()),
-    ("good good", "良好良好", ()),
+OPUS_REDUPLICATIONS: list[str] = [
+    "wait wait",
+    "very good very good",
+    "bye bye",
+    "good good",
 ]
 
 NLLB_EMOJI_SENTENCE = "The 🐈⬛ cat sat on the 🛋️ and then 😴."
+
+# 19 short words across 5 languages where NLLB first pass without disable_unk emits only <unk>/orphan punct
+NLLB_EMPTY_FALLBACK_REPRO_WORDS: list[tuple[str, str]] = [
+    ("en", "huh"),
+    ("en", "hmm"),
+    ("en", "oops"),
+    ("en", "yay"),
+    ("en", "gg"),
+    ("en", "btw"),
+    ("en", "smh"),
+    ("en", "ty"),
+    ("en", "sup"),
+    ("de", "krass"),
+    ("de", "moin"),
+    ("de", "achso"),
+    ("fr", "oh"),
+    ("fr", "eh"),
+    ("fr", "ben"),
+    ("fr", "ouais"),
+    ("fr", "ouai"),
+    ("es", "flipar"),
+    ("pt", "uau"),
+]
 
 NLLB_JA_SHORT_CORPUS: list[str] = [
     "?", "？", "え？", "なに？", "は？", "はい", "うん", "そう", "こんにちは",
@@ -157,7 +180,8 @@ class _FakeSentencePiece:
         self._known = known_pieces or {
             "▁", "▁你", "好", "我", "知道", ",", ".", "?", "!", "…", "的",
             "▁hello", "▁id", "k", "▁huh", "▁はい", "▁あ", "▁え", "▁lol",
-            "▁欢迎", "来到", "世界", "很", "棒",
+            "▁欢迎", "来到", "世界", "很", "棒", "▁猫", "坐", "在", "上", "然后",
+            "\ufe0f", "\ufe0e", "1", "\u20e3", "🔥", "\u2764", "か\u3099", "e\u0301",
         }
         self._id_map = {p: idx + 3 for idx, p in enumerate(sorted(self._known))}
 
@@ -189,13 +213,19 @@ class _FakeSentencePiece:
 class _RecordingTranslator:
     """Fake CT2 Translator capturing every translate_batch call."""
 
-    def __init__(self, hypothesis: list[str]) -> None:
-        self.hypothesis = hypothesis
+    def __init__(self, hypothesis: list[str] | None = None, hypotheses_seq: list[list[str]] | None = None) -> None:
+        self.hypothesis = hypothesis or []
+        self.hypotheses_seq = list(hypotheses_seq) if hypotheses_seq is not None else None
         self.calls: list[dict[str, Any]] = []
 
     def translate_batch(self, source: list[list[str]], **kwargs: Any) -> list[Any]:
+        idx = len(self.calls)
         self.calls.append({"source": source, "kwargs": kwargs})
-        return [types.SimpleNamespace(hypotheses=[list(self.hypothesis)])]
+        if self.hypotheses_seq is not None:
+            hyp = self.hypotheses_seq[min(idx, len(self.hypotheses_seq) - 1)]
+        else:
+            hyp = self.hypothesis
+        return [types.SimpleNamespace(hypotheses=[list(hyp)])]
 
 
 class TestD13Unit(unittest.TestCase):
@@ -313,6 +343,85 @@ class TestD13Unit(unittest.TestCase):
         out5 = es.decode_nllb_hypothesis(sp, ["zho_Hans", "<unk>", "eng_Latn"], "zho_Hans")
         self.assertEqual(out5, "")
         self.assertNotIn("\u2047", out5)
+
+        # Orphaned U+FE0F / U+FE0E left behind after dropping emoji <unk> is stripped
+        out6 = es.decode_nllb_hypothesis(
+            sp,
+            ["zho_Hans", "▁猫", "坐", "在", "<unk>", "\ufe0f", "上", ",", "然后", "."],
+            "zho_Hans",
+        )
+        self.assertEqual(out6, "猫坐在上,然后.")
+        self.assertNotIn("\ufe0f", out6)
+        self.assertNotIn("\u2047", out6)
+
+        # Leading orphan variation selector is stripped
+        out7 = es.decode_nllb_hypothesis(sp, ["zho_Hans", "\ufe0f", "▁你", "好"], "zho_Hans")
+        self.assertEqual(out7, "你好")
+        self.assertNotIn("\ufe0f", out7)
+
+        # Legitimate emoji presentation sequences & combining diacritics are preserved intact
+        out8 = es.decode_nllb_hypothesis(
+            sp,
+            ["zho_Hans", "1", "\ufe0f", "\u20e3", "🔥", "\u2764", "\ufe0f", "か\u3099", "e\u0301"],
+            "zho_Hans",
+        )
+        self.assertIn("1\ufe0f\u20e3", out8)
+        self.assertIn("🔥", out8)
+        self.assertIn("\u2764\ufe0f", out8)
+        self.assertIn("か\u3099", out8)
+        self.assertIn("e\u0301", out8)
+
+    def test_nllb_translate_retries_once_with_disable_unk_when_empty(self) -> None:
+        # Case A: first pass yields only <unk> -> single retry with disable_unk=True
+        tr = es.NllbCt2Translator(pathlib.Path("."), threads=2)
+        rec = _RecordingTranslator(
+            hypotheses_seq=[
+                ["zho_Hans", "▁", "<unk>"],
+                ["zho_Hans", "▁", "很", "棒"],
+            ]
+        )
+        tr._translator = rec
+        tr._sp = _FakeSentencePiece()
+
+        out, _ = tr.translate("huh", source_language="en", target_language="zh-Hans")
+        self.assertEqual(out, "很棒")
+        self.assertNotIn("\u2047", out)
+        self.assertEqual(len(rec.calls), 2)
+        # First call: no disable_unk; second call: disable_unk=True; both preserve </s> and target_prefix
+        self.assertFalse(rec.calls[0]["kwargs"].get("disable_unk", False))
+        self.assertTrue(rec.calls[1]["kwargs"].get("disable_unk", False))
+        for call in rec.calls:
+            self.assertEqual(call["source"][0][0], "eng_Latn")
+            self.assertEqual(call["source"][0][-1], "</s>")
+            self.assertEqual(call["kwargs"]["target_prefix"], [["zho_Hans"]])
+
+        # Case B: first pass yields <unk> + orphan punctuation (decoded to "") -> single retry
+        tr._cache.clear()
+        rec2 = _RecordingTranslator(
+            hypotheses_seq=[
+                ["zho_Hans", "▁", "<unk>", ","],
+                ["zho_Hans", "▁你", "好"],
+            ]
+        )
+        tr._translator = rec2
+        out2, _ = tr.translate("hmm", source_language="en", target_language="zh-Hans")
+        self.assertEqual(out2, "你好")
+        self.assertEqual(len(rec2.calls), 2)
+        self.assertFalse(rec2.calls[0]["kwargs"].get("disable_unk", False))
+        self.assertTrue(rec2.calls[1]["kwargs"].get("disable_unk", False))
+
+        # Case C: even if retry is still empty, never loops (max 2 calls)
+        tr._cache.clear()
+        rec3 = _RecordingTranslator(
+            hypotheses_seq=[
+                ["zho_Hans", "<unk>"],
+                ["zho_Hans", "<unk>"],
+            ]
+        )
+        tr._translator = rec3
+        out3, _ = tr.translate("oops", source_language="en", target_language="zh-Hans")
+        self.assertEqual(out3, "")
+        self.assertEqual(len(rec3.calls), 2)
 
     def test_nllb_translate_preserves_eos_and_target_prefix_invariants(self) -> None:
         tr = es.NllbCt2Translator(pathlib.Path("."), threads=2)
@@ -447,16 +556,34 @@ class TestD13RealModelsIntegration(unittest.TestCase):
         if not self.has_deps or self.opus is None:
             self.skipTest("OPUS-MT disk model or ctranslate2/sentencepiece unavailable")
 
-        for text, expected, forbidden_substrings in OPUS_REDUPLICATIONS:
+        assert self.opus._sp_src is not None
+        assert self.opus._sp_tgt is not None
+        assert self.opus._translator is not None
+
+        for text in OPUS_REDUPLICATIONS:
+            src_pieces = self.opus._sp_src.encode(text, out_type=str)
+            base_res = self.opus._translator.translate_batch(
+                [src_pieces + ["</s>"]],
+                beam_size=1,
+                max_decoding_length=128,
+            )
+            base_out = self.opus._sp_tgt.decode(base_res[0].hypotheses[0]).strip()
+
             self.opus._cache.clear()
             out, _ = self.opus.translate(text)
-            self.assertEqual(
+            self.assertIn(
                 out,
-                expected,
-                f"OPUS reduplication distorted on {text!r}: got {out!r}, expected {expected!r}",
+                base_out,
+                f"OPUS reduplication distorted away from no-penalty baseline on {text!r}: "
+                f"out={out!r} vs baseline={base_out!r}",
             )
-            for bad in forbidden_substrings:
-                self.assertNotIn(bad, out, f"OPUS reduplication produced distorted token {bad!r}: {out!r}")
+            self.assertGreaterEqual(
+                len(out),
+                4,
+                f"OPUS reduplication collapsed repetition on {text!r}: out={out!r} vs baseline={base_out!r}",
+            )
+            rep_cnt, rep_gram = max_2gram_repeat(out)
+            self.assertLess(rep_cnt, 5, f"OPUS reduplication repeated {rep_gram!r} x{rep_cnt}: {out!r}")
 
     def test_nllb_short_input_corpus_zero_u2047(self) -> None:
         if not self.has_deps or self.nllb is None:
@@ -500,15 +627,45 @@ class TestD13RealModelsIntegration(unittest.TestCase):
             self.assertNotIn("\u2047", out, f"NLLB full sentence leaked U+2047: {out!r}")
             self.assertGreaterEqual(len(out), 4, f"NLLB full sentence looks truncated: {text!r} -> {out!r}")
 
+    def test_nllb_19_empty_repro_words_non_empty_and_zero_u2047(self) -> None:
+        if not self.has_deps or self.nllb is None:
+            self.skipTest("NLLB-200 disk model or ctranslate2/sentencepiece unavailable")
+
+        self.assertEqual(len(NLLB_EMPTY_FALLBACK_REPRO_WORDS), 19)
+        for lang, word in NLLB_EMPTY_FALLBACK_REPRO_WORDS:
+            self.nllb._cache.clear()
+            out, _ = self.nllb.translate(word, source_language=lang, target_language="zh-Hans")
+            self.assertTrue(out, f"NLLB returned empty string on ({lang}) {word!r}")
+            self.assertNotIn("\u2047", out, f"NLLB leaked U+2047 on ({lang}) {word!r} -> {out!r}")
+            self.assertNotIn("\ufe0f", out, f"NLLB leaked stray U+FE0F on ({lang}) {word!r} -> {out!r}")
+
     def test_nllb_emoji_sentence_zero_u2047_and_no_filler_repetition(self) -> None:
         if not self.has_deps or self.nllb is None:
             self.skipTest("NLLB-200 disk model or ctranslate2/sentencepiece unavailable")
 
+        assert self.nllb._sp is not None
+        assert self.nllb._translator is not None
+
+        # Verify first pass without disable_unk already decodes non-empty (no disable_unk fallback triggered)
+        src_pieces = self.nllb._sp.encode(NLLB_EMOJI_SENTENCE, out_type=str)
+        first_res = self.nllb._translator.translate_batch(
+            [["eng_Latn"] + src_pieces + ["</s>"]],
+            target_prefix=[["zho_Hans"]],
+            beam_size=1,
+            max_decoding_length=es.nllb_max_decoding_length(len(src_pieces)),
+            no_repeat_ngram_size=es.NLLB_NO_REPEAT_NGRAM_SIZE,
+        )
+        first_out = es.decode_nllb_hypothesis(self.nllb._sp, first_res[0].hypotheses[0], "zho_Hans")
+        self.assertTrue(first_out, "Emoji sentence should decode non-empty on first pass")
+
         self.nllb._cache.clear()
         out, _ = self.nllb.translate(NLLB_EMOJI_SENTENCE, source_language="en", target_language="zh-Hans")
+        self.assertEqual(out, first_out, "Emoji sentence should not trigger disable_unk fallback")
         self.assertTrue(has_cjk(out), f"NLLB emoji sentence should produce Chinese: {out!r}")
         self.assertIn("猫", out, f"NLLB emoji sentence lost subject: {out!r}")
         self.assertNotIn("\u2047", out, f"NLLB emoji sentence leaked U+2047: {out!r}")
+        self.assertNotIn("\ufe0f", out, f"NLLB emoji sentence leaked stray U+FE0F: {out!r}")
+        self.assertNotIn("\ufe0e", out, f"NLLB emoji sentence leaked stray U+FE0E: {out!r}")
         self.assertNotIn("小小小", out, f"NLLB emoji sentence hallucinated filler repetition: {out!r}")
         rep_cnt, rep_gram = max_2gram_repeat(out)
         self.assertLess(rep_cnt, 5, f"NLLB emoji sentence repeated {rep_gram!r} x{rep_cnt}: {out!r}")

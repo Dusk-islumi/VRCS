@@ -182,6 +182,27 @@ def nllb_max_decoding_length(src_token_count: int) -> int:
     return min(NLLB_MAX_DECODING_LENGTH_CAP, max(20, src_token_count * 4 + 12))
 
 
+def _strip_orphaned_variation_selectors(text: str) -> str:
+    """Remove stray U+FE0E/U+FE0F left behind when a preceding emoji/symbol was dropped as <unk>."""
+    if "\ufe0f" not in text and "\ufe0e" not in text:
+        return text
+    out: list[str] = []
+    n = len(text)
+    for i, ch in enumerate(text):
+        if ch in ("\ufe0e", "\ufe0f"):
+            if not out:
+                continue
+            prev = out[-1]
+            prev_cat = unicodedata.category(prev)
+            next_ch = text[i + 1] if i + 1 < n else ""
+            is_keycap_base = prev in "0123456789#*" and next_ch == "\u20e3"
+            is_symbol_base = prev_cat[0] == "S" or prev in ("\u203c", "\u2049", "\u2139")
+            if not (is_symbol_base or is_keycap_base):
+                continue
+        out.append(ch)
+    return "".join(out)
+
+
 def decode_nllb_hypothesis(sp: Any, hypothesis: list[str] | tuple[str, ...], tgt_flores: str) -> str:
     """Decode an NLLB CT2 hypothesis while stripping leading language prefix and all SP-unknown tokens.
 
@@ -215,6 +236,7 @@ def decode_nllb_hypothesis(sp: Any, hypothesis: list[str] | tuple[str, ...], tgt
         out = out.lstrip(" ,，、;；:：").strip()
     if "\u2047" in out:
         out = out.replace("\u2047", "").strip()
+    out = _strip_orphaned_variation_selectors(out).strip()
     return out
 
 
@@ -287,14 +309,26 @@ class NllbCt2Translator:
             src_pieces = self._sp.encode(cleaned, out_type=str)
             toks = [src_flores] + src_pieces + ["</s>"]
             max_len = nllb_max_decoding_length(len(src_pieces))
+            eff_beam = max(1, min(beam_size, 4))
             res = self._translator.translate_batch(
                 [toks],
                 target_prefix=[[tgt_flores]],
-                beam_size=max(1, min(beam_size, 4)),
+                beam_size=eff_beam,
                 max_decoding_length=max_len,
                 no_repeat_ngram_size=NLLB_NO_REPEAT_NGRAM_SIZE,
             )
             out = decode_nllb_hypothesis(self._sp, res[0].hypotheses[0], tgt_flores)
+            if not out:
+                # Single on-demand retry with disable_unk=True when first pass emitted only <unk>/orphan punct
+                res_fallback = self._translator.translate_batch(
+                    [toks],
+                    target_prefix=[[tgt_flores]],
+                    beam_size=eff_beam,
+                    max_decoding_length=max_len,
+                    no_repeat_ngram_size=NLLB_NO_REPEAT_NGRAM_SIZE,
+                    disable_unk=True,
+                )
+                out = decode_nllb_hypothesis(self._sp, res_fallback[0].hypotheses[0], tgt_flores)
             dt_ms = (time.perf_counter() - t0) * 1000.0
             self._cache[cache_key] = out
             if len(self._cache) > self._cache_max:
