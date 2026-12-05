@@ -73,6 +73,7 @@ git diff --name-only --diff-filter=U     # 看冲突文件
 | `pipeline/dependencies.rs` | impl 块插入点 | 两边都留（mod 钩子方法 + 上游新增方法） |
 | `pipeline/mod.rs` | 音频分支 | mod 的世界音频抑制闸门作外层 `if`，`else` 分支用上游的 VAD 实现 |
 | `app/DesktopShell.tsx` | 布局与挂载 | 保留 mod 的无坞布局与 Mod* 组件；上游新增的 `SectionErrorBoundary` 要包回去 |
+| `db/conversations.rs` | `create_conversation_with_title` 的新建条件 | 条件是 `subtitle_count > 0 \|\| mod_ext::db::conversations::should_archive_empty_active(...)`，判定逻辑全在 mod_ext；冲突时保留 mod 的 `\|\|` 分支（否则「开启新对话」会复用带旧世界标题的空会话） |
 
 ### 解完必做
 
