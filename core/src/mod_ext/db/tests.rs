@@ -1309,3 +1309,78 @@ fn p1_3_continue_corrects_world_name_and_title_without_overwriting_custom_or_sum
     assert_eq!(summary_after.as_deref(), Some("AI Summary"));
     assert_eq!(meta_world_d.as_deref(), Some("D"));
 }
+
+/// 点「开启新对话」时，被 mod 盖章写入 VRChat 世界名（或跨天残留）的空 active 会话
+/// 必须被归档并新建一个干净会话，否则界面会停留在昨天的世界标题里。
+#[test]
+fn new_conversation_rotates_stale_empty_active_conversation() {
+    use crate::mod_ext::db::conversations::should_archive_empty_active;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stale-empty-active.db");
+    let mut db = Database::open(&path).unwrap();
+
+    let first_id = db
+        .conversation_catalog()
+        .unwrap()
+        .conversations
+        .into_iter()
+        .find(|conversation| conversation.active)
+        .unwrap()
+        .id;
+
+    // 刚创建、干净的空会话不应被轮换（保持上游原有行为）。
+    assert!(!should_archive_empty_active(db.conn(), &first_id).unwrap());
+    let (reused, _) = db.create_conversation_with_title(false).unwrap();
+    assert_eq!(
+        reused
+            .conversations
+            .iter()
+            .find(|conversation| conversation.active)
+            .unwrap()
+            .id,
+        first_id
+    );
+
+    // 模拟 mod 在进入世界时把世界名写进 automatic_title。
+    db.conn()
+        .execute(
+            "UPDATE conversations SET automatic_title = 'High FPS Hangout' WHERE id = ?1",
+            params![first_id.as_str()],
+        )
+        .unwrap();
+    assert!(should_archive_empty_active(db.conn(), &first_id).unwrap());
+
+    let (rotated, _) = db.create_conversation_with_title(false).unwrap();
+    let active = rotated
+        .conversations
+        .iter()
+        .find(|conversation| conversation.active)
+        .unwrap();
+    assert_ne!(active.id, first_id);
+    assert!(active.automatic_title.is_none());
+    assert_eq!(active.subtitle_count, 0);
+    assert!(
+        rotated
+            .conversations
+            .iter()
+            .find(|conversation| conversation.id == first_id)
+            .unwrap()
+            .ended_at
+            .is_some()
+    );
+
+    // 没有标题但跨天残留的空会话同样要轮换。
+    let new_id = active.id.clone();
+    let three_days_ago = (chrono::Local::now() - chrono::Duration::days(3)).to_rfc3339();
+    db.conn()
+        .execute(
+            "UPDATE conversations
+                SET automatic_title = NULL, custom_title = NULL, summary_title = NULL,
+                    started_at = ?1, updated_at = ?1
+              WHERE id = ?2",
+            params![three_days_ago.as_str(), new_id.as_str()],
+        )
+        .unwrap();
+    assert!(should_archive_empty_active(db.conn(), &new_id).unwrap());
+}

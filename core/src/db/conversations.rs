@@ -63,7 +63,15 @@ impl Database {
         let transaction = self.conn.transaction()?;
         let active = active_conversation(&transaction)?;
         let mut job = None;
-        if active.subtitle_count > 0 {
+        // mod：空但已被写入标题（例如 VRChat 世界名）或跨天残留的 active 会话，
+        // 点「开启新对话」时也应归档并新建，否则界面会停留在昨天的世界标题里。
+        // 判定逻辑放在 mod_ext，这里只增加一个条件，保持与上游的冲突面最小。
+        if active.subtitle_count > 0
+            || crate::mod_ext::db::conversations::should_archive_empty_active(
+                &transaction,
+                &active.id,
+            )?
+        {
             let now = now_iso8601();
             transaction.execute(
                 "UPDATE conversations SET ended_at = ?1 WHERE id = ?2",

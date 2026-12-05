@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::db::Database;
@@ -671,4 +671,49 @@ impl Database {
         }
         Ok((input, max_id))
     }
+}
+
+/// 判断当前 active 会话是否为「陈旧的空会话」：没有任何字幕，却已经被写入标题
+/// （mod 在进入 VRChat 世界时会把世界名写进 automatic_title），或者不是今天创建的。
+///
+/// 上游 `create_conversation_with_title` 只在 active 会话有字幕时才归档并新建；
+/// 直接复用这类空会话会让「开启新对话」看起来没有生效——界面仍停留在昨天的
+/// 世界标题与时间上。判定逻辑集中在这里，上游只增加一行条件调用。
+pub fn should_archive_empty_active(conn: &Connection, id: &str) -> AppResult<bool> {
+    let row = conn
+        .query_row(
+            "SELECT automatic_title, custom_title, summary_title, started_at
+               FROM conversations
+              WHERE id = ?1
+                AND ended_at IS NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM subtitles
+                     WHERE subtitles.conversation_id = conversations.id
+                )",
+            params![id],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((automatic_title, custom_title, summary_title, started_at)) = row else {
+        return Ok(false);
+    };
+    if automatic_title.is_some() || custom_title.is_some() || summary_title.is_some() {
+        return Ok(true);
+    }
+    Ok(!started_on_local_today(&started_at))
+}
+
+fn started_on_local_today(started_at: &str) -> bool {
+    let Ok(started) = chrono::DateTime::parse_from_rfc3339(started_at) else {
+        // 时间格式异常时保守处理：当作今天的会话，避免误归档。
+        return true;
+    };
+    started.with_timezone(&chrono::Local).date_naive() == chrono::Local::now().date_naive()
 }
