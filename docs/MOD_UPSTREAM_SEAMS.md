@@ -81,8 +81,18 @@ cargo test -p vrcs-core --lib        # 本机可跑，不依赖 libclang
 npm --workspace apps/desktop run build
 ```
 
-`cargo check --workspace` 在本机会因 `openvr_sys` 缺 `libclang.dll` 失败，
-这是环境问题不是代码问题；要用全量检查就推云端跑。
+`cargo check --workspace` 在本机会因 `openvr_sys` 缺 `libclang.dll` 失败。
+不用装整套 LLVM，`pip install --target <目录> libclang` 就带了一个 `clang/native/libclang.dll`：
+
+```bash
+export LIBCLANG_PATH="<目录>/clang/native"
+export CARGO_TARGET_DIR="$(pwd)/.build"
+npm --workspace apps/desktop run tauri -- build --features vulkan \
+  --config src-tauri/tauri.mod.conf.json --no-sign --bundles nsis
+```
+
+`--config tauri.mod.conf.json` 打出来的是**带本地引擎**的包（约 64 MB）；
+`tauri.release.conf.json` 是发布用的精简包（约 9 MB，不含引擎）。
 
 ---
 
