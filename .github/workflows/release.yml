@@ -1,6 +1,9 @@
 name: Release
 
 on:
+  # fork 上的 tag push 不会触发 workflow（GitHub 对 fork 的限制），
+  # 保留手动入口：dispatch 到 tag ref 时行为与正式发布一致。
+  workflow_dispatch:
   push:
     branches:
       - main
