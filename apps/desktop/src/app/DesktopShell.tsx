@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useRef, useState } from "react";
 import type { ComponentProps, CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, LoaderCircle } from "lucide-react";
@@ -29,6 +29,7 @@ import {
   ModTopCaptureControls,
   ModWindowCompactButton,
 } from "../mod/shell/ModTopCaptureControls";
+import { useModShellState } from "../mod/shell/useModShellState";
 
 import type { SettingsCategory } from "../settings/settings-types";
 import type { ApiSettingsTab } from "../settings/sections/ApiSettingsSection";
@@ -192,14 +193,18 @@ export function DesktopShell({
       && profile.capabilities.supports_text_generation));
   const [sidebarResizing, setSidebarResizing] = useState(false);
   const [visionOpenError, setVisionOpenError] = useState(false);
-  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
-  const [initialSpeakerId, setInitialSpeakerId] = useState<string | null>(null);
-  const [learningSettingsPendingOpen, setLearningSettingsPendingOpen] = useState(false);
   const [settingsNavigation, setSettingsNavigation] = useState<{
     category: SettingsCategory;
     apiTab?: ApiSettingsTab;
     token: number;
   } | null>(null);
+  const mod = useModShellState({
+    page,
+    setPage,
+    setSettingsInitialCategory,
+    setSettingsNavigation,
+    workspace,
+  });
   const openVision = useCallback(() => {
     setVisionOpenError(false);
     void openDesktopVision().catch(() => setVisionOpenError(true));
@@ -252,24 +257,6 @@ export function DesktopShell({
     setSettingsNavigation((current) => ({ category: "recognition", token: (current?.token ?? 0) + 1 }));
     setPage("settings");
   }, [selection.clear, setPage, setSettingsInitialCategory]);
-  const openGlossary = useCallback(() => {
-    selection.clear();
-    setPage("glossary");
-  }, [selection.clear, setPage]);
-  const openLearningSettings = useCallback(() => {
-    selection.clear();
-    setLearningSettingsPendingOpen(true);
-    setPage("learning");
-  }, [selection.clear, setPage]);
-  const consumeLearningSettingsOpen = useCallback(() => {
-    setLearningSettingsPendingOpen(false);
-  }, []);
-  useEffect(() => {
-    if (settings.value && !features?.glossary && page === "glossary") setPage("live");
-  }, [features?.glossary, page, setPage, settings.value]);
-  useEffect(() => {
-    if (page !== "learning") setLearningSettingsPendingOpen(false);
-  }, [page]);
   const appUpdateNoticeVisible = Boolean(
     integrations.updater.noticeVisible
       && integrations.updater.update
@@ -309,14 +296,6 @@ export function DesktopShell({
     onboarding.restart();
   }, [onboarding.restart, runtime.health?.capture_requested]);
 
-  const handlePageChange = useCallback((next: Page) => {
-    selection.clear();
-    if (next === "settings") {
-      setSettingsNavigation(null);
-      setSettingsInitialCategory("system");
-    }
-    setPage(next);
-  }, [selection.clear, setPage, setSettingsInitialCategory]);
   const selectConversation = useCallback((id: string) => {
     conversations.selectConversation(id);
     selection.clear();
@@ -334,10 +313,7 @@ export function DesktopShell({
   const toggleConversationSidebar = useCallback(() => {
     conversations.setSidebarOpen((current) => !current);
   }, [conversations.setSidebarOpen]);
-  const activeConversationId = conversations.selectedConversation?.id ?? conversations.activeConversation?.id ?? null;
-  const handleConversationSpeakersUpdated = useCallback(() => {
-    if (activeConversationId) void subtitles.openConversation(activeConversationId);
-  }, [activeConversationId, subtitles.openConversation]);
+  const handleConversationSpeakersUpdated = mod.handleConversationSpeakersUpdated;
 
   return (
     <div
@@ -379,7 +355,7 @@ export function DesktopShell({
           onToggle={toggleConversationSidebar}
           onNew={createConversation}
           onSelect={selectConversation}
-          onPageChange={handlePageChange}
+          onPageChange={mod.handlePageChange}
           onPageIntent={preloadPage}
           onRename={conversations.renameConversation}
           onIconChange={conversations.setConversationIcon}
@@ -388,7 +364,7 @@ export function DesktopShell({
           onGenerateTitle={conversations.generateTitle}
           titleConfigured={titleConfigured}
           onOpenTitleSettings={openTitleSettings}
-          onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
+          onOpenGlobalSearch={() => mod.setGlobalSearchOpen(true)}
         />
         {conversations.sidebarOpen && (
           <button
@@ -568,7 +544,7 @@ export function DesktopShell({
             {renderModPage({
               page,
               locale,
-              initialSpeakerId,
+              initialSpeakerId: mod.initialSpeakerId,
               settings: settings.value,
               onSave: settings.save,
               onClearSettingsError: handleClearSettingsError,
@@ -585,8 +561,8 @@ export function DesktopShell({
                   onSave={settings.save}
                   onImportDictionary={dictionary.importFile}
                   onDeleteDictionary={dictionary.deleteById}
-                  openRequested={learningSettingsPendingOpen}
-                    onConsumeOpenRequest={consumeLearningSettingsOpen}
+                  openRequested={mod.learningSettingsPendingOpen}
+                    onConsumeOpenRequest={mod.consumeLearningSettingsOpen}
                   >
                   <LearningWorkspace
                     conversation={conversations.selectedConversation}
@@ -597,7 +573,7 @@ export function DesktopShell({
                     workspace={learning.workspace}
                     ankiAvailable={features?.anki ?? false}
                     ankiEnabled={Boolean(features?.anki && settings.value?.anki.enabled)}
-                    onOpenAiSettings={openLearningSettings}
+                    onOpenAiSettings={mod.openLearningSettings}
                     onSelect={selection.selectText}
                     onTranslate={subtitles.translationHandler}
                     translatingSubtitleIds={subtitles.translatingIds}
@@ -642,10 +618,10 @@ export function DesktopShell({
                     onTestOsc={settings.testOsc}
                     onStartOnboarding={handleStartOnboarding}
                     updater={integrations.updater}
-                    activeConversationId={activeConversationId}
+                    activeConversationId={mod.activeConversationId}
                     onConversationSpeakersUpdated={handleConversationSpeakersUpdated}
-                    onOpenGlossary={openGlossary}
-                    onOpenLearningSettings={openLearningSettings}
+                    onOpenGlossary={mod.openGlossary}
+                    onOpenLearningSettings={mod.openLearningSettings}
                   />
                 </Suspense>
               </SectionErrorBoundary>
@@ -699,8 +675,8 @@ export function DesktopShell({
             page={page}
             coreReady={runtime.ready}
             conversations={conversations.conversations}
-            globalSearchOpen={globalSearchOpen}
-            setGlobalSearchOpen={setGlobalSearchOpen}
+            globalSearchOpen={mod.globalSearchOpen}
+            setGlobalSearchOpen={mod.setGlobalSearchOpen}
             onSelectConversation={(conversationId) => {
               if (page !== "live") setPage("live");
               selectConversation(conversationId);
@@ -710,7 +686,7 @@ export function DesktopShell({
               selectConversationAt(conversationId, subtitleId);
             }}
             onOpenSpeakerProfile={(profileId) => {
-              setInitialSpeakerId(profileId);
+              mod.setInitialSpeakerId(profileId);
               setPage("speakers");
             }}
           />
