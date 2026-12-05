@@ -4,7 +4,7 @@
 //! VRChat process itself, and publishes a small snapshot. Consumers such as the
 //! player-audio worker read the snapshot instead of owning file polling.
 #[cfg(any(windows, target_os = "linux", test))]
-mod watcher;
+pub(crate) mod watcher;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

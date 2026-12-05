@@ -262,7 +262,7 @@ impl WorldWatcher {
                     self.world_name = update.into_name();
                     self.name_search_end = None;
                 }
-                if apply_location_events(
+                if crate::mod_ext::vrchat_location::apply_location_events(
                     &self.partial[..=end],
                     &mut self.instance_location,
                     &mut self.traveling_location,
@@ -369,8 +369,11 @@ impl WorldWatcher {
                 };
                 let mut chunk_instance = None;
                 let mut chunk_traveling = None;
-                let replay =
-                    apply_location_events(bytes, &mut chunk_instance, &mut chunk_traveling);
+                let replay = crate::mod_ext::vrchat_location::apply_location_events(
+                    bytes,
+                    &mut chunk_instance,
+                    &mut chunk_traveling,
+                );
                 if self.pending_enter_without_location
                     && let Some(dest) = chunk_traveling.take()
                 {
@@ -624,7 +627,7 @@ impl NameUpdate {
     }
 }
 
-fn parse_line(line: &[u8]) -> Option<LogLine<'_>> {
+pub(crate) fn parse_line(line: &[u8]) -> Option<LogLine<'_>> {
     if line.len() > LINE_LIMIT {
         return None;
     }
@@ -761,121 +764,6 @@ fn latest_name_update(bytes: &[u8]) -> Option<NameUpdate> {
         parse_line(line)
             .and_then(|parsed| recognize(&parsed))
             .and_then(name_update)
-    })
-}
-
-// Empty or non-`wrld_` locations are always ignored and never overwrite `instance_location`;
-// only `LogEvent::InstanceLeft` clears `instance_location`.
-fn valid_vrchat_location(raw: &str) -> Option<String> {
-    crate::mod_ext::room_format::parse_vrchat_location(raw).instance_key
-}
-
-enum LocationEvent {
-    Traveling(String),
-    Joining(String),
-    EnteringRoom,
-    LeftRoom,
-}
-
-#[derive(Default)]
-struct LocationReplay {
-    resolved_instance: bool,
-    entered_without_location: bool,
-}
-
-fn location_event_from_line(parsed: &LogLine<'_>) -> Option<LocationEvent> {
-    if let Some(event) = recognize(parsed) {
-        match event {
-            LogEvent::InstanceLeft => return Some(LocationEvent::LeftRoom),
-            LogEvent::InstanceEntering { .. } => return Some(LocationEvent::EnteringRoom),
-            LogEvent::InstanceJoining { location, .. } => {
-                return valid_vrchat_location(&location).map(LocationEvent::Joining);
-            }
-            LogEvent::Traveling { location, .. } => {
-                return valid_vrchat_location(&location).map(LocationEvent::Traveling);
-            }
-            _ => {}
-        }
-    }
-    if parsed.tag != Some("Behaviour") {
-        return None;
-    }
-    let message = parsed.message.trim();
-    if message.starts_with("Joining friend:") {
-        return None;
-    }
-    if let Some(dest) = message
-        .strip_prefix("Destination fetching: ")
-        .or_else(|| message.strip_prefix("Destination set: "))
-    {
-        return valid_vrchat_location(dest).map(LocationEvent::Traveling);
-    }
-    let candidate = message
-        .strip_prefix("Joining or Creating Room: ")
-        .or_else(|| message.strip_prefix("Joining "))?;
-    valid_vrchat_location(candidate).map(LocationEvent::Joining)
-}
-
-fn apply_location_events(
-    bytes: &[u8],
-    instance_location: &mut Option<String>,
-    traveling_location: &mut Option<String>,
-) -> LocationReplay {
-    let mut replay = LocationReplay::default();
-    let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') else {
-        return replay;
-    };
-    for line in bytes[..end].split(|byte| *byte == b'\n') {
-        let Some(parsed) = parse_line(line) else {
-            continue;
-        };
-        let Some(event) = location_event_from_line(&parsed) else {
-            continue;
-        };
-        match event {
-            LocationEvent::Traveling(loc) => {
-                *traveling_location = Some(loc);
-            }
-            LocationEvent::Joining(loc) => {
-                *instance_location = Some(loc);
-                *traveling_location = None;
-                replay.resolved_instance = true;
-                replay.entered_without_location = false;
-            }
-            LocationEvent::EnteringRoom => {
-                if let Some(dest) = traveling_location.take() {
-                    *instance_location = Some(dest);
-                    replay.resolved_instance = true;
-                    replay.entered_without_location = false;
-                } else if !replay.resolved_instance {
-                    replay.entered_without_location = true;
-                }
-            }
-            LocationEvent::LeftRoom => {
-                *instance_location = None;
-                replay.resolved_instance = true;
-                replay.entered_without_location = false;
-            }
-        }
-    }
-    replay
-}
-
-fn last_marker(bytes: &[u8]) -> Option<bool> {
-    // An unfinished line is retained for the next poll, not interpreted early.
-    let end = bytes.iter().rposition(|byte| *byte == b'\n')?;
-    bytes[..end].rsplit(|byte| *byte == b'\n').find_map(|line| {
-        let parsed = parse_line(line)?;
-        if is_world_loaded_line(&parsed) {
-            Some(true)
-        } else if recognize(&parsed)
-            .as_ref()
-            .is_some_and(is_instance_transition)
-        {
-            Some(false)
-        } else {
-            None
-        }
     })
 }
 

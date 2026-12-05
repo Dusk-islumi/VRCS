@@ -16,3 +16,5 @@ pub(crate) mod startup;
 pub(crate) mod summary;
 pub(crate) mod tasks;
 pub(crate) mod translation;
+#[cfg(any(windows, target_os = "linux", test))]
+pub(crate) mod vrchat_location;
