@@ -1,9 +1,6 @@
 name: Release
 
 on:
-  # fork 上的 tag push 不会触发 workflow（GitHub 对 fork 的限制），
-  # 保留手动入口：dispatch 到 tag ref 时行为与正式发布一致。
-  workflow_dispatch:
   push:
     branches:
       - main
@@ -112,72 +109,6 @@ jobs:
         run: |
           $version = (Get-Content -LiteralPath "apps/desktop/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
           .\scripts\build-release.ps1 -Version $version -SkipInstall -SkipTests -KeepOpenVrCache
-      - uses: actions/setup-python@v5
-        if: startsWith(github.ref, 'refs/tags/')
-        with:
-          python-version: "3.12"
-
-      - name: Prepare local engine sources
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        run: |
-          $dst = "apps/desktop/src-tauri/resources/local-engine"
-          New-Item -ItemType Directory -Force -Path "$dst/python/Lib/site-packages" | Out-Null
-          Copy-Item -Path "local-engine/*.py" -Destination $dst -Force
-
-      - name: Cache engine dependencies
-        if: startsWith(github.ref, 'refs/tags/')
-        id: engine-cache
-        uses: actions/cache@v4
-        with:
-          path: apps/desktop/src-tauri/resources/local-engine/python/Lib/site-packages
-          key: local-engine-win-py312-${{ hashFiles('local-engine/requirements.txt') }}
-
-      - name: Install engine dependencies
-        if: startsWith(github.ref, 'refs/tags/') && steps.engine-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          python -m pip install --disable-pip-version-check --only-binary=:all: `
-            --target "apps/desktop/src-tauri/resources/local-engine/python/Lib/site-packages" `
-            -r "local-engine/requirements.txt"
-
-      - name: Assemble embedded Python runtime
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        run: |
-          $dst = "apps/desktop/src-tauri/resources/local-engine/python"
-          $py = "3.12.8"
-          $zip = Join-Path $env:RUNNER_TEMP "python-embed.zip"
-          Invoke-WebRequest -UseBasicParsing `
-            -Uri "https://www.python.org/ftp/python/$py/python-$py-embed-amd64.zip" -OutFile $zip
-          Expand-Archive -LiteralPath $zip -DestinationPath $dst -Force
-          # embeddable 自带的 _pth 不加载 site-packages，覆盖成运行时约定的五行
-          Set-Content -LiteralPath "$dst/python312._pth" -Encoding ascii -Value @(
-            "python312.zip", ".", "..", "Lib\site-packages", "import site"
-          )
-
-      - name: Build full target with bundled engine
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        run: |
-          $version = (Get-Content -LiteralPath "apps/desktop/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
-          npm --workspace apps/desktop run tauri -- build --features vulkan `
-            --config src-tauri/tauri.release.engine.conf.json --no-sign --bundles nsis
-          if ($LASTEXITCODE -ne 0) { throw "Engine-bundled NSIS build failed" }
-          $installer = ".build/release/bundle/nsis/VRCS_${version}_x64-setup.exe"
-          if (-not (Test-Path -LiteralPath $installer)) { throw "Missing $installer" }
-          New-Item -ItemType Directory -Path "engine-artifacts" -Force | Out-Null
-          Copy-Item -LiteralPath $installer -Destination "engine-artifacts/VRCS-$version-windows-x64-full.exe" -Force
-
-      - uses: actions/upload-artifact@v7
-        if: startsWith(github.ref, 'refs/tags/')
-        with:
-          name: engine-windows-x64-${{ github.sha }}
-          path: engine-artifacts/*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
       - uses: actions/upload-artifact@v7
         if: startsWith(github.ref, 'refs/tags/')
         with:
