@@ -5,6 +5,7 @@ import { DesktopShell } from "./DesktopShell";
 import { OnboardingEntry } from "./OnboardingEntry";
 import { RuntimeWarningDialogs } from "./components/RuntimeNotices";
 import "../styles/app-shell.css";
+import "../mod/styles/index.css";
 import { useAppTheme } from "./useAppTheme";
 import { useAppWorkspace } from "./useAppWorkspace";
 import type { SettingsCategory } from "../settings/settings-types";
