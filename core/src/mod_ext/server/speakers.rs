@@ -11,8 +11,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::mod_ext::db::speakers::{SceneMember, SpeakerProfilePatch, SpeakerSettings};
-use crate::models::{Subtitle, SubtitleTranslation, now_iso8601};
 use crate::mod_ext::pipeline::capture_scene_context;
+use crate::models::{Subtitle, SubtitleTranslation, now_iso8601};
 
 use crate::server::{ApiResult, CaptureContext, api_domain_error, api_error, db_call};
 
@@ -187,7 +187,10 @@ pub(super) async fn update_settings(
     if prev_mic != updated.microphone_asr_engine
         && let Err((_, body)) = crate::mod_ext::capture::reload_microphone_pipeline(&state).await
     {
-        tracing::warn!(?body, "Hot-reloading microphone pipeline after ASR engine change failed");
+        tracing::warn!(
+            ?body,
+            "Hot-reloading microphone pipeline after ASR engine change failed"
+        );
     }
     Ok(Json(json!(updated)))
 }
@@ -356,10 +359,7 @@ fn recordings_root(state: &CaptureContext) -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("recordings"))
 }
 
-fn safe_rel_recording_path(
-    root: &std::path::Path,
-    rel_path: &str,
-) -> Option<std::path::PathBuf> {
+fn safe_rel_recording_path(root: &std::path::Path, rel_path: &str) -> Option<std::path::PathBuf> {
     if rel_path.is_empty()
         || rel_path.contains("..")
         || rel_path.starts_with('/')
@@ -408,9 +408,10 @@ async fn sync_wav_voiceprints_into_profile(
         let Some(full_path) = safe_rel_recording_path(&rec_root, rel) else {
             continue;
         };
-        let Ok(Ok((samples, sample_rate))) =
-            tokio::task::spawn_blocking(move || crate::mod_ext::db::speakers::read_wav_pcm_f32(&full_path))
-                .await
+        let Ok(Ok((samples, sample_rate))) = tokio::task::spawn_blocking(move || {
+            crate::mod_ext::db::speakers::read_wav_pcm_f32(&full_path)
+        })
+        .await
         else {
             continue;
         };
@@ -448,54 +449,46 @@ pub(super) async fn assign_subtitle(
         .room_snapshot()
         .map(|r| r.world_name)
         .filter(|w| !w.trim().is_empty());
-    let (
-        identity,
-        target_profile_id,
-        target_vrchat_user_id,
-        conv_id,
-        audio_rel,
-        mut affected_ids,
-    ) = db_call(Arc::clone(&state.content.db), move |db| {
-        let Some((conv_id, existing_pid, audio_rel)) =
-            db.subtitle_speaker_and_conversation(subtitle_id)?
-        else {
-            return Err(crate::error::AppError::validation("Subtitle not found"));
-        };
-        let resolved = db.resolve_or_create_profile_for_assignment(
-            payload.profile_id.as_deref(),
-            payload.vrchat_user_id.as_deref(),
-            payload.display_name.as_deref(),
-            world_name.as_deref(),
-            existing_pid.as_deref(),
-        )?;
-        let (target_pid, target_vrc_uid, updated_group) = match resolved {
-            Some((profile, _, updated_group)) => {
-                (Some(profile.id), profile.vrchat_user_id, updated_group)
-            }
-            None => (None, None, false),
-        };
-        let identity = db.assign_subtitle_speaker(subtitle_id, target_pid.as_deref())?;
-        let mut affected = vec![subtitle_id];
-        if updated_group
-            && let Some(ref pid) = target_pid
-        {
-            for sid in db.profile_subtitle_ids_in_conversation(&conv_id, pid)? {
-                if !affected.contains(&sid) {
-                    affected.push(sid);
+    let (identity, target_profile_id, target_vrchat_user_id, conv_id, audio_rel, mut affected_ids) =
+        db_call(Arc::clone(&state.content.db), move |db| {
+            let Some((conv_id, existing_pid, audio_rel)) =
+                db.subtitle_speaker_and_conversation(subtitle_id)?
+            else {
+                return Err(crate::error::AppError::validation("Subtitle not found"));
+            };
+            let resolved = db.resolve_or_create_profile_for_assignment(
+                payload.profile_id.as_deref(),
+                payload.vrchat_user_id.as_deref(),
+                payload.display_name.as_deref(),
+                world_name.as_deref(),
+                existing_pid.as_deref(),
+            )?;
+            let (target_pid, target_vrc_uid, updated_group) = match resolved {
+                Some((profile, _, updated_group)) => {
+                    (Some(profile.id), profile.vrchat_user_id, updated_group)
+                }
+                None => (None, None, false),
+            };
+            let identity = db.assign_subtitle_speaker(subtitle_id, target_pid.as_deref())?;
+            let mut affected = vec![subtitle_id];
+            if updated_group && let Some(ref pid) = target_pid {
+                for sid in db.profile_subtitle_ids_in_conversation(&conv_id, pid)? {
+                    if !affected.contains(&sid) {
+                        affected.push(sid);
+                    }
                 }
             }
-        }
-        Ok((
-            identity,
-            target_pid,
-            target_vrc_uid,
-            conv_id,
-            audio_rel,
-            affected,
-        ))
-    })
-    .await
-    .map_err(|error| api_domain_error(error, "speakers.assign_failed"))?;
+            Ok((
+                identity,
+                target_pid,
+                target_vrc_uid,
+                conv_id,
+                audio_rel,
+                affected,
+            ))
+        })
+        .await
+        .map_err(|error| api_domain_error(error, "speakers.assign_failed"))?;
 
     let (voiceprint_synced, mut sample_count) = match (target_profile_id.as_deref(), audio_rel) {
         (Some(pid), Some(rel)) if !rel.trim().is_empty() => {
@@ -515,8 +508,7 @@ pub(super) async fn assign_subtitle(
         if let Ok((Some(centroid), threshold, candidates)) =
             db_call(Arc::clone(&state.content.db), move |db| {
                 let (emb, thr) = db.profile_embedding_and_threshold(&pid_q)?;
-                let cands =
-                    db.unassigned_speaker_subtitles_with_audio(&conv_q, subtitle_id, 12)?;
+                let cands = db.unassigned_speaker_subtitles_with_audio(&conv_q, subtitle_id, 12)?;
                 Ok((emb, thr, cands))
             })
             .await
@@ -535,11 +527,10 @@ pub(super) async fn assign_subtitle(
                 let Some(full_path) = safe_rel_recording_path(&rec_root, &rel) else {
                     continue;
                 };
-                let Ok(Ok((samples, sample_rate))) =
-                    tokio::task::spawn_blocking(move || {
-                        crate::mod_ext::db::speakers::read_wav_pcm_f32(&full_path)
-                    })
-                    .await
+                let Ok(Ok((samples, sample_rate))) = tokio::task::spawn_blocking(move || {
+                    crate::mod_ext::db::speakers::read_wav_pcm_f32(&full_path)
+                })
+                .await
                 else {
                     continue;
                 };
@@ -555,18 +546,19 @@ pub(super) async fn assign_subtitle(
                 let Some(norm_emb) = crate::mod_ext::db::speakers::l2_normalize(&emb) else {
                     continue;
                 };
-                if crate::mod_ext::db::speakers::cosine_similarity(&centroid, &norm_emb) >= threshold {
+                if crate::mod_ext::db::speakers::cosine_similarity(&centroid, &norm_emb)
+                    >= threshold
+                {
                     let pid_m = pid.clone();
                     let id_m = speaker_identity.clone();
                     let sids_m = sids.clone();
-                    if let Ok(Some(updated)) =
-                        db_call(Arc::clone(&state.content.db), move |db| {
-                            for sid in &sids_m {
-                                let _ = db.attach_subtitle_speaker_profile(*sid, &pid_m, &id_m);
-                            }
-                            db.enroll_embedding_into_profile(&pid_m, &norm_emb)
-                        })
-                        .await
+                    if let Ok(Some(updated)) = db_call(Arc::clone(&state.content.db), move |db| {
+                        for sid in &sids_m {
+                            let _ = db.attach_subtitle_speaker_profile(*sid, &pid_m, &id_m);
+                        }
+                        db.enroll_embedding_into_profile(&pid_m, &norm_emb)
+                    })
+                    .await
                     {
                         sample_count = Some(updated.sample_count);
                         for sid in sids {
@@ -640,8 +632,8 @@ pub(super) async fn reassign_conversation_speaker(
             let pid = profile.id;
             if payload.from_key == pid {
                 let ids = db.profile_subtitle_ids_in_conversation(&conversation_id, &pid)?;
-                let (_, paths) =
-                    db.conversation_audio_paths(&conversation_id, Some(std::slice::from_ref(&pid)))?;
+                let (_, paths) = db
+                    .conversation_audio_paths(&conversation_id, Some(std::slice::from_ref(&pid)))?;
                 Ok((ids, paths, resolved_identity, pid))
             } else {
                 let (ids, paths, identity) =
@@ -703,8 +695,20 @@ pub(super) async fn export_conversation_audio(
         crate::mod_ext::db::speakers::stitch_wav_files(&full_paths, 16_000, gap_ms)
     })
     .await
-    .map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, "speakers.audio_export_failed", err.to_string()))?
-    .map_err(|err| api_error(StatusCode::NOT_FOUND, "speakers.audio_not_found", err.to_string()))?;
+    .map_err(|err| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "speakers.audio_export_failed",
+            err.to_string(),
+        )
+    })?
+    .map_err(|err| {
+        api_error(
+            StatusCode::NOT_FOUND,
+            "speakers.audio_not_found",
+            err.to_string(),
+        )
+    })?;
 
     let stem = sanitize_download_stem(&title, "conversation");
     let disposition = format!("attachment; filename=\"{stem}.wav\"");
@@ -747,8 +751,20 @@ pub(super) async fn export_speaker_audio(
         crate::mod_ext::db::speakers::stitch_wav_files(&full_paths, 16_000, gap_ms)
     })
     .await
-    .map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, "speakers.audio_export_failed", err.to_string()))?
-    .map_err(|err| api_error(StatusCode::NOT_FOUND, "speakers.audio_not_found", err.to_string()))?;
+    .map_err(|err| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "speakers.audio_export_failed",
+            err.to_string(),
+        )
+    })?
+    .map_err(|err| {
+        api_error(
+            StatusCode::NOT_FOUND,
+            "speakers.audio_not_found",
+            err.to_string(),
+        )
+    })?;
 
     let stem = sanitize_download_stem(&display_name, "speaker");
     let disposition = format!("attachment; filename=\"{stem}_voice.wav\"");
@@ -800,11 +816,7 @@ pub(super) async fn subtitle_audio(
             "Audio recording file is missing on disk",
         )
     })?;
-    Ok((
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "audio/wav")],
-        bytes,
-    ))
+    Ok((StatusCode::OK, [(header::CONTENT_TYPE, "audio/wav")], bytes))
 }
 
 pub(super) async fn list_worlds(

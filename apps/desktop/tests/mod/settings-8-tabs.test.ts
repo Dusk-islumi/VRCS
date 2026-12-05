@@ -296,6 +296,9 @@ const MOD_SYSTEM_SECTION_PATH = fileURLToPath(
 const DESKTOP_SHELL_PATH = fileURLToPath(
   new URL("../../src/app/DesktopShell.tsx", import.meta.url),
 );
+const MOD_SHELL_STATE_PATH = fileURLToPath(
+  new URL("../../src/mod/shell/useModShellState.ts", import.meta.url),
+);
 
 test("mod-settings-tab-order migrates legacy 11-tab localStorage, ignores removed/unknown IDs, handles broken JSON, and preserves valid custom order", (t) => {
   const env = installTestBrowserEnv(t, {
@@ -880,13 +883,15 @@ test("DesktopShell and ModSystemSettingsSection enforce P2-1, P3-2, and P3-5 inv
   assert.ok(source.includes("../mod/settings/ModSettingsPanel"));
   assert.ok(source.includes("ModLearningWorkspaceShell"));
   assert.ok(source.includes("glossaryAvailable={Boolean(features?.glossary)}"));
-  assert.ok(source.includes("onOpenGlossary={openGlossary}"));
-  assert.ok(source.includes("onOpenLearningSettings={openLearningSettings}"));
+  assert.ok(source.includes("onOpenGlossary={mod.openGlossary}"));
+  assert.ok(source.includes("onOpenLearningSettings={mod.openLearningSettings}"));
   // P2-1: consumable pending open state instead of sticky non-zero token
-  assert.ok(source.includes("openRequested={learningSettingsPendingOpen}"));
-  assert.ok(source.includes("onConsumeOpenRequest={consumeLearningSettingsOpen}"));
+  assert.ok(source.includes("openRequested={mod.learningSettingsPendingOpen}"));
+  assert.ok(source.includes("onConsumeOpenRequest={mod.consumeLearningSettingsOpen}"));
   // P3-5: defensive fallback from glossary to live when features.glossary turns false
-  assert.ok(source.includes('!features?.glossary && page === "glossary"'));
+  // 逻辑已收进 mod/shell/useModShellState，外壳只保留挂载
+  const shellState = readFileSync(MOD_SHELL_STATE_PATH, "utf8");
+  assert.ok(shellState.includes('!settings.value.features?.glossary && page === "glossary"'));
 
   // P3-2: ModSystemSettingsSection starts lastHandledAboutTokenRef at 0 so fresh mount from "about" also scrolls
   const systemSource = readFileSync(MOD_SYSTEM_SECTION_PATH, "utf8");

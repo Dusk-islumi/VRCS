@@ -106,7 +106,9 @@ pub(crate) fn maybe_trigger_opus_hybrid_draft(
             &resolved.translation.speaker_targets
         };
         match targets.first() {
-            Some(t) if crate::mod_ext::translation::opus_mt_supports_language(&t.target_language) => {
+            Some(t)
+                if crate::mod_ext::translation::opus_mt_supports_language(&t.target_language) =>
+            {
                 t.target_language.clone()
             }
             _ => return,
@@ -178,7 +180,11 @@ pub(crate) fn maybe_trigger_opus_hybrid_draft(
             if drafts.finalized.contains(&uid) {
                 return;
             }
-            let emitted = drafts.emitted_seq_by_utterance.get(&uid).copied().unwrap_or(0);
+            let emitted = drafts
+                .emitted_seq_by_utterance
+                .get(&uid)
+                .copied()
+                .unwrap_or(0);
             if my_seq < emitted {
                 return;
             }

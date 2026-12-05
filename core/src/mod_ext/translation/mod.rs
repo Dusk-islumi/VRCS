@@ -35,10 +35,7 @@ pub(crate) struct ModTranslationBackends {
 }
 
 impl ModTranslationBackends {
-    pub(crate) fn new(
-        hy_mt: Arc<HyMtRuntime>,
-        local_engine: Arc<LocalEngineRuntime>,
-    ) -> Self {
+    pub(crate) fn new(hy_mt: Arc<HyMtRuntime>, local_engine: Arc<LocalEngineRuntime>) -> Self {
         Self {
             hy_mt,
             local_engine,
@@ -245,14 +242,8 @@ pub(crate) fn prompt_preview(
             "context_char_count": 0,
         })),
         TranslationBackend::HyMtLocal => {
-            let preview = build_hy_mt_prompt(
-                "",
-                source_language,
-                target,
-                context,
-                glossary,
-                room_context,
-            );
+            let preview =
+                build_hy_mt_prompt("", source_language, target, context, glossary, room_context);
             Some(json!({
                 "format": "hy_mt",
                 "instructions": preview,

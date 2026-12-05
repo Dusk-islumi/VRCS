@@ -58,8 +58,11 @@ impl Database {
             return match query {
                 Some(q) => {
                     let base = self.search_subtitles(q, limit, offset)?;
-                    let subtitle_ids: Vec<i64> =
-                        base.items.iter().filter_map(|hit| hit.subtitle.id).collect();
+                    let subtitle_ids: Vec<i64> = base
+                        .items
+                        .iter()
+                        .filter_map(|hit| hit.subtitle.id)
+                        .collect();
                     let mut meta = self.subtitle_search_meta_by_ids(&subtitle_ids)?;
                     let items = base
                         .items
@@ -116,7 +119,8 @@ impl Database {
             let Some(subtitle) = subtitles.remove(&subtitle_id) else {
                 continue;
             };
-            let (world_name, speaker_profile_id) = meta.remove(&subtitle_id).unwrap_or((None, None));
+            let (world_name, speaker_profile_id) =
+                meta.remove(&subtitle_id).unwrap_or((None, None));
             let (matched_field, matched_text) = if search_rowid % 2 == 0 {
                 ("original", subtitle.text.clone())
             } else {

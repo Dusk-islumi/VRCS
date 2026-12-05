@@ -48,11 +48,5 @@ pub(super) async fn download_model(
         .start_download(&model_id, language.as_deref())
         .await
         .map(Json)
-        .map_err(|detail| {
-            api_error(
-                StatusCode::CONFLICT,
-                "local_engine.download_failed",
-                detail,
-            )
-        })
+        .map_err(|detail| api_error(StatusCode::CONFLICT, "local_engine.download_failed", detail))
 }

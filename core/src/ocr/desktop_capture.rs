@@ -30,7 +30,9 @@ use windows::{
             },
             Dwm::DwmFlush,
             Dxgi::{Common::DXGI_FORMAT, DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice},
-            Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW},
+            Gdi::{
+                EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+            },
         },
         System::{
             Com::CoIncrementMTAUsage,
@@ -100,10 +102,7 @@ fn inspect_monitors(displays: &[(HMONITOR, RECT)]) -> Vec<MonitorInfo> {
             } else {
                 String::new()
             };
-            let clean_name = raw_name
-                .trim_start_matches("\\\\.\\")
-                .trim()
-                .to_owned();
+            let clean_name = raw_name.trim_start_matches("\\\\.\\").trim().to_owned();
             let name = if clean_name.is_empty() {
                 format!("DISPLAY{}", index + 1)
             } else {

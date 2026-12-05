@@ -1123,7 +1123,8 @@ impl PipelineDependencies {
         if let Some((existing_id, existing_conv)) =
             self.mod_hooks.check_asr_against_ocr(source, &text)
         {
-            self.output.asr_cancelled(&message_id, source, "ocr_deduped");
+            self.output
+                .asr_cancelled(&message_id, source, "ocr_deduped");
             self.spawn_postprocess(
                 vec![existing_id],
                 existing_conv,
@@ -1231,8 +1232,10 @@ impl PipelineDependencies {
                 utterance_audio,
             );
         }
-        let effective_source_lang =
-            crate::mod_ext::pipeline::effective_source_language(&saved.text, saved.language.as_deref());
+        let effective_source_lang = crate::mod_ext::pipeline::effective_source_language(
+            &saved.text,
+            saved.language.as_deref(),
+        );
         let (mut translation_targets, translation_prompt, api_profiles, include_vrcx_context) = {
             let config = self.config.read().expect("config lock");
             let language = self
@@ -2627,7 +2630,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            dependencies.database.lock().unwrap().subtitle_history(10).unwrap().len(),
+            dependencies
+                .database
+                .lock()
+                .unwrap()
+                .subtitle_history(10)
+                .unwrap()
+                .len(),
             0
         );
 
@@ -2641,7 +2650,12 @@ mod tests {
             )
             .await
             .unwrap();
-        let history = dependencies.database.lock().unwrap().subtitle_history(10).unwrap();
+        let history = dependencies
+            .database
+            .lock()
+            .unwrap()
+            .subtitle_history(10)
+            .unwrap();
         assert_eq!(history.len(), 1);
         assert!(history[0].text.ends_with("like about them."));
 
@@ -2665,7 +2679,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            dependencies.database.lock().unwrap().subtitle_history(10).unwrap().len(),
+            dependencies
+                .database
+                .lock()
+                .unwrap()
+                .subtitle_history(10)
+                .unwrap()
+                .len(),
             2
         );
 
@@ -2680,7 +2700,12 @@ mod tests {
             )
             .await
             .unwrap();
-        let final_hist = dependencies.database.lock().unwrap().subtitle_history(10).unwrap();
+        let final_hist = dependencies
+            .database
+            .lock()
+            .unwrap()
+            .subtitle_history(10)
+            .unwrap();
         assert_eq!(final_hist.len(), 3);
         let texts: Vec<&str> = final_hist.iter().rev().map(|s| s.text.as_str()).collect();
         assert_eq!(

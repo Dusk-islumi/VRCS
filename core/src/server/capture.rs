@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use crate::audio;
 use crate::config::{AppConfig, AsrConfig, QWEN_MANAGED_BACKEND};
-use crate::mod_ext::config::LOCAL_STREAMING_BACKEND;
 use crate::error::AppError;
+use crate::mod_ext::config::LOCAL_STREAMING_BACKEND;
 use crate::pipeline::PipelineDependencies;
 use crate::player_audio::{AudioEvent, session::NetworkConsumers};
 use tokio::sync::mpsc;

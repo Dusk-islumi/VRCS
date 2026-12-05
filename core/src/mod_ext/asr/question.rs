@@ -38,10 +38,7 @@ pub(crate) async fn recognize_live(
         match tokio::time::timeout(Duration::from_secs(5), local.recv()).await {
             Ok(Some(event)) => {
                 on_event(&event);
-                let done = matches!(
-                    event,
-                    CloudEvent::Final { .. } | CloudEvent::Failed { .. }
-                );
+                let done = matches!(event, CloudEvent::Final { .. } | CloudEvent::Failed { .. });
                 events.push(event);
                 if done {
                     break;
@@ -62,10 +59,7 @@ pub(crate) async fn recognize_batch(
     local.commit(true).await?;
     let mut events = Vec::new();
     while let Some(event) = local.recv().await {
-        let done = matches!(
-            event,
-            CloudEvent::Final { .. } | CloudEvent::Failed { .. }
-        );
+        let done = matches!(event, CloudEvent::Final { .. } | CloudEvent::Failed { .. });
         events.push(event);
         if done {
             break;

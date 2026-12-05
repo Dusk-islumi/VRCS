@@ -68,6 +68,8 @@ try {
     Assert-MetadataFailure -ExpectedError "PE installer"
 
     # Nightly path (self-contained inside write-release-metadata.ps1).
+    # 仓库名不能写死：fork 上 GITHUB_REPOSITORY 与本仓库不同
+    $expectedRepository = if ($env:GITHUB_REPOSITORY) { $env:GITHUB_REPOSITORY } else { 'Dreaminko/VRCS' }
     $nightlyVersion = "1.2.4-nightly.20261119"
     $nightlyName = "VRCS-$nightlyVersion-windows-x64.exe"
     $nightlyInstaller = Join-Path $testRoot $nightlyName
@@ -85,7 +87,7 @@ try {
         $nightly.source_sha -ne $sha -or
         $nightlyTargets.Count -ne 1 -or
         $nightlyTargets[0] -cne "windows-x86_64-standard" -or
-        $nightly.platforms.'windows-x86_64-standard'.url -ne "https://github.com/Dreaminko/VRCS/releases/download/nightly-20261119/$nightlyName" -or
+        $nightly.platforms.'windows-x86_64-standard'.url -ne "https://github.com/$expectedRepository/releases/download/nightly-20261119/$nightlyName" -or
         $nightly.platforms.'windows-x86_64-standard'.signature -cne "nightly sig") {
         throw "Nightly metadata did not match expected fields"
     }

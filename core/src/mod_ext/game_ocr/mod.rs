@@ -3,6 +3,6 @@
 pub(crate) mod game_subtitle;
 
 pub(crate) use game_subtitle::{
-    GameOcrConfig, GameSubtitleOcrController, OcrRegion, SubtitleRaceArbiter,
-    detect_text_language, encode_preview_bmp,
+    GameOcrConfig, GameSubtitleOcrController, OcrRegion, SubtitleRaceArbiter, detect_text_language,
+    encode_preview_bmp,
 };

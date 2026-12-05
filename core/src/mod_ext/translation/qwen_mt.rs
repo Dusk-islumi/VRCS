@@ -40,9 +40,7 @@ pub(crate) async fn translate(
         retry_after: err.retry_after,
     })?;
     let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let source_lang = source_language
-        .map(map_qwen_mt_language)
-        .unwrap_or("auto");
+    let source_lang = source_language.map(map_qwen_mt_language).unwrap_or("auto");
     let target_lang = map_qwen_mt_language(target_language);
 
     let mut translation_options = json!({
@@ -99,7 +97,10 @@ pub(crate) async fn translate(
     let translated = if let Some(progress) = on_progress.filter(|_| is_sse) {
         read_sse_translation(response, progress).await?
     } else {
-        let value: Value = response.json().await.map_err(|err| invalid(err.to_string()))?;
+        let value: Value = response
+            .json()
+            .await
+            .map_err(|err| invalid(err.to_string()))?;
         let content = value
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str)

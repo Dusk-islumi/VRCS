@@ -329,12 +329,15 @@ impl LocalEngineRuntime {
         target_language: &str,
         beam_size: u8,
     ) -> Result<(String, f64, Option<String>), TranslationError> {
-        let ep = self.ensure_started().await.map_err(|detail| TranslationError {
-            code: "translation.local_runtime_unavailable",
-            detail,
-            retryable: false,
-            retry_after: None,
-        })?;
+        let ep = self
+            .ensure_started()
+            .await
+            .map_err(|detail| TranslationError {
+                code: "translation.local_runtime_unavailable",
+                detail,
+                retryable: false,
+                retry_after: None,
+            })?;
         let resp = self
             .http
             .post(format!("{}/v1/local-mt/translate", ep.base_url))

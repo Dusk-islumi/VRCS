@@ -284,15 +284,15 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(search_bad.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            search_bad.status(),
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        );
         let err_body: Value = search_bad.json().await.unwrap();
         assert_eq!(err_body["code"], "subtitles.search.invalid_source");
 
         // Mod translation prompt preview endpoints (opus_mt_local & hy_mt_local).
-        for (backend, expected_format) in [
-            ("opus_mt_local", "opus_mt"),
-            ("hy_mt_local", "hy_mt"),
-        ] {
+        for (backend, expected_format) in [("opus_mt_local", "opus_mt"), ("hy_mt_local", "hy_mt")] {
             let resp: Value = client
                 .post(format!("{base}/api/translations/prompt-preview"))
                 .bearer_auth(token)

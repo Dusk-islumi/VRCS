@@ -433,8 +433,7 @@ pub(crate) fn read_wav_pcm_f32(path: &std::path::Path) -> std::io::Result<(Vec<f
                 bytes[data_start + 7],
             ])
             .max(1);
-            bits_per_sample =
-                u16::from_le_bytes([bytes[data_start + 14], bytes[data_start + 15]]);
+            bits_per_sample = u16::from_le_bytes([bytes[data_start + 14], bytes[data_start + 15]]);
         } else if chunk_id == b"data" {
             data_slice = Some(&bytes[data_start..data_end]);
             break;
@@ -653,8 +652,9 @@ impl Database {
         settings: &crate::osc::OscRelaySettings,
     ) -> AppResult<crate::osc::OscRelaySettings> {
         let cleaned = settings.sanitized();
-        let json = serde_json::to_string(&cleaned)
-            .map_err(|err| AppError::internal(format!("Could not serialize OSC relay settings: {err}")))?;
+        let json = serde_json::to_string(&cleaned).map_err(|err| {
+            AppError::internal(format!("Could not serialize OSC relay settings: {err}"))
+        })?;
         self.conn().execute(
             "INSERT INTO osc_relay_settings(singleton, settings_json)
              VALUES (1, ?1)
@@ -737,8 +737,7 @@ impl Database {
             stmt.query_map(params![pattern], mapper)?
                 .collect::<Result<Vec<_>, _>>()?
         } else {
-            stmt.query_map([], mapper)?
-                .collect::<Result<Vec<_>, _>>()?
+            stmt.query_map([], mapper)?.collect::<Result<Vec<_>, _>>()?
         };
         Ok(rows)
     }
@@ -796,10 +795,17 @@ impl Database {
         let name = clean_opt_text(Some(display_name), 80)
             .ok_or_else(|| AppError::validation("Speaker display_name cannot be empty"))?;
         let user_id = normalize_vrchat_user_id(vrchat_user_id);
-        let notes = notes.unwrap_or_default().trim().chars().take(1000).collect::<String>();
+        let notes = notes
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(1000)
+            .collect::<String>();
         let count: i64 =
             self.conn()
-                .query_row("SELECT COUNT(*) FROM speaker_profiles", [], |row| row.get(0))?;
+                .query_row("SELECT COUNT(*) FROM speaker_profiles", [], |row| {
+                    row.get(0)
+                })?;
         let chosen_color = clean_opt_text(color, 32)
             .unwrap_or_else(|| SPEAKER_COLORS[(count as usize) % SPEAKER_COLORS.len()].to_owned());
         let id = format!("spk_{}", uuid::Uuid::new_v4().simple());
@@ -1308,12 +1314,18 @@ impl Database {
              ORDER BY id ASC",
         )?;
         let rows = stmt
-            .query_map(params![conversation_id, profile_id], |row| row.get::<_, i64>(0))?
+            .query_map(params![conversation_id, profile_id], |row| {
+                row.get::<_, i64>(0)
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
-    pub fn recent_profile_subtitle_ids(&self, profile_id: &str, limit: usize) -> AppResult<Vec<i64>> {
+    pub fn recent_profile_subtitle_ids(
+        &self,
+        profile_id: &str,
+        limit: usize,
+    ) -> AppResult<Vec<i64>> {
         let mut stmt = self.conn().prepare(
             "SELECT id FROM subtitles
              WHERE speaker_profile_id = ?1
@@ -1321,7 +1333,9 @@ impl Database {
              LIMIT ?2",
         )?;
         let rows = stmt
-            .query_map(params![profile_id, limit as i64], |row| row.get::<_, i64>(0))?
+            .query_map(params![profile_id, limit as i64], |row| {
+                row.get::<_, i64>(0)
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -1559,17 +1573,14 @@ impl Database {
         let final_name = clean_name
             .or_else(|| clean_uid.clone())
             .ok_or_else(|| AppError::validation("Speaker display_name cannot be empty"))?;
-        let created =
-            self.create_speaker_profile(&final_name, clean_uid.as_deref(), None, None)?;
+        let created = self.create_speaker_profile(&final_name, clean_uid.as_deref(), None, None)?;
         if let Some(world) = clean_world {
             let _ = self.conn().execute(
                 "UPDATE speaker_profiles SET last_world_name = ?1 WHERE id = ?2",
                 params![world, &created.id],
             );
         }
-        let summary = self
-            .speaker_profile(&created.id)?
-            .unwrap_or(created);
+        let summary = self.speaker_profile(&created.id)?.unwrap_or(created);
         let ordinal = self.profile_ordinal(&summary.id)?;
         let identity = identity_for_profile(
             &summary.id,
@@ -1669,7 +1680,8 @@ impl Database {
                 Some(name) if is_auto_generated_name(&existing.display_name) => name.to_owned(),
                 _ => existing.display_name.clone(),
             };
-            let (next_emb, next_count) = match (existing.embedding.as_deref(), incoming.as_deref()) {
+            let (next_emb, next_count) = match (existing.embedding.as_deref(), incoming.as_deref())
+            {
                 (Some(prev), Some(inc)) => (
                     Some(blend_centroid(prev, existing.sample_count, inc)),
                     existing.sample_count + 1,
@@ -1969,7 +1981,9 @@ impl Database {
                AND NOT EXISTS (SELECT 1 FROM subtitles AS s WHERE s.speaker_profile_id = p.id)",
         )?;
         let empty_ids: Vec<String> = empty_stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
             .filter_map(Result::ok)
             .filter(|(_, name)| is_auto_generated_name(name))
             .map(|(id, _)| id)
@@ -2002,8 +2016,10 @@ impl Database {
 
             // 锚点优先：已命名或已绑 VRC 排最前，其次按样本数、发言数降序
             ordered.sort_by(|(a, _), (b, _)| {
-                let a_named = a.vrchat_user_id.is_some() || !is_auto_generated_name(&a.display_name);
-                let b_named = b.vrchat_user_id.is_some() || !is_auto_generated_name(&b.display_name);
+                let a_named =
+                    a.vrchat_user_id.is_some() || !is_auto_generated_name(&a.display_name);
+                let b_named =
+                    b.vrchat_user_id.is_some() || !is_auto_generated_name(&b.display_name);
                 b_named
                     .cmp(&a_named)
                     .then_with(|| b.sample_count.cmp(&a.sample_count))
@@ -2033,7 +2049,9 @@ impl Database {
                     }
                     let sim = cosine_similarity(src_emb, dst_emb);
                     if sim >= threshold
-                        && best_target.as_ref().is_none_or(|(_, best_sim)| sim > *best_sim)
+                        && best_target
+                            .as_ref()
+                            .is_none_or(|(_, best_sim)| sim > *best_sim)
                     {
                         best_target = Some((dst.id.clone(), sim));
                     }
@@ -2053,7 +2071,9 @@ impl Database {
 
         let remaining_count: i64 =
             self.conn()
-                .query_row("SELECT COUNT(*) FROM speaker_profiles", [], |row| row.get(0))?;
+                .query_row("SELECT COUNT(*) FROM speaker_profiles", [], |row| {
+                    row.get(0)
+                })?;
 
         Ok(ConsolidateSpeakersReport {
             merged_count,
@@ -2113,7 +2133,10 @@ impl Database {
                 {
                     continue;
                 }
-                if member.display_name.eq_ignore_ascii_case(&profile.display_name) {
+                if member
+                    .display_name
+                    .eq_ignore_ascii_case(&profile.display_name)
+                {
                     continue;
                 }
                 let key = member
@@ -2137,7 +2160,11 @@ impl Database {
                 count,
             })
             .collect();
-        co_present.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.display_name.cmp(&b.display_name)));
+        co_present.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| a.display_name.cmp(&b.display_name))
+        });
         co_present.truncate(24);
 
         let fetch_limit = limit.clamp(1, 200).saturating_add(1) as i64;
@@ -2197,7 +2224,9 @@ impl Database {
         if has_more {
             items.truncate(limit.clamp(1, 200) as usize);
         }
-        let next_before_id = has_more.then(|| items.last().map(|item| item.subtitle_id)).flatten();
+        let next_before_id = has_more
+            .then(|| items.last().map(|item| item.subtitle_id))
+            .flatten();
         self.attach_timeline_translations(&mut items)?;
 
         Ok(Some(SpeakerTimelineResponse {
@@ -2319,7 +2348,9 @@ impl Database {
         if has_more {
             items.truncate(limit.clamp(1, 200) as usize);
         }
-        let next_before_id = has_more.then(|| items.last().map(|item| item.subtitle_id)).flatten();
+        let next_before_id = has_more
+            .then(|| items.last().map(|item| item.subtitle_id))
+            .flatten();
         self.attach_timeline_translations(&mut items)?;
 
         Ok(WorldTimelineResponse {
@@ -2552,7 +2583,9 @@ mod tests {
         assert_eq!(renamed.vrchat_user_id.as_deref(), Some("usr_kazumi"));
         let sub1 = db.subtitle(s1.id.unwrap()).unwrap().unwrap();
         assert_eq!(
-            sub1.speaker.as_ref().and_then(|s| s.display_name.as_deref()),
+            sub1.speaker
+                .as_ref()
+                .and_then(|s| s.display_name.as_deref()),
             Some("Kazumi")
         );
 
@@ -2668,31 +2701,52 @@ mod tests {
         db.assign_subtitle_speaker(s3.id.unwrap(), Some(&bob.id))
             .unwrap();
 
-        let p_alice = save_utterance_wav(&rec_dir, &conv_id, s1.id.unwrap(), &vec![0.1; 1600], 16_000).unwrap();
-        let p_bob = save_utterance_wav(&rec_dir, &conv_id, s3.id.unwrap(), &vec![0.2; 800], 16_000).unwrap();
-        let p_mic = save_utterance_wav(&rec_dir, &conv_id, s4.id.unwrap(), &vec![-0.1; 1200], 16_000).unwrap();
-        let p_unassigned = save_utterance_wav(&rec_dir, &conv_id, s5.id.unwrap(), &vec![0.05; 400], 16_000).unwrap();
+        let p_alice =
+            save_utterance_wav(&rec_dir, &conv_id, s1.id.unwrap(), &vec![0.1; 1600], 16_000)
+                .unwrap();
+        let p_bob = save_utterance_wav(&rec_dir, &conv_id, s3.id.unwrap(), &vec![0.2; 800], 16_000)
+            .unwrap();
+        let p_mic = save_utterance_wav(
+            &rec_dir,
+            &conv_id,
+            s4.id.unwrap(),
+            &vec![-0.1; 1200],
+            16_000,
+        )
+        .unwrap();
+        let p_unassigned =
+            save_utterance_wav(&rec_dir, &conv_id, s5.id.unwrap(), &vec![0.05; 400], 16_000)
+                .unwrap();
 
-        db.set_subtitle_audio_path(s1.id.unwrap(), &p_alice).unwrap();
-        db.set_subtitle_audio_path(s2.id.unwrap(), &p_alice).unwrap(); // shared audio_path!
+        db.set_subtitle_audio_path(s1.id.unwrap(), &p_alice)
+            .unwrap();
+        db.set_subtitle_audio_path(s2.id.unwrap(), &p_alice)
+            .unwrap(); // shared audio_path!
         db.set_subtitle_audio_path(s3.id.unwrap(), &p_bob).unwrap();
         db.set_subtitle_audio_path(s4.id.unwrap(), &p_mic).unwrap();
-        db.set_subtitle_audio_path(s5.id.unwrap(), &p_unassigned).unwrap();
+        db.set_subtitle_audio_path(s5.id.unwrap(), &p_unassigned)
+            .unwrap();
 
         // Summary deduplicates shared audio_path while counting all utterances
         let summary = db.conversation_audio_summary(&conv_id).unwrap();
         assert_eq!(summary.total_clips, 4);
-        let alice_row = summary
-            .speakers
-            .iter()
-            .find(|s| s.key == alice.id)
-            .unwrap();
+        let alice_row = summary.speakers.iter().find(|s| s.key == alice.id).unwrap();
         assert_eq!(alice_row.clip_count, 1);
         assert_eq!(alice_row.utterance_count, 2);
         assert!(alice_row.has_voiceprint);
         assert_eq!(alice_row.sample_count, 2);
-        assert!(summary.speakers.iter().any(|s| s.key == "microphone" && s.is_self && s.clip_count == 1));
-        assert!(summary.speakers.iter().any(|s| s.key == "unassigned" && s.clip_count == 1));
+        assert!(
+            summary
+                .speakers
+                .iter()
+                .any(|s| s.key == "microphone" && s.is_self && s.clip_count == 1)
+        );
+        assert!(
+            summary
+                .speakers
+                .iter()
+                .any(|s| s.key == "unassigned" && s.clip_count == 1)
+        );
 
         // Whole conversation export: 4 deduplicated WAVs + 3 gaps of 100ms (1600 samples each)
         let (_, all_rel) = db.conversation_audio_paths(&conv_id, None).unwrap();
@@ -2728,7 +2782,13 @@ mod tests {
 
         // Resolve/create assignment works with name-only, binds VRC User ID, and renames auto-profiles in place
         let (created_charlie, charlie_id, _) = db
-            .resolve_or_create_profile_for_assignment(None, None, Some("Charlie"), Some("Lobby"), None)
+            .resolve_or_create_profile_for_assignment(
+                None,
+                None,
+                Some("Charlie"),
+                Some("Lobby"),
+                None,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(created_charlie.display_name, "Charlie");

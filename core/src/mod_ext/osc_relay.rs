@@ -278,12 +278,7 @@ mod tests {
     fn sanitized_dedups_profiles_and_strips_control_chars_from_prefix() {
         let raw = OscRelaySettings {
             world_prefix: "  [世界]\n\t12345678901234567890  ".into(),
-            allowed_profile_ids: vec![
-                " p1 ".into(),
-                "".into(),
-                "p1".into(),
-                "p2".into(),
-            ],
+            allowed_profile_ids: vec![" p1 ".into(), "".into(), "p1".into(), "p2".into()],
             ..OscRelaySettings::default()
         };
         let clean = raw.sanitized();

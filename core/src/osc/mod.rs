@@ -570,7 +570,8 @@ impl OscChatboxDispatcher {
         if !state.config.enabled {
             return None;
         }
-        if state.send_gate != SendGate::Open && !(state.relay.enabled && state.relay.allow_when_muted)
+        if state.send_gate != SendGate::Open
+            && !(state.relay.enabled && state.relay.allow_when_muted)
         {
             return None;
         }
@@ -887,8 +888,7 @@ fn reduce_received_event(
                         effects.push(OscEffect::DiscardPending(message));
                         continue;
                     }
-                    let all_languages =
-                        state.config.config.translation_strategy == "all_languages";
+                    let all_languages = state.config.config.translation_strategy == "all_languages";
                     let translation_done = message.expected_targets.is_empty()
                         || (all_languages && all_targets_resolved(&message))
                         || (!all_languages

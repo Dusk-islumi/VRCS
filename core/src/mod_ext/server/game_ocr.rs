@@ -102,13 +102,14 @@ pub(super) async fn preview_capture(
                 e.to_string(),
             )
         })?
-        .map_err(|code| api_error(StatusCode::SERVICE_UNAVAILABLE, code, "Desktop capture failed"))?;
-        let bmp = encode_preview_bmp(
-            &frame.pixels,
-            frame.width,
-            frame.height,
-            1440,
-        );
+        .map_err(|code| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                code,
+                "Desktop capture failed",
+            )
+        })?;
+        let bmp = encode_preview_bmp(&frame.pixels, frame.width, frame.height, 1440);
         let b64 = base64::engine::general_purpose::STANDARD.encode(bmp);
         Ok(Json(json!({
             "image_data_url": format!("data:image/bmp;base64,{b64}"),
@@ -149,7 +150,13 @@ pub(super) async fn scan_once(
                 e.to_string(),
             )
         })?
-        .map_err(|code| api_error(StatusCode::SERVICE_UNAVAILABLE, code, "Desktop capture failed"))?;
+        .map_err(|code| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                code,
+                "Desktop capture failed",
+            )
+        })?;
         let region = if payload.full_screen {
             OcrRegion::full_screen()
         } else {
@@ -167,10 +174,22 @@ pub(super) async fn scan_once(
                 .capture
                 .mod_ext
                 .game_ocr
-                .scan_rgba_region(&state, frame.pixels, frame.width, frame.height, Some(region))
+                .scan_rgba_region(
+                    &state,
+                    frame.pixels,
+                    frame.width,
+                    frame.height,
+                    Some(region),
+                )
                 .await
         }
-        .map_err(|detail| api_error(StatusCode::SERVICE_UNAVAILABLE, "game_ocr.scan_failed", detail))?;
+        .map_err(|detail| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "game_ocr.scan_failed",
+                detail,
+            )
+        })?;
         Ok(Json(json!(outcome)))
     }
     #[cfg(not(windows))]
@@ -203,7 +222,13 @@ pub(super) async fn test_image(
         .game_ocr
         .scan_rgba_region(&state, rgba, payload.width, payload.height, payload.region)
         .await
-        .map_err(|detail| api_error(StatusCode::SERVICE_UNAVAILABLE, "game_ocr.scan_failed", detail))?;
+        .map_err(|detail| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "game_ocr.scan_failed",
+                detail,
+            )
+        })?;
 
     let asr_dedup_linked = payload
         .simulate_asr_text

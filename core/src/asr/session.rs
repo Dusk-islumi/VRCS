@@ -6,13 +6,13 @@ use crate::providers::{self, RecognitionTransport, ServiceAdapter};
 
 use super::ModelManager;
 use super::SharedAudio;
-use crate::mod_ext::asr::LocalStreamingSession;
 use super::qwen_models::{is_installed, package_dir, package_spec};
 use super::qwen_runtime::{QwenConnection, QwenRuntime};
 use super::read_credential;
 use super::segmented_upload::SegmentedUploadSession;
 use super::streaming::{self, CloudEvent, SegmentationMode, StreamingSession};
 use super::{mimo, openai_audio_transcriptions};
+use crate::mod_ext::asr::LocalStreamingSession;
 
 pub enum CloudRecognitionSession {
     Realtime(StreamingSession),

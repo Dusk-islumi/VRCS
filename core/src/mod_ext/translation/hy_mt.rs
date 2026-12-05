@@ -117,7 +117,12 @@ pub(crate) fn build_prompt(
 
     let mut ctx_lines: Vec<String> = Vec::new();
     if let Some(room) = room_context {
-        if let Some(world) = room.world_name.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+        if let Some(world) = room
+            .world_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+        {
             ctx_lines.push(format!("World: {world}"));
         }
     }
@@ -319,7 +324,13 @@ impl HyMtRuntime {
         })?;
         let port = listener
             .local_addr()
-            .map_err(|err| local_error("translation.local_runtime_unavailable", err.to_string(), true))?
+            .map_err(|err| {
+                local_error(
+                    "translation.local_runtime_unavailable",
+                    err.to_string(),
+                    true,
+                )
+            })?
             .port();
         drop(listener);
 
@@ -411,7 +422,10 @@ impl HyMtRuntime {
         }
         Err(local_error(
             "translation.timeout",
-            with_diagnostics("Timed out waiting for local HY-MT1.5-1.8B runtime".into(), &diagnostics),
+            with_diagnostics(
+                "Timed out waiting for local HY-MT1.5-1.8B runtime".into(),
+                &diagnostics,
+            ),
             true,
         ))
     }
@@ -573,11 +587,7 @@ async fn stop_child(state: &mut RuntimeState) -> Result<(), String> {
     stop_managed(&mut state.child, "the local HY-MT1.5").await
 }
 
-fn local_error(
-    code: &'static str,
-    detail: impl Into<String>,
-    retryable: bool,
-) -> TranslationError {
+fn local_error(code: &'static str, detail: impl Into<String>, retryable: bool) -> TranslationError {
     TranslationError {
         code,
         detail: detail.into(),

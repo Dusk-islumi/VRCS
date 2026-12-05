@@ -90,7 +90,10 @@ pub(crate) fn spawn_audio_and_voiceprint_postprocess_many(
             && let Some(engine) = engine
             && let Some((samples, sample_rate)) = utterance_audio
         {
-            match engine.extract_speaker_embedding(&samples, sample_rate).await {
+            match engine
+                .extract_speaker_embedding(&samples, sample_rate)
+                .await
+            {
                 Ok(vec) => vec,
                 Err(error) => {
                     tracing::debug!(%error, "Speaker voiceprint extraction skipped");

@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::mod_ext::pipeline::capture_scene_context;
 use crate::models::{Subtitle, now_iso8601};
 use crate::ocr::{OcrImage, OcrImageData, TextBlock};
-use crate::mod_ext::pipeline::capture_scene_context;
 use crate::server::{AppState, db_call};
 
 const DEFAULT_POLL_MS: u64 = 220;
@@ -215,7 +215,8 @@ impl SubtitleRaceArbiter {
     }
 
     pub fn configure(&self, window_secs: u64, similarity: f32) {
-        self.window_secs.store(window_secs.clamp(2, 30), Ordering::Relaxed);
+        self.window_secs
+            .store(window_secs.clamp(2, 30), Ordering::Relaxed);
         self.similarity_x100.store(
             (similarity.clamp(0.35, 0.95) * 100.0).round() as u64,
             Ordering::Relaxed,
@@ -465,16 +466,17 @@ pub(crate) fn subtitle_similarity(a: &str, b: &str) -> f32 {
     let b_len = b_compact.chars().count();
     let min_len = a_len.min(b_len);
     let max_len = a_len.max(b_len);
-    let containment = if min_len >= 4 && (a_compact.contains(&b_compact) || b_compact.contains(&a_compact)) {
-        if min_len >= 10 {
-            // 完整分句被完整包含（如 2 行游戏字幕包含 ASR 的完整单句）
-            0.90_f32.max(min_len as f32 / max_len as f32)
+    let containment =
+        if min_len >= 4 && (a_compact.contains(&b_compact) || b_compact.contains(&a_compact)) {
+            if min_len >= 10 {
+                // 完整分句被完整包含（如 2 行游戏字幕包含 ASR 的完整单句）
+                0.90_f32.max(min_len as f32 / max_len as f32)
+            } else {
+                min_len as f32 / max_len as f32
+            }
         } else {
-            min_len as f32 / max_len as f32
-        }
-    } else {
-        0.0
-    };
+            0.0
+        };
 
     // 词级 Jaccard + 短句词覆盖率（适合英文/德文等空格分词语言）
     let words_a: HashSet<&str> = a.split_whitespace().collect();
@@ -761,9 +763,9 @@ pub(crate) fn strip_rolling_ocr_overlap(
             continue;
         }
         let line_compact: String = line_norm.chars().filter(|c| !c.is_whitespace()).collect();
-        let matches_prev_line = prev_line_norms.iter().any(|pl| {
-            *pl == line_norm || subtitle_similarity(pl, &line_norm) >= 0.78
-        });
+        let matches_prev_line = prev_line_norms
+            .iter()
+            .any(|pl| *pl == line_norm || subtitle_similarity(pl, &line_norm) >= 0.78);
         let contained_in_prev = line_compact.chars().count() >= 6
             && !prev_compact.is_empty()
             && prev_compact.contains(&line_compact);
@@ -887,11 +889,8 @@ impl OcrStabilityGate {
             return None;
         }
 
-        let delta = strip_rolling_ocr_overlap(
-            &self.last_emitted_lines,
-            &self.last_emitted_text,
-            &lines,
-        );
+        let delta =
+            strip_rolling_ocr_overlap(&self.last_emitted_lines, &self.last_emitted_text, &lines);
         self.last_emitted_frame_norm = full_norm;
         self.last_emitted_lines = lines;
         self.last_emitted_text = full_text;
@@ -915,11 +914,7 @@ impl OcrStabilityGate {
             || self
                 .last_changed_at
                 .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(STABILITY_TIME_MS));
-        if settled {
-            self.flush_pending()
-        } else {
-            None
-        }
+        if settled { self.flush_pending() } else { None }
     }
 
     /// 喂入最新一帧 OCR 识别出的多行文本，返回 0~2 条已稳定可发布的字幕（快速切换时可能先冲刷旧句）。
@@ -995,10 +990,9 @@ impl OcrStabilityGate {
             self.pending_norm = full_norm;
             self.stable_hits = 1;
             self.last_changed_at = Some(now);
-            if self
-                .first_seen_at
-                .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(TYPEWRITER_MAX_WAIT_MS))
-                && let Some(emitted) = self.flush_pending()
+            if self.first_seen_at.is_some_and(|t| {
+                now.duration_since(t) >= Duration::from_millis(TYPEWRITER_MAX_WAIT_MS)
+            }) && let Some(emitted) = self.flush_pending()
             {
                 ready.push(emitted);
             }
@@ -1016,9 +1010,9 @@ impl OcrStabilityGate {
             }
             self.stable_hits = self.stable_hits.saturating_add(1);
             let settled = self.stable_hits >= 2
-                || self
-                    .last_changed_at
-                    .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(STABILITY_TIME_MS));
+                || self.last_changed_at.is_some_and(|t| {
+                    now.duration_since(t) >= Duration::from_millis(STABILITY_TIME_MS)
+                });
             if settled && let Some(emitted) = self.flush_pending() {
                 ready.push(emitted);
             }
@@ -1027,9 +1021,9 @@ impl OcrStabilityGate {
 
         // 3) 字幕快速切换为全新一句：若上一待确认句已稳定存在 >= 160ms，先冲刷，避免快节奏台词漏句
         if pending_compact.chars().count() >= 4
-            && self
-                .first_seen_at
-                .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(RAPID_SWAP_FLUSH_MIN_MS))
+            && self.first_seen_at.is_some_and(|t| {
+                now.duration_since(t) >= Duration::from_millis(RAPID_SWAP_FLUSH_MIN_MS)
+            })
             && let Some(flushed) = self.flush_pending()
         {
             ready.push(flushed);
@@ -1166,7 +1160,11 @@ impl DynamicSubtitleTracker {
                     let avg_y: f32 = cluster.iter().map(|&i| cands[i].cy).sum::<f32>()
                         / (cluster.len().max(1) as f32 * crop_h as f32);
                     // 优先字数多且位于中下部（0.45~0.95）的典型字幕/对话板
-                    let pos_bonus = if (0.35..=0.95).contains(&avg_y) { 1.25 } else { 1.0 };
+                    let pos_bonus = if (0.35..=0.95).contains(&avg_y) {
+                        1.25
+                    } else {
+                        1.0
+                    };
                     chars as f32 * pos_bonus
                 };
                 score(a).total_cmp(&score(b))
@@ -1306,11 +1304,12 @@ impl GameSubtitleOcrController {
                     last_thumb = None;
                     tracker.reset();
                 }
-                let effective_poll_ms = if cfg.tracking_mode == "auto_track" && tracker.tracked.is_none() {
-                    cfg.poll_interval_ms.max(420)
-                } else {
-                    cfg.poll_interval_ms
-                };
+                let effective_poll_ms =
+                    if cfg.tracking_mode == "auto_track" && tracker.tracked.is_none() {
+                        cfg.poll_interval_ms.max(420)
+                    } else {
+                        cfg.poll_interval_ms
+                    };
                 let interval = Duration::from_millis(effective_poll_ms);
                 tokio::select! {
                     _ = stop_rx.changed() => {
@@ -1480,9 +1479,10 @@ impl GameSubtitleOcrController {
         if !self.arbiter.should_publish_ocr(&text) {
             return Ok(None);
         }
-        let (subtitle_id, saved) = publish_game_ocr_subtitle(state, text.clone(), cfg.auto_translate)
-            .await
-            .map_err(|e| e.to_string())?;
+        let (subtitle_id, saved) =
+            publish_game_ocr_subtitle(state, text.clone(), cfg.auto_translate)
+                .await
+                .map_err(|e| e.to_string())?;
         self.arbiter
             .record_ocr_published(&text, subtitle_id, saved.conversation_id.clone());
         Ok(Some(subtitle_id))
@@ -1583,9 +1583,10 @@ impl GameSubtitleOcrController {
             });
         }
 
-        let (subtitle_id, saved) = publish_game_ocr_subtitle(state, text.clone(), cfg.auto_translate)
-            .await
-            .map_err(|e| e.to_string())?;
+        let (subtitle_id, saved) =
+            publish_game_ocr_subtitle(state, text.clone(), cfg.auto_translate)
+                .await
+                .map_err(|e| e.to_string())?;
         self.arbiter
             .record_ocr_published(&text, subtitle_id, saved.conversation_id.clone());
 
@@ -1629,11 +1630,8 @@ async fn publish_game_ocr_subtitle(
         let saved = db.add_subtitle_in_scope(&subtitle, scope_id.as_deref(), None)?;
         let sid = saved.id.expect("saved game_ocr subtitle id");
         if world_name.is_some() || members_json.is_some() {
-            let _ = db.set_subtitle_scene_context(
-                sid,
-                world_name.as_deref(),
-                members_json.as_deref(),
-            );
+            let _ =
+                db.set_subtitle_scene_context(sid, world_name.as_deref(), members_json.as_deref());
         }
         crate::db::conversations::publish_latest_catalog(db, &catalog);
         Ok(saved)
@@ -1715,7 +1713,11 @@ mod tests {
         assert_eq!(arbiter.dedup_suppressed.load(Ordering::Relaxed), 1);
 
         // Distinct next sentence -> passes cleanly
-        assert!(arbiter.check_asr_against_ocr("Move out to the courtyard!").is_none());
+        assert!(
+            arbiter
+                .check_asr_against_ocr("Move out to the courtyard!")
+                .is_none()
+        );
         assert_eq!(arbiter.asr_wins.load(Ordering::Relaxed), 1);
     }
 
@@ -1752,8 +1754,11 @@ mod tests {
         // Typewriter progressive growth: should hold silently until growth stops
         assert!(gate.feed(vec!["If we save".into()], t0).is_empty());
         assert!(
-            gate.feed(vec!["If we save this world,".into()], t0 + Duration::from_millis(200))
-                .is_empty()
+            gate.feed(
+                vec!["If we save this world,".into()],
+                t0 + Duration::from_millis(200)
+            )
+            .is_empty()
         );
         assert!(
             gate.feed(
@@ -1882,9 +1887,17 @@ mod tests {
         assert!(locked.width < wide.width && locked.height < wide.height);
 
         // Two empty frames after sharp head turn -> resets back to wide search
-        assert!(tracker.update_from_blocks(locked, 500, 300, &[], 0.5).is_empty());
+        assert!(
+            tracker
+                .update_from_blocks(locked, 500, 300, &[], 0.5)
+                .is_empty()
+        );
         assert!(tracker.tracked.is_some());
-        assert!(tracker.update_from_blocks(locked, 500, 300, &[], 0.5).is_empty());
+        assert!(
+            tracker
+                .update_from_blocks(locked, 500, 300, &[], 0.5)
+                .is_empty()
+        );
         assert!(tracker.tracked.is_none());
     }
 }

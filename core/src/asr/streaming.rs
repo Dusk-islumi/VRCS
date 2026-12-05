@@ -272,7 +272,9 @@ pub fn validate_cloud_connection(config: &AsrConfig) -> Result<(), String> {
     let profile = active_profile(config)?;
     let key = read_credential(&profile.id, &profile.provider)?
         .ok_or_else(|| format!("API key is not configured for {}", profile.name))?;
-    provider.build_request(config, profile, 0.4, &key).map(|_| ())
+    provider
+        .build_request(config, profile, 0.4, &key)
+        .map(|_| ())
 }
 
 pub(crate) async fn spawn_streaming_session_with_context(

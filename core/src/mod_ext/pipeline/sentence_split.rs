@@ -48,7 +48,18 @@ fn scan_strong_sentences(trimmed: &str) -> Vec<(&str, usize, bool)> {
             while end_i + 1 < chars.len()
                 && matches!(
                     chars[end_i + 1].1,
-                    '.' | '?' | '!' | '。' | '？' | '！' | '"' | '\'' | '”' | '’' | '」' | '』' | ')'
+                    '.' | '?'
+                        | '!'
+                        | '。'
+                        | '？'
+                        | '！'
+                        | '"'
+                        | '\''
+                        | '”'
+                        | '’'
+                        | '」'
+                        | '』'
+                        | ')'
                 )
             {
                 if chars[end_i + 1].1 == '.' {
@@ -121,12 +132,12 @@ fn find_clause_split_point(
 
     for idx in 0..chars.len() {
         let (byte_pos, ch) = chars[idx];
-        let w = if ('\u{3000}'..='\u{9fff}').contains(&ch) || ('\u{f900}'..='\u{ffef}').contains(&ch)
-        {
-            2
-        } else {
-            1
-        };
+        let w =
+            if ('\u{3000}'..='\u{9fff}').contains(&ch) || ('\u{f900}'..='\u{ffef}').contains(&ch) {
+                2
+            } else {
+                1
+            };
         vis += w;
         let next_byte = chars.get(idx + 1).map_or(text.len(), |(b, _)| *b);
         let right_vis = total.saturating_sub(vis);
@@ -254,8 +265,24 @@ pub(crate) fn strip_emitted_prefix<'a>(full_text: &'a str, emitted: &[String]) -
         for (b, ch) in rem[byte_adv..].char_indices() {
             if matches!(
                 ch,
-                '.' | '?' | '!' | ',' | ';' | '。' | '？' | '！' | '，' | '；' | '、'
-                    | '"' | '\'' | '”' | '’' | '」' | '』' | ')' | '-'
+                '.' | '?'
+                    | '!'
+                    | ','
+                    | ';'
+                    | '。'
+                    | '？'
+                    | '！'
+                    | '，'
+                    | '；'
+                    | '、'
+                    | '"'
+                    | '\''
+                    | '”'
+                    | '’'
+                    | '」'
+                    | '』'
+                    | ')'
+                    | '-'
             ) || ch.is_whitespace()
             {
                 byte_adv += ch.len_utf8();

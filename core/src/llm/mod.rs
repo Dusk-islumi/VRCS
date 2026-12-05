@@ -378,9 +378,10 @@ impl LlmClient {
                 openai_compatible::list_model_catalog(&self.http, profile, api_key).await?
             }
             providers::TENCENT_TOKENHUB_PROVIDER => {
-                let mut catalog = openai_compatible::list_model_catalog(&self.http, profile, api_key)
-                    .await
-                    .unwrap_or_default();
+                let mut catalog =
+                    openai_compatible::list_model_catalog(&self.http, profile, api_key)
+                        .await
+                        .unwrap_or_default();
                 for hy_model in ["hy-mt2-lite", "hy-mt2-pro", "hy-mt2-plus"] {
                     if !catalog.models.iter().any(|m| m == hy_model) {
                         catalog.models.insert(0, hy_model.to_owned());
