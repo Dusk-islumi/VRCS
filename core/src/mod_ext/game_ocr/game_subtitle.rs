@@ -1424,17 +1424,21 @@ impl GameSubtitleOcrController {
         let cfg = self.config();
         let (crop, cw, ch) = crop_rgba(&rgba, width, height, region)?;
         let started = Instant::now();
-        let device = state.config.config.read().expect("config lock").ocr.device;
+        let (device, gpu_device) = {
+            let guard = state.config.config.read().expect("config lock");
+            (guard.ocr.device, guard.ocr.gpu_device.clone())
+        };
         let [blocks] = state
             .config
             .local_ocr
-            .recognize(
+            .recognize_with_gpu(
                 [OcrImage {
                     data: OcrImageData::Rgba(crop),
                     width: cw,
                     height: ch,
                 }],
                 device,
+                gpu_device.as_deref(),
                 |_| {},
             )
             .await?;
@@ -1502,17 +1506,21 @@ impl GameSubtitleOcrController {
         now: Instant,
     ) -> Result<(), String> {
         let started = Instant::now();
-        let device = state.config.config.read().expect("config lock").ocr.device;
+        let (device, gpu_device) = {
+            let guard = state.config.config.read().expect("config lock");
+            (guard.ocr.device, guard.ocr.gpu_device.clone())
+        };
         let [blocks] = state
             .config
             .local_ocr
-            .recognize(
+            .recognize_with_gpu(
                 [OcrImage {
                     data: OcrImageData::Rgba(rgba),
                     width,
                     height,
                 }],
                 device,
+                gpu_device.as_deref(),
                 |_| {},
             )
             .await?;
@@ -1542,17 +1550,21 @@ impl GameSubtitleOcrController {
         cfg: &GameOcrConfig,
     ) -> Result<GameOcrScanOutcome, String> {
         let started = Instant::now();
-        let device = state.config.config.read().expect("config lock").ocr.device;
+        let (device, gpu_device) = {
+            let guard = state.config.config.read().expect("config lock");
+            (guard.ocr.device, guard.ocr.gpu_device.clone())
+        };
         let [blocks] = state
             .config
             .local_ocr
-            .recognize(
+            .recognize_with_gpu(
                 [OcrImage {
                     data: OcrImageData::Rgba(rgba),
                     width,
                     height,
                 }],
                 device,
+                gpu_device.as_deref(),
                 |_| {},
             )
             .await?;
