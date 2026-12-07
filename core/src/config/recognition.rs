@@ -48,6 +48,9 @@ pub struct AsrConfig {
     /// Collect source transcript events for an isolated question session.
     #[serde(skip)]
     pub question_source: bool,
+    /// Runtime UI locale preference for Traditional Chinese ASR output; never persisted.
+    #[serde(skip)]
+    pub prefer_traditional_chinese: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +59,8 @@ pub struct ManagedQwenConfig {
     pub package_id: String,
     #[serde(default = "default_device")]
     pub device: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_device: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +253,7 @@ impl Default for AsrConfig {
             live_translation_phrases: BTreeMap::new(),
             single_speaker: false,
             question_source: false,
+            prefer_traditional_chinese: false,
         }
     }
 }
@@ -257,6 +263,7 @@ impl Default for ManagedQwenConfig {
         Self {
             package_id: default_managed_qwen_package(),
             device: default_device(),
+            gpu_device: None,
         }
     }
 }

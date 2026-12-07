@@ -1,6 +1,7 @@
 use super::assets::{ModelAssets, ModelStatus};
 use super::{OcrImage, OcrImageData, Phase, TextBlock, processors};
 use crate::config::OcrDevice;
+use crate::gpu::{DirectmlTarget, GpuCatalog};
 use ort::session::{RunOptions, Session};
 use ort::value::Value;
 use serde::Serialize;
@@ -11,12 +12,16 @@ use std::sync::{Arc, Mutex, RwLock};
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct OcrExecutionStatus {
     pub requested_device: OcrDevice,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_gpu: Option<String>,
     pub active_device: Option<OcrDevice>,
+    pub active_gpu_name: Option<String>,
     pub fallback_reason: Option<String>,
 }
 
 pub(crate) struct LocalOcrRuntime {
     assets: ModelAssets,
+    gpu_catalog: Arc<GpuCatalog>,
     engine: Arc<Mutex<Option<Engine>>>,
     inference_gate: Arc<tokio::sync::Semaphore>,
     execution: Arc<RwLock<OcrExecutionStatus>>,
@@ -38,11 +43,17 @@ impl LocalOcrRuntime {
     pub fn new(directory: PathBuf) -> Self {
         Self {
             assets: ModelAssets::new(directory),
+            gpu_catalog: Arc::new(GpuCatalog::default()),
             engine: Arc::new(Mutex::new(None)),
             inference_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             execution: Arc::new(RwLock::new(OcrExecutionStatus::default())),
             idle_unload: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub(crate) fn with_gpu_catalog(mut self, gpu_catalog: Arc<GpuCatalog>) -> Self {
+        self.gpu_catalog = gpu_catalog;
+        self
     }
 
     fn cancel_idle_unload(&self) {
@@ -187,16 +198,29 @@ impl LocalOcrRuntime {
         .map_err(|_| "OCR model directory migration worker failed")?
     }
 
+    #[cfg(test)]
     pub async fn recognize<const N: usize>(
         &self,
         images: [OcrImage; N],
         device: OcrDevice,
         progress: impl FnMut(Phase),
     ) -> Result<[Vec<TextBlock>; N], String> {
+        self.recognize_with_gpu(images, device, None, progress)
+            .await
+    }
+
+    pub async fn recognize_with_gpu<const N: usize>(
+        &self,
+        images: [OcrImage; N],
+        device: OcrDevice,
+        gpu_device: Option<&str>,
+        progress: impl FnMut(Phase),
+    ) -> Result<[Vec<TextBlock>; N], String> {
         let mut results = std::array::from_fn(|_| Vec::new());
         self.recognize_each(
             images.into_iter().collect(),
             device,
+            gpu_device,
             progress,
             |eye, blocks| results[eye] = blocks,
         )
@@ -215,6 +239,7 @@ impl LocalOcrRuntime {
         &self,
         images: Vec<OcrImage>,
         device: OcrDevice,
+        gpu_device: Option<&str>,
         mut progress: impl FnMut(Phase),
     ) -> Result<(Vec<Vec<[[f32; 2]; 4]>>, Vec<OcrImage>), String> {
         validate_images(&images)?;
@@ -248,6 +273,10 @@ impl LocalOcrRuntime {
         let engine = self.engine.clone();
         let assets = self.assets.clone();
         let execution = self.execution.clone();
+        let gpu_catalog = self.gpu_catalog.clone();
+        let gpu_device_owned = gpu_device.map(str::to_owned);
+        let effective_gpu =
+            (device == OcrDevice::Directml).then(|| gpu_catalog.effective_preference(gpu_device));
         let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
         let span = tracing::Span::current();
         let mut worker = tokio::task::spawn_blocking(move || {
@@ -255,19 +284,25 @@ impl LocalOcrRuntime {
             let _permit = permit;
             let mut engine = engine.lock().map_err(|_| "Local OCR engine lock failed")?;
             check_cancelled(&cancelled)?;
-            if engine
-                .as_ref()
-                .is_none_or(|engine| engine.execution.requested_device != device)
-            {
+            if engine.as_ref().is_none_or(|engine| {
+                engine.execution.requested_device != device
+                    || engine.execution.requested_gpu != effective_gpu
+            }) {
                 let started = std::time::Instant::now();
                 let _ = sender.try_send(InferenceUpdate::Phase(Phase::LoadingModel));
                 assets.verify_detector()?;
                 *engine = None;
                 *execution.write().expect("OCR execution status lock") = OcrExecutionStatus {
                     requested_device: device,
+                    requested_gpu: effective_gpu.clone(),
                     ..Default::default()
                 };
-                *engine = Some(Engine::load_detector(&assets.directory(), device)?);
+                *engine = Some(Engine::load_detector(
+                    &assets.directory(),
+                    device,
+                    effective_gpu.clone(),
+                    resolve_directml(&gpu_catalog, device, gpu_device_owned.as_deref()),
+                )?);
                 let status = engine.as_ref().unwrap().execution.clone();
                 if let Some(reason) = &status.fallback_reason {
                     tracing::warn!(reason, "OCR DirectML loading failed; using CPU");
@@ -302,11 +337,14 @@ impl LocalOcrRuntime {
                         let mut cpu_engine = Engine::load_detector(
                             &assets.directory(),
                             OcrDevice::Cpu,
+                            effective_gpu.clone(),
+                            Ok(None),
                         )
                         .map_err(|cpu_error| {
                             format!("DirectML failed: {error}; CPU loading failed: {cpu_error}")
                         })?;
                         cpu_engine.execution.requested_device = device;
+                        cpu_engine.execution.requested_gpu = effective_gpu.clone();
                         cpu_engine.execution.fallback_reason = Some(error);
                         *execution.write().expect("OCR execution status lock") =
                             cpu_engine.execution.clone();
@@ -343,6 +381,7 @@ impl LocalOcrRuntime {
         &self,
         images: Vec<OcrImage>,
         device: OcrDevice,
+        gpu_device: Option<&str>,
         mut progress: impl FnMut(Phase),
         mut recognized: impl FnMut(usize, Vec<TextBlock>),
     ) -> Result<(), String> {
@@ -377,6 +416,10 @@ impl LocalOcrRuntime {
         let engine = self.engine.clone();
         let assets = self.assets.clone();
         let execution = self.execution.clone();
+        let gpu_catalog = self.gpu_catalog.clone();
+        let gpu_device_owned = gpu_device.map(str::to_owned);
+        let effective_gpu =
+            (device == OcrDevice::Directml).then(|| gpu_catalog.effective_preference(gpu_device));
         let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
         let span = tracing::Span::current();
         let mut worker = tokio::task::spawn_blocking(move || {
@@ -384,10 +427,10 @@ impl LocalOcrRuntime {
             let _permit = permit;
             let mut engine = engine.lock().map_err(|_| "Local OCR engine lock failed")?;
             check_cancelled(&cancelled)?;
-            if engine
-                .as_ref()
-                .is_none_or(|engine| engine.execution.requested_device != device)
-            {
+            if engine.as_ref().is_none_or(|engine| {
+                engine.execution.requested_device != device
+                    || engine.execution.requested_gpu != effective_gpu
+            }) {
                 let started = std::time::Instant::now();
                 let _ = sender.try_send(InferenceUpdate::Phase(Phase::LoadingModel));
                 assets.verify()?;
@@ -395,9 +438,15 @@ impl LocalOcrRuntime {
                 *engine = None;
                 *execution.write().expect("OCR execution status lock") = OcrExecutionStatus {
                     requested_device: device,
+                    requested_gpu: effective_gpu.clone(),
                     ..Default::default()
                 };
-                *engine = Some(Engine::load(&assets.directory(), device)?);
+                *engine = Some(Engine::load(
+                    &assets.directory(),
+                    device,
+                    effective_gpu.clone(),
+                    resolve_directml(&gpu_catalog, device, gpu_device_owned.as_deref()),
+                )?);
                 let status = engine.as_ref().unwrap().execution.clone();
                 if let Some(reason) = &status.fallback_reason {
                     tracing::warn!(reason, "OCR DirectML loading failed; using CPU");
@@ -441,11 +490,17 @@ impl LocalOcrRuntime {
                             "OCR DirectML inference failed; retrying on CPU"
                         );
                         *engine_slot = None;
-                        let mut cpu_engine = Engine::load(&assets.directory(), OcrDevice::Cpu)
-                            .map_err(|cpu_error| {
-                                format!("DirectML failed: {error}; CPU loading failed: {cpu_error}")
-                            })?;
+                        let mut cpu_engine = Engine::load(
+                            &assets.directory(),
+                            OcrDevice::Cpu,
+                            effective_gpu.clone(),
+                            Ok(None),
+                        )
+                        .map_err(|cpu_error| {
+                            format!("DirectML failed: {error}; CPU loading failed: {cpu_error}")
+                        })?;
                         cpu_engine.execution.requested_device = device;
+                        cpu_engine.execution.requested_gpu = effective_gpu.clone();
                         cpu_engine.execution.fallback_reason = Some(error);
                         *execution.write().expect("OCR execution status lock") =
                             cpu_engine.execution.clone();
@@ -508,12 +563,25 @@ struct Engine {
     recognizer: Option<Session>,
     characters: Vec<String>,
     execution: OcrExecutionStatus,
+    directml_target: Option<DirectmlTarget>,
+}
+
+fn resolve_directml(
+    gpu_catalog: &GpuCatalog,
+    device: OcrDevice,
+    gpu_device: Option<&str>,
+) -> Result<Option<DirectmlTarget>, String> {
+    if device != OcrDevice::Directml {
+        return Ok(None);
+    }
+    gpu_catalog.resolve_directml_target(gpu_device).map(Some)
 }
 
 fn load_session(
     directory: &std::path::Path,
     filename: &str,
     device: OcrDevice,
+    directml_target: Option<&DirectmlTarget>,
 ) -> Result<Session, String> {
     let session = || -> ort::Result<Session> {
         let env = crate::ort_environment()?;
@@ -521,28 +589,37 @@ fn load_session(
             2
         } else {
             std::thread::available_parallelism()
-                .map(|n| (n.get() / 2).clamp(2, 6))
+                .map(|n| (n.get() / 2).clamp(2, 8))
                 .unwrap_or(2)
         };
+        let cpu_only = device != OcrDevice::Directml;
         let builder = Session::builder(&env)?
+            .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)?
             .with_intra_threads(intra_threads)?
             .with_inter_threads(1)?
             .with_parallel_execution(false)?
-            .with_intra_op_spinning(false)?
+            .with_intra_op_spinning(cpu_only)?
             .with_inter_op_spinning(false)?
-            .with_memory_pattern(false)?;
+            .with_memory_pattern(cpu_only)?;
         let mut builder = if device == OcrDevice::Directml {
             #[cfg(windows)]
             {
-                builder.with_execution_providers([ort::ep::DirectML::default()
-                    .with_performance_preference(
+                let dml = if let Some(target) = directml_target {
+                    if let Some(device_id) = target.device_id {
+                        ort::ep::DirectML::default().with_device_id(device_id)
+                    } else {
+                        ort::ep::DirectML::default().with_performance_preference(target.preference)
+                    }
+                } else {
+                    ort::ep::DirectML::default().with_performance_preference(
                         ort::ep::directml::PerformancePreference::HighPerformance,
                     )
-                    .build()
-                    .error_on_failure()])?
+                };
+                builder.with_execution_providers([dml.build().error_on_failure()])?
             }
             #[cfg(not(windows))]
             {
+                let _ = directml_target;
                 return Err(ort::Error::new("DirectML OCR requires Windows"));
             }
         } else {
@@ -554,20 +631,54 @@ fn load_session(
 }
 
 impl Engine {
-    fn load(directory: &std::path::Path, device: OcrDevice) -> Result<Self, String> {
-        let mut engine = Self::load_detector(directory, device)?;
+    fn load(
+        directory: &std::path::Path,
+        device: OcrDevice,
+        requested_gpu: Option<String>,
+        target: Result<Option<DirectmlTarget>, String>,
+    ) -> Result<Self, String> {
+        let mut engine = Self::load_detector(directory, device, requested_gpu, target)?;
         engine.ensure_recognizer(directory)?;
         Ok(engine)
     }
 
-    fn load_detector(directory: &std::path::Path, device: OcrDevice) -> Result<Self, String> {
-        let (detector, execution) = load_with_device_fallback(device, |device| {
-            load_session(directory, "det.onnx", device)
+    fn load_detector(
+        directory: &std::path::Path,
+        device: OcrDevice,
+        requested_gpu: Option<String>,
+        target: Result<Option<DirectmlTarget>, String>,
+    ) -> Result<Self, String> {
+        let (target_opt, pre_error) = match target {
+            Ok(opt) => (opt, None),
+            Err(err) => (None, Some(err)),
+        };
+        let gpu_name = target_opt.as_ref().and_then(|t| t.gpu_name.clone());
+        let (detector, mut execution) = load_with_device_fallback(device, |attempt_device| {
+            if attempt_device == OcrDevice::Directml
+                && let Some(err) = &pre_error
+            {
+                return Err(err.clone());
+            }
+            load_session(
+                directory,
+                "det.onnx",
+                attempt_device,
+                (attempt_device == OcrDevice::Directml)
+                    .then_some(target_opt.as_ref())
+                    .flatten(),
+            )
         })?;
+        execution.requested_gpu = requested_gpu;
+        if execution.active_device == Some(OcrDevice::Directml) {
+            execution.active_gpu_name = gpu_name;
+        }
         Ok(Self {
             detector,
             recognizer: None,
             characters: Vec::new(),
+            directml_target: (execution.active_device == Some(OcrDevice::Directml))
+                .then_some(target_opt)
+                .flatten(),
             execution,
         })
     }
@@ -575,7 +686,12 @@ impl Engine {
     fn ensure_recognizer(&mut self, directory: &std::path::Path) -> Result<(), String> {
         if self.recognizer.is_none() {
             let device = self.execution.active_device.unwrap_or(OcrDevice::Cpu);
-            self.recognizer = Some(load_session(directory, "rec.onnx", device)?);
+            self.recognizer = Some(load_session(
+                directory,
+                "rec.onnx",
+                device,
+                self.directml_target.as_ref(),
+            )?);
         }
         if self.characters.is_empty() {
             self.characters = characters(
@@ -650,6 +766,7 @@ impl Engine {
                 Err(_) => skipped += 1,
             }
         }
+        let active_device = self.execution.active_device.unwrap_or(OcrDevice::Cpu);
         let recognizer = self
             .recognizer
             .as_mut()
@@ -659,7 +776,14 @@ impl Engine {
             .first()
             .and_then(|input| input.dtype().tensor_shape())
             .is_some_and(|shape| shape.first() == Some(&-1));
-        let batch_size = if dynamic_batch { 8 } else { 1 };
+        let bucket_widths = active_device == OcrDevice::Directml;
+        let batch_size = if !dynamic_batch {
+            1
+        } else if active_device == OcrDevice::Directml {
+            16
+        } else {
+            8
+        };
         prepared.sort_by_key(|(_, _, crop)| crop.resized_w);
         let mut decoded = Vec::with_capacity(prepared.len());
         for chunk in prepared.chunks(batch_size) {
@@ -667,11 +791,12 @@ impl Engine {
             let preparation = std::time::Instant::now();
             let batch_refs: Vec<&processors::PreparedCrop> =
                 chunk.iter().map(|(_, _, crop)| crop).collect();
-            let input = Value::from_array(processors::crop_and_rec_batch(
+            let input = Value::from_array(processors::crop_and_rec_batch_with_bucketing(
                 pixels,
                 image.width,
                 image.height,
                 &batch_refs,
+                bucket_widths,
             ))
             .map_err(|error| format!("Could not create OCR recognition input: {error}"))?;
             preparation_time += preparation.elapsed();
@@ -738,7 +863,9 @@ fn load_with_device_fallback<T>(
             loaded,
             OcrExecutionStatus {
                 requested_device,
+                requested_gpu: None,
                 active_device: Some(requested_device),
+                active_gpu_name: None,
                 fallback_reason: None,
             },
         )),
@@ -750,7 +877,9 @@ fn load_with_device_fallback<T>(
                 loaded,
                 OcrExecutionStatus {
                     requested_device,
+                    requested_gpu: None,
                     active_device: Some(OcrDevice::Cpu),
+                    active_gpu_name: None,
                     fallback_reason: Some(reason),
                 },
             ))

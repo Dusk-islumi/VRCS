@@ -38,6 +38,7 @@ import type { ApplySettings, DebugRow } from "../../settings/settings-types";
 import { DownloadSourceSettings } from "../../settings/system/DownloadSourceSettings";
 import { FeatureSettingsCard } from "../../settings/system/FeatureSettingsCard";
 import { ThemeSettings } from "../../settings/system/ThemeSettings";
+import { TimeFormatSettings } from "../../settings/system/TimeFormatSettings";
 import type { Settings } from "../../settings/types";
 import type { DesktopPreferences } from "../../shell/desktop-preferences";
 import { SoftwareUpdateSettings } from "../../updates/SoftwareUpdateSettings";
@@ -345,6 +346,7 @@ export function ModSystemSettingsSection({
             }))}
           />
           <ThemeSettings />
+          <TimeFormatSettings />
           <div className="system-scale-setting">
             <div>
               <strong>{t("settings.system.interfaceScale")}</strong>

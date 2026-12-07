@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, watch};
 
 use crate::asr::{
-    ModelAssetSpec, download_model_file, paths_equivalent, verify_model_file,
+    ModelAssetSpec, download_model_file_from_sources, paths_equivalent, verify_model_file,
     verify_model_file_forced,
 };
 
@@ -13,8 +13,8 @@ use super::plamo::{
     MODEL_BYTES, MODEL_FILENAME, MODEL_ID, MODEL_REPOSITORY, MODEL_REVISION, MODEL_SHA256,
 };
 
-const LICENSE_BYTES: u64 = 7_629;
-const LICENSE_SHA256: &str = "d9979039b8f1a96fa81e1be61c4550d06f8542b25119e3f765c7c011a68597fb";
+const LICENSE_BYTES: u64 = 14_585;
+const LICENSE_SHA256: &str = "0a91796807d0f1641a0543f2ace9a973190d3acd71a6336251988af410d6c2f7";
 const ACCEPTANCE_FILE: &str = ".plamo-license-acceptance.json";
 const MODEL: ModelAssetSpec = ModelAssetSpec {
     name: MODEL_FILENAME,
@@ -42,12 +42,33 @@ impl DownloadJob {
     }
 }
 
+#[derive(Clone)]
+struct CachedVerification {
+    root: PathBuf,
+    model_len: u64,
+    model_modified_nanos: i128,
+    license_len: u64,
+    license_modified_nanos: i128,
+    acceptance_modified_nanos: i128,
+    model_path: PathBuf,
+}
+
+fn modified_nanos(metadata: &std::fs::Metadata) -> i128 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as i128)
+        .unwrap_or(0)
+}
+
 pub(crate) struct LocalTranslationModels {
     root: StdRwLock<PathBuf>,
     sources: Arc<crate::downloads::DownloadSources>,
     client: reqwest::Client,
     job: Mutex<Option<DownloadJob>>,
     lifecycle: Arc<RwLock<()>>,
+    verified_cache: Mutex<Option<CachedVerification>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -81,6 +102,7 @@ impl LocalTranslationModels {
                 .map_err(|error| format!("Could not create model download client: {error}"))?,
             job: Mutex::new(None),
             lifecycle: Arc::new(RwLock::new(())),
+            verified_cache: Mutex::new(None),
         })
     }
 
@@ -91,15 +113,65 @@ impl LocalTranslationModels {
             .clone()
     }
 
+    fn clear_verified_cache(&self) {
+        if let Ok(mut guard) = self.verified_cache.lock() {
+            *guard = None;
+        }
+    }
+
     pub(crate) fn verified_model_path(&self) -> Result<PathBuf, String> {
         let root = self.root();
+        let path = model_path(&root);
+        let license_file = package_dir(&root).join(LICENSE.name);
+        let acceptance_file = license_acceptance_path(&root);
+        if let (Ok(model_meta), Ok(license_meta), Ok(accept_meta)) = (
+            std::fs::metadata(&path),
+            std::fs::metadata(&license_file),
+            std::fs::metadata(&acceptance_file),
+        ) {
+            let model_len = model_meta.len();
+            let model_modified_nanos = modified_nanos(&model_meta);
+            let license_len = license_meta.len();
+            let license_modified_nanos = modified_nanos(&license_meta);
+            let acceptance_modified_nanos = modified_nanos(&accept_meta);
+            if let Ok(guard) = self.verified_cache.lock()
+                && let Some(cached) = guard.as_ref()
+                && cached.root == root
+                && cached.model_len == model_len
+                && cached.model_modified_nanos == model_modified_nanos
+                && cached.license_len == license_len
+                && cached.license_modified_nanos == license_modified_nanos
+                && cached.acceptance_modified_nanos == acceptance_modified_nanos
+            {
+                return Ok(cached.model_path.clone());
+            }
+            if !license_acceptance_recorded(&root) {
+                return Err("The PLaMo Community License has not been accepted".into());
+            }
+            if !verify_package(&root)? {
+                return Err("The local PLaMo model is missing or failed verification".into());
+            }
+            if let Ok(mut guard) = self.verified_cache.lock() {
+                *guard = Some(CachedVerification {
+                    root,
+                    model_len,
+                    model_modified_nanos,
+                    license_len,
+                    license_modified_nanos,
+                    acceptance_modified_nanos,
+                    model_path: path.clone(),
+                });
+            }
+            return Ok(path);
+        }
+        self.clear_verified_cache();
         if !license_acceptance_recorded(&root) {
             return Err("The PLaMo Community License has not been accepted".into());
         }
         if !verify_package(&root)? {
             return Err("The local PLaMo model is missing or failed verification".into());
         }
-        Ok(model_path(&root))
+        Ok(path)
     }
 
     pub(crate) async fn lock_shared(&self) -> OwnedRwLockReadGuard<()> {
@@ -160,6 +232,7 @@ impl LocalTranslationModels {
             );
         }
         record_license_acceptance(&self.root(), accepted_revision)?;
+        self.clear_verified_cache();
         let (cancel, receiver) = watch::channel(false);
         let (done, _) = watch::channel(false);
         let installed = self.status().status == "installed";
@@ -224,6 +297,7 @@ impl LocalTranslationModels {
                 job.error = result.err();
             }
             // Store a permit if cancellation begins after the worker finishes.
+            manager.clear_verified_cache();
             complete_download(&done);
             guard.disarmed = true;
         });
@@ -247,6 +321,7 @@ impl LocalTranslationModels {
         &self,
         _lifecycle: &OwnedRwLockReadGuard<()>,
     ) -> Result<LocalTranslationModelStatus, String> {
+        self.clear_verified_cache();
         if !verify_assets_forced(&package_dir(&self.root()), &[MODEL, LICENSE])? {
             return Err("The local PLaMo model is missing or failed verification".into());
         }
@@ -266,6 +341,7 @@ impl LocalTranslationModels {
         {
             return Err("Cancel the PLaMo model download before deleting it".into());
         }
+        self.clear_verified_cache();
         remove_managed_package(&package_dir(&self.root()), false)
     }
 
@@ -305,6 +381,7 @@ impl LocalTranslationModels {
                 move_package(&package_dir(&previous), &destination)?;
             }
         }
+        self.clear_verified_cache();
         *self.root.write().expect("translation model directory lock") = root;
         Ok(())
     }
@@ -313,20 +390,8 @@ impl LocalTranslationModels {
         let root = self.root();
         let target = package_dir(&root);
         let stage = target.with_file_name(format!(".{MODEL_REVISION}.staging"));
-        let assets = [
-            (
-                MODEL,
-                format!(
-                    "https://huggingface.co/{MODEL_REPOSITORY}/resolve/{MODEL_REVISION}/{MODEL_FILENAME}"
-                ),
-            ),
-            (
-                LICENSE,
-                format!(
-                    "https://huggingface.co/{MODEL_REPOSITORY}/resolve/{MODEL_REVISION}/LICENSE/en"
-                ),
-            ),
-        ];
+        let [model_url, license_url] = official_asset_urls();
+        let assets = [(MODEL, model_url), (LICENSE, license_url)];
         download_assets(
             &self.client,
             &self.sources,
@@ -343,14 +408,25 @@ impl LocalTranslationModels {
                         .as_mut()
                 {
                     job.downloaded_bytes = bytes;
-                    if bytes == MODEL_BYTES {
-                        job.status = "verifying";
-                    }
+                    job.status = if bytes == MODEL_BYTES {
+                        "verifying"
+                    } else {
+                        "downloading"
+                    };
                 }
             },
         )
         .await
     }
+}
+
+pub(crate) fn official_asset_urls() -> [String; 2] {
+    [
+        format!(
+            "https://huggingface.co/{MODEL_REPOSITORY}/resolve/{MODEL_REVISION}/{MODEL_FILENAME}"
+        ),
+        format!("https://huggingface.co/{MODEL_REPOSITORY}/resolve/{MODEL_REVISION}/LICENSE/en"),
+    ]
 }
 
 fn complete_download(done: &watch::Sender<bool>) {
@@ -386,33 +462,20 @@ async fn download_assets(
             }
             let path = stage.join(asset.name);
             let temporary = stage.join(format!(".{}.part", asset.name));
-            let urls = sources.urls(official_url).await;
-            let mut last_error = "No PLaMo model download source is available".to_string();
-            for url in urls {
-                if *cancel.borrow() {
-                    return Err("PLaMo model download was cancelled".into());
-                }
-                match download_model_file(
-                    client,
-                    reqwest::Url::parse(&url).map_err(|error| error.to_string())?,
-                    *asset,
-                    &path,
-                    &temporary,
-                    &mut cancel,
-                    |bytes| on_progress(*asset, bytes),
-                )
-                .await
-                {
-                    Ok(()) => break,
-                    Err(error) => {
-                        let _ = tokio::fs::remove_file(&temporary).await;
-                        last_error = error;
-                    }
-                }
-            }
-            if !path.is_file() {
-                return Err(last_error);
-            }
+            let urls = tokio::select! {
+                _ = cancel.changed() => return Err("PLaMo model download was cancelled".into()),
+                urls = sources.urls(official_url) => urls,
+            };
+            download_model_file_from_sources(
+                client,
+                &urls,
+                *asset,
+                &path,
+                &temporary,
+                &mut cancel,
+                |bytes| on_progress(*asset, bytes),
+            )
+            .await?;
         }
         if *cancel.borrow() {
             return Err("PLaMo model download was cancelled".into());

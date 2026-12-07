@@ -12,9 +12,11 @@ import { localizedLanguageName } from "../../translation/translation-languages";
 import type { LearningWorkspaceController } from "../hooks/useLearningWorkspace";
 import {
   buildLanguageDropdownOptions,
+  buildSwapItemTextPatch,
   resolveLearningLanguages,
   swapLearningLanguages,
 } from "../language-control";
+import { hasPartialLearningAnalysisContent } from "../analysis-format";
 import { learningTaskForKind } from "../learning";
 import { learningItemEditor } from "../learning-edits";
 import type { LearningAnalysisFocus, LearningItem, LearningTaskType } from "../types";
@@ -157,23 +159,7 @@ export function LearningItemDetail({
   const analyzing = workspace.busyByItem[item.id] === "analysis";
   const generating = workspace.busyByItem[item.id] === "draft";
   const streamingAnalysis = workspace.streamingAnalysisByItem?.[item.id];
-  const hasStreamingContent = Boolean(
-    streamingAnalysis && (
-      streamingAnalysis.partial.summary?.trim()
-      || streamingAnalysis.partial.sentence_translation?.trim()
-      || streamingAnalysis.partial.current_meaning?.trim()
-      || streamingAnalysis.partial.reading?.trim()
-      || streamingAnalysis.partial.base_form?.trim()
-      || streamingAnalysis.partial.part_of_speech?.trim()
-      || streamingAnalysis.partial.register?.trim()
-      || streamingAnalysis.partial.memory_tip?.trim()
-      || streamingAnalysis.partial.segments.length > 0
-      || streamingAnalysis.partial.grammar_points.length > 0
-      || streamingAnalysis.partial.examples.length > 0
-      || streamingAnalysis.partial.uncertainties.length > 0
-      || (streamingAnalysis.partial.custom_blocks?.length ?? 0) > 0
-    ),
-  );
+  const hasStreamingContent = hasPartialLearningAnalysisContent(streamingAnalysis?.partial);
   const textLabel = t(`learning.detail.textLabels.${item.kind}`);
   const selectedTerm = item.selected_text?.trim();
   const importedEntries = item.dictionary_entries.filter((entry) => Boolean(entry.dictionary?.trim()));
@@ -185,6 +171,15 @@ export function LearningItemDetail({
   const collapsedEntries = item.kind === "word" ? otherEntries : item.dictionary_entries;
   const wordReading = primaryEntry?.reading || item.analysis?.reading;
 
+  const swapWithTranslationPatch = item.kind !== "word"
+    ? buildSwapItemTextPatch(
+      item,
+      workingText,
+      "",
+      workspace.preferences.defaultSpeakingLanguage,
+      languages.explainInLanguage,
+    )
+    : null;
   const prepareWorkingText = async (): Promise<boolean> => {
     if (archived) return false;
     if (!workingTextDirty) return true;
@@ -337,8 +332,36 @@ export function LearningItemDetail({
                 ? renderHighlightedText(workingText, item.selected_text)
                 : workingText}
             </p>}
-            {item.source_translation && <div className="learning-source-translation"><span>{t("learning.detail.sourceTranslation")}</span><p>{item.source_translation}</p></div>}
-            {workingText !== item.source_text && <details className="learning-disclosure">
+            {item.source_translation && (
+              <div className="learning-source-translation">
+                <div className="learning-source-translation-header">
+                  <span>{t("learning.detail.sourceTranslation")}</span>
+                  {swapWithTranslationPatch && (
+                    <button
+                      className="secondary-button learning-swap-translation-button"
+                      type="button"
+                      disabled={busy || archived}
+                      onClick={() => {
+                        void workspace.patchItem(item.id, swapWithTranslationPatch).then((saved) => {
+                          if (!saved) return;
+                          workspace.editItem(item.id, {
+                            workingText: undefined,
+                            speakingLanguage: undefined,
+                            explanationLanguage: undefined,
+                          });
+                          setEditing(false);
+                        });
+                      }}
+                    >
+                      <ArrowLeftRight size={13} aria-hidden="true" />
+                      {t("learning.detail.swapWithTranslation")}
+                    </button>
+                  )}
+                </div>
+                <p>{item.source_translation}</p>
+              </div>
+            )}
+            {workingText !== item.source_text && item.source_text !== item.source_translation && <details className="learning-disclosure">
               <summary>{t("learning.detail.viewSource")}<ChevronDown size={15} aria-hidden="true" /></summary>
               <div className="learning-disclosure-body">
                 <span className="learning-inline-hint">{t("learning.detail.sourceText")}</span>

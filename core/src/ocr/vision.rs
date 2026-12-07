@@ -518,15 +518,11 @@ impl VrOcrService {
             .ok_or_else(|| {
                 VisionCallError::Failed("OCR vision profile is not configured".into())
             })?;
-        let base_profile = config
-            .asr
-            .api_profiles
-            .iter()
-            .find(|p| p.id == profile_id)
+        let base_profile = crate::providers::find_profile(&config.asr.api_profiles, profile_id)
             .ok_or_else(|| {
                 VisionCallError::Failed("The selected OCR vision profile does not exist".into())
             })?;
-        resolve_profile_capability(base_profile, CAPABILITY_IMAGE_UNDERSTANDING).map_err(
+        resolve_profile_capability(base_profile.as_ref(), CAPABILITY_IMAGE_UNDERSTANDING).map_err(
             |detail| {
                 VisionCallError::Failed(format!(
                     "The selected OCR vision profile does not support image understanding: {detail}"
@@ -547,7 +543,7 @@ impl VrOcrService {
         } else {
             String::new()
         };
-        let mut profile = base_profile.clone();
+        let mut profile = base_profile.into_owned();
         profile.timeout_ms = u64::from(config.ocr.timeout_seconds) * 1000;
         let request = LlmRequest {
             model: &vm.model,

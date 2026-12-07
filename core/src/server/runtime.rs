@@ -24,11 +24,13 @@ pub(crate) struct ConfigRuntime {
     pub(crate) config_changed: watch::Sender<u64>,
     pub(crate) question_microphone: Arc<AtomicBool>,
     pub(crate) local_ocr: Arc<crate::ocr::LocalOcrRuntime>,
+    pub(crate) gpu_catalog: Arc<crate::gpu::GpuCatalog>,
     pub(crate) download_sources: Arc<crate::downloads::DownloadSources>,
     pub(crate) config_path: PathBuf,
     pub(crate) asr_model_dir_override: Option<PathBuf>,
     pub(crate) config: Arc<RwLock<AppConfig>>,
     pub(crate) language_session: Arc<RwLock<crate::language_session::ActiveLanguageSession>>,
+    pub(crate) prefer_traditional_chinese_asr: Arc<AtomicBool>,
     pub(crate) config_epoch: String,
     pub(crate) config_revision: AtomicU64,
     pub(crate) config_control: AsyncMutex<()>,
@@ -47,6 +49,11 @@ impl ConfigRuntime {
             input.config.storage.model_download_source,
         ));
         let ocr_directory = crate::ocr::model_directory(&input.model_directory);
+        let qwen_runtime_dir = input.config_path.with_file_name("runtimes").join("qwen");
+        let gpu_catalog = Arc::new(crate::gpu::GpuCatalog::new(
+            qwen_runtime_dir,
+            input.config.local_inference.gpu_preference.clone(),
+        ));
         Self {
             features_tx: watch::channel(input.config.features.clone()).0,
             vision_config_tx: watch::channel(
@@ -57,8 +64,10 @@ impl ConfigRuntime {
             question_microphone: Arc::new(AtomicBool::new(false)),
             local_ocr: Arc::new(
                 crate::ocr::LocalOcrRuntime::new(ocr_directory)
-                    .with_download_sources(Arc::clone(&download_sources)),
+                    .with_download_sources(Arc::clone(&download_sources))
+                    .with_gpu_catalog(Arc::clone(&gpu_catalog)),
             ),
+            gpu_catalog,
             download_sources,
             config_path: input.config_path,
             asr_model_dir_override: input.asr_model_dir_override,
@@ -66,6 +75,7 @@ impl ConfigRuntime {
             language_session: Arc::new(RwLock::new(
                 crate::language_session::ActiveLanguageSession::Global,
             )),
+            prefer_traditional_chinese_asr: Arc::new(AtomicBool::new(false)),
             config_epoch: uuid::Uuid::new_v4().to_string(),
             config_revision: AtomicU64::new(0),
             config_control: AsyncMutex::new(()),
@@ -97,6 +107,7 @@ pub(crate) struct CaptureRuntime {
 pub(crate) struct CaptureRuntimeInput {
     pub(crate) qwen_runtime_dir: PathBuf,
     pub(crate) local_engine: Arc<crate::mod_ext::local_engine::LocalEngineRuntime>,
+    pub(crate) gpu_catalog: Arc<crate::gpu::GpuCatalog>,
     pub(crate) live_tx: broadcast::Sender<LiveTranscription>,
     pub(crate) vad_runtime: vad::VadRuntimeState,
     pub(crate) vad_preparer: vad::VadPreparer,
@@ -123,7 +134,9 @@ impl CaptureRuntime {
             vad_runtime: input.vad_runtime.clone(),
             vad_preparer: input.vad_preparer.clone(),
             model_manager: input.model_manager,
-            qwen_runtime: Arc::new(asr::QwenRuntime::new(input.qwen_runtime_dir)),
+            qwen_runtime: Arc::new(
+                asr::QwenRuntime::new(input.qwen_runtime_dir).with_gpu_catalog(input.gpu_catalog),
+            ),
             mod_ext: crate::mod_ext::runtime::ModCaptureRuntime::new(
                 input.local_engine,
                 input.vad_model_path.clone(),
@@ -182,6 +195,10 @@ pub(crate) struct ContentServices {
     pub(crate) mod_summary: Arc<crate::mod_ext::summary::ModSummaryRuntime>,
     pub(crate) db: Arc<Mutex<Database>>,
     pub(crate) db_read: Arc<Mutex<Database>>,
+    pub(crate) db_read_pool: Vec<Arc<Mutex<Database>>>,
+    pub(crate) db_read_cursor: std::sync::atomic::AtomicUsize,
+    pub(crate) dictionary_lookup_cache:
+        Mutex<std::collections::HashMap<(String, u32), Vec<crate::models::DictionaryEntry>>>,
     pub(crate) conversation_catalog_tx: broadcast::Sender<ConversationCatalog>,
     pub(crate) subtitle_output: SubtitleLifecyclePublisher,
     pub(crate) translation_service: Arc<TranslationService>,
@@ -190,6 +207,8 @@ pub(crate) struct ContentServices {
     pub(crate) glossary: Arc<crate::glossary::GlossaryStore>,
     pub(crate) local_translation_models: Arc<crate::translation::LocalTranslationModels>,
     pub(crate) plamo_runtime: Arc<crate::translation::PlamoRuntime>,
+    pub(crate) local_llama_models: Arc<crate::llm::local_models::CustomLocalModels>,
+    pub(crate) local_llama_runtime: Arc<crate::llm::local_runtime::LocalLlamaRuntime>,
     pub(crate) room_context: crate::room_context::RoomContextReader,
     pub(crate) chatbox_preferences: RwLock<crate::chatbox::ChatboxPreferences>,
 }
@@ -197,6 +216,7 @@ pub(crate) struct ContentServices {
 pub(crate) struct ContentServicesInput {
     pub(crate) db: Arc<Mutex<Database>>,
     pub(crate) db_read: Arc<Mutex<Database>>,
+    pub(crate) db_read_pool: Vec<Arc<Mutex<Database>>>,
     pub(crate) conversation_catalog_tx: broadcast::Sender<ConversationCatalog>,
     pub(crate) subtitle_output: SubtitleLifecyclePublisher,
     pub(crate) translation_service: Arc<TranslationService>,
@@ -205,16 +225,26 @@ pub(crate) struct ContentServicesInput {
     pub(crate) glossary: Arc<crate::glossary::GlossaryStore>,
     pub(crate) local_translation_models: Arc<crate::translation::LocalTranslationModels>,
     pub(crate) plamo_runtime: Arc<crate::translation::PlamoRuntime>,
+    pub(crate) local_llama_models: Arc<crate::llm::local_models::CustomLocalModels>,
+    pub(crate) local_llama_runtime: Arc<crate::llm::local_runtime::LocalLlamaRuntime>,
     pub(crate) room_context: crate::room_context::RoomContextReader,
 }
 
 impl ContentServices {
     pub(crate) fn new(input: ContentServicesInput) -> Self {
+        let db_read_pool = if input.db_read_pool.is_empty() {
+            vec![Arc::clone(&input.db_read)]
+        } else {
+            input.db_read_pool
+        };
         Self {
             conversation_title_slots: tokio::sync::Semaphore::new(1),
             mod_summary: crate::mod_ext::summary::ModSummaryRuntime::new(),
             db: input.db,
             db_read: input.db_read,
+            db_read_pool,
+            db_read_cursor: std::sync::atomic::AtomicUsize::new(0),
+            dictionary_lookup_cache: Mutex::new(std::collections::HashMap::new()),
             conversation_catalog_tx: input.conversation_catalog_tx,
             subtitle_output: input.subtitle_output,
             translation_service: input.translation_service,
@@ -223,9 +253,16 @@ impl ContentServices {
             glossary: input.glossary,
             local_translation_models: input.local_translation_models,
             plamo_runtime: input.plamo_runtime,
+            local_llama_models: input.local_llama_models,
+            local_llama_runtime: input.local_llama_runtime,
             room_context: input.room_context,
             chatbox_preferences: RwLock::new(crate::chatbox::ChatboxPreferences::default()),
         }
+    }
+
+    pub(crate) fn next_read_db(&self) -> Arc<Mutex<Database>> {
+        let index = self.db_read_cursor.fetch_add(1, Ordering::Relaxed) % self.db_read_pool.len();
+        Arc::clone(&self.db_read_pool[index])
     }
 
     pub(crate) async fn db_read_call<T, F>(&self, operation: F) -> crate::error::AppResult<T>
@@ -233,7 +270,7 @@ impl ContentServices {
         T: Send + 'static,
         F: FnOnce(&mut Database) -> crate::error::AppResult<T> + Send + 'static,
     {
-        super::db_call(Arc::clone(&self.db_read), operation).await
+        super::db_call(self.next_read_db(), operation).await
     }
 }
 
@@ -459,6 +496,7 @@ impl FromRef<Arc<AppState>> for OutputContext {
 
 #[derive(Clone)]
 pub(crate) struct RealtimeContext {
+    pub(crate) config: Arc<ConfigRuntime>,
     pub(crate) capture: Arc<CaptureRuntime>,
     pub(crate) content: Arc<ContentServices>,
     pub(crate) integrations: Arc<IntegrationRuntime>,
@@ -467,6 +505,7 @@ pub(crate) struct RealtimeContext {
 impl FromRef<Arc<AppState>> for RealtimeContext {
     fn from_ref(state: &Arc<AppState>) -> Self {
         Self {
+            config: Arc::clone(&state.config),
             capture: Arc::clone(&state.capture),
             content: Arc::clone(&state.content),
             integrations: Arc::clone(&state.integrations),

@@ -61,8 +61,8 @@ test("vision defaults are explicit, flat and opt-in", () => {
 
 test("vision profiles with explicit image capability are selectable across supported providers", () => {
   for (const provider of [
-    "deepseek", "groq", "alibaba_cloud", "qwen_ai", "openai", "gemini",
-    "openai_compatible", "openrouter", "lm_studio", "ollama",
+    "deepseek", "groq", "alibaba_cloud", "alibaba_token_plan", "qwen_ai", "qwen_cloud",
+    "mimo", "openai", "gemini", "openai_compatible", "openrouter", "lm_studio", "ollama",
   ]) {
     assert.equal(supportsVision(profile(provider)), true, provider);
     assert.equal(supportsVision(profile(provider, "text_generation")), false, provider);
@@ -87,9 +87,17 @@ test("vision catalogs filter known text-only models across providers and retain 
       vision: { input_modalities: ["text", "image"] },
     },
   };
-  for (const provider of ["openai", "gemini", "openrouter", "qwen_ai"]) {
+  for (const provider of ["openai", "gemini", "openrouter", "qwen_ai", "llama_local"]) {
     assert.deepEqual(visionModels(provider, catalog), ["vision", "unknown"]);
   }
+  const strictLocalCatalog = {
+    models: ["local-text", "local-vl"],
+    model_details: {
+      "local-text": { input_modalities: ["text"], output_modalities: ["text"] },
+      "local-vl": { input_modalities: ["text", "image"], output_modalities: ["text"] },
+    },
+  };
+  assert.deepEqual(visionModels("llama_local", strictLocalCatalog), ["local-vl"]);
 });
 
 test("vision edits preserve OCR", () => {

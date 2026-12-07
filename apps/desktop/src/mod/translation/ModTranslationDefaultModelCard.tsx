@@ -6,7 +6,7 @@ import { usePlatformCapabilities } from "../../core-client/capabilities";
 import { profileSupportsCapability } from "../../providers/provider-catalog";
 import type { ApiProfileView } from "../../providers/types";
 import { ModelBindingEditor, type ModelChoice } from "../../settings/api/ModelSelectionField";
-import { defaultBindingNeedsModel } from "../../settings/model-selection";
+import { defaultBindingNeedsModel, MANAGED_LLAMA_PROFILE_ID } from "../../settings/model-selection";
 import { Select } from "../../settings/SettingsControls";
 import type { ModelBinding, Settings } from "../../settings/types";
 import { PLAMO_LOCAL_MODEL_ID } from "../../translation/translation-languages";
@@ -43,7 +43,8 @@ export function ModTranslationDefaultModelCard({
   const value = settings.model_defaults.translation;
   const [pending, setPending] = useState<{ binding: ModelBinding; autoSelect: boolean } | null>(null);
   const displayed = pending?.binding ?? value;
-  const isLocal = isLocalTranslationBackend(displayed.backend);
+  const isLocal = isLocalTranslationBackend(displayed.backend)
+    || ((displayed.backend ?? "api") === "api" && displayed.profile_id === MANAGED_LLAMA_PROFILE_ID);
   const apiBindingRef = useRef<ModelBinding | null>(
     !isLocal
       ? { backend: "api", profile_id: displayed.profile_id, model: displayed.model }
@@ -56,11 +57,17 @@ export function ModTranslationDefaultModelCard({
   });
 
   if (isLocal) {
-    lastLocalBindingRef.current = {
-      backend: displayed.backend,
-      profile_id: null,
-      model: displayed.model || OPUS_MT_LOCAL_MODEL_ID,
-    };
+    lastLocalBindingRef.current = displayed.profile_id === MANAGED_LLAMA_PROFILE_ID
+      ? {
+          backend: "api",
+          profile_id: MANAGED_LLAMA_PROFILE_ID,
+          model: displayed.model,
+        }
+      : {
+          backend: displayed.backend,
+          profile_id: null,
+          model: displayed.model || OPUS_MT_LOCAL_MODEL_ID,
+        };
   } else if (displayed.profile_id || displayed.model) {
     apiBindingRef.current = {
       backend: "api",
@@ -69,7 +76,9 @@ export function ModTranslationDefaultModelCard({
     };
   }
 
-  const compatible = profiles.filter((profile) => profileSupportsCapability(profile, "text_translation"));
+  const compatible = profiles.filter(
+    (profile) => profileSupportsCapability(profile, "text_translation") && profile.id !== MANAGED_LLAMA_PROFILE_ID,
+  );
   const [draftEngine, setDraftEngine] = useState<LocalDraftEngine>(
     () => getCachedConversationSettings()?.local_draft_engine ?? DEFAULT_MOD_CONVERSATION_SETTINGS.local_draft_engine,
   );

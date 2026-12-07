@@ -12,6 +12,7 @@ mod external;
 mod feature_gate;
 mod glossaries;
 mod learning;
+mod local_llama;
 mod local_translation;
 mod model_cache;
 mod ocr;
@@ -282,6 +283,23 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/local-translation/models/{id}",
             delete(local_translation::delete),
         )
+        .route("/api/local-models/llama", get(local_llama::status))
+        .route("/api/local-models/gpus", get(local_llama::gpus))
+        .route(
+            "/api/local-models/llama/inspect",
+            post(local_llama::inspect),
+        )
+        .route("/api/local-models/llama/import", post(local_llama::import))
+        .route(
+            "/api/local-models/llama/{id}",
+            patch(local_llama::update).delete(local_llama::delete),
+        )
+        .route("/api/local-models/llama/{id}/load", post(local_llama::load))
+        .route("/api/local-models/llama/unload", post(local_llama::unload))
+        .route(
+            "/api/local-models/llama/{id}/test",
+            post(local_llama::test_model),
+        )
         .route("/api/glossaries/status", get(glossaries::statuses))
         .route("/api/glossaries/{id}/refresh", post(glossaries::refresh))
         .route(
@@ -292,6 +310,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/settings",
             get(settings::get_settings).put(settings::update_settings),
         )
+        .route("/api/ui-language", axum::routing::put(update_ui_language))
         .route(
             "/api/external-api/token",
             get(external::token_status)
@@ -451,6 +470,24 @@ pub fn router(state: Arc<AppState>) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .layer(cors)
         .with_state(state)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UiLanguageInput {
+    locale: String,
+}
+
+async fn update_ui_language(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<UiLanguageInput>,
+) -> Json<Value> {
+    let prefer_traditional = crate::language_detect::is_traditional_chinese_locale(&input.locale);
+    state
+        .config
+        .prefer_traditional_chinese_asr
+        .store(prefer_traditional, std::sync::atomic::Ordering::Relaxed);
+    Json(json!({ "ok": true }))
 }
 
 async fn health(State(state): State<HealthContext>) -> Json<Value> {

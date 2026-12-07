@@ -90,17 +90,23 @@ impl RuntimeAssembly {
         let (translation_tx, _) = broadcast::channel(100);
         let domain_events = domain_events::DomainEventHub::new();
         let db = Arc::new(Mutex::new(database));
-        let db_read = if plan.database_path == std::path::Path::new(":memory:") {
-            Arc::clone(&db)
+        let (db_read, db_read_pool) = if plan.database_path == std::path::Path::new(":memory:") {
+            (Arc::clone(&db), vec![Arc::clone(&db)])
         } else {
-            let mut reader = Database::open_read_only(&plan.database_path).map_err(|error| {
-                format!(
-                    "Failed to open read-only database {}: {error}",
-                    plan.database_path.display()
-                )
-            })?;
-            reader.set_read_only_quota(plan.config.storage.subtitle_history_max_bytes);
-            Arc::new(Mutex::new(reader))
+            const READ_POOL_SIZE: usize = 4;
+            let mut pool = Vec::with_capacity(READ_POOL_SIZE);
+            for _ in 0..READ_POOL_SIZE {
+                let mut reader =
+                    Database::open_read_only(&plan.database_path).map_err(|error| {
+                        format!(
+                            "Failed to open read-only database {}: {error}",
+                            plan.database_path.display()
+                        )
+                    })?;
+                reader.set_read_only_quota(plan.config.storage.subtitle_history_max_bytes);
+                pool.push(Arc::new(Mutex::new(reader)));
+            }
+            (Arc::clone(&pool[0]), pool)
         };
         let osc = osc::OscChatboxDispatcher::new_with_db_and_events(
             effective.osc.clone(),
@@ -119,11 +125,26 @@ impl RuntimeAssembly {
             effective.glossary.clone(),
         )?);
         let qwen_runtime_dir = plan.config_path.with_file_name("runtimes").join("qwen");
+        let gpu_catalog = Arc::clone(&config_runtime.gpu_catalog);
         let local_translation_models = Arc::new(translation::LocalTranslationModels::new(
             plan.asr_model_dir.clone(),
             Arc::clone(&config_runtime.download_sources),
         )?);
-        let plamo_runtime = Arc::new(translation::PlamoRuntime::new(qwen_runtime_dir.clone()));
+        let plamo_runtime = Arc::new(
+            translation::PlamoRuntime::new(qwen_runtime_dir.clone())
+                .with_gpu_catalog(Arc::clone(&gpu_catalog))
+                .with_config(plan.config.local_translation.clone()),
+        );
+        let local_llama_models = Arc::new(crate::llm::local_models::CustomLocalModels::load(
+            plan.custom_local_models_path.clone(),
+        )?);
+        let local_llama_runtime = Arc::new(
+            crate::llm::local_runtime::LocalLlamaRuntime::new(
+                qwen_runtime_dir.clone(),
+                Arc::clone(&local_llama_models),
+            )
+            .with_gpu_catalog(Arc::clone(&gpu_catalog)),
+        );
         let (local_engine, mod_translation) = crate::mod_ext::startup::assemble_mod_backends(
             plan.asr_model_dir.clone(),
             qwen_runtime_dir.clone(),
@@ -135,9 +156,12 @@ impl RuntimeAssembly {
                 Arc::clone(&plamo_runtime),
                 Arc::clone(&local_translation_models),
             )?
+            .with_local_llama(Arc::clone(&local_llama_runtime))
             .with_mod_backends(mod_translation),
         );
-        let learning_service = Arc::new(learning::LearningService::new()?);
+        let learning_service = Arc::new(learning::LearningService::with_local_llama(Arc::clone(
+            &local_llama_runtime,
+        ))?);
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         crate::llm::models_dev::initialize(
@@ -146,12 +170,16 @@ impl RuntimeAssembly {
             shutdown_rx.clone(),
         );
         let vrcx = vrcx::VrcxIntegration::new(shutdown_rx.clone());
-        let vrcx_token = match credentials::blocking(credentials::read_vrcx_token).await {
-            Ok(token) => token,
-            Err(error) => {
-                tracing::warn!(%error, "VRCX-0 token could not be read");
-                None
+        let vrcx_token = if effective.vrcx.enabled {
+            match credentials::blocking(credentials::read_vrcx_token).await {
+                Ok(token) => token,
+                Err(error) => {
+                    tracing::warn!(%error, "VRCX-0 token could not be read");
+                    None
+                }
             }
+        } else {
+            None
         };
         vrcx.reconfigure(effective.vrcx.clone(), vrcx_token).await;
         let vrchat_log = if cfg!(test) {
@@ -192,6 +220,7 @@ impl RuntimeAssembly {
         let capture_runtime = CaptureRuntime::new(CaptureRuntimeInput {
             qwen_runtime_dir,
             local_engine,
+            gpu_catalog,
             live_tx,
             vad_runtime: vad_runtime.clone(),
             vad_preparer,
@@ -204,6 +233,7 @@ impl RuntimeAssembly {
         let content_services = ContentServices::new(ContentServicesInput {
             db,
             db_read,
+            db_read_pool,
             conversation_catalog_tx,
             subtitle_output,
             translation_service,
@@ -212,6 +242,8 @@ impl RuntimeAssembly {
             glossary,
             local_translation_models,
             plamo_runtime,
+            local_llama_models,
+            local_llama_runtime,
             room_context: room_context.reader(),
         });
         let integration_runtime = IntegrationRuntime::new(IntegrationRuntimeInput {

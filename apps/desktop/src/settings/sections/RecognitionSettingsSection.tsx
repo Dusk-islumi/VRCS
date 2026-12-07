@@ -179,12 +179,14 @@ export function RecognitionSettingsSection({
           <LocalStreamingRuntimeRow
             asr={draft.asr}
             qwenRuntime={models.qwenRuntime}
+            globalGpuPreference={draft.local_inference?.gpu_preference ?? "auto"}
             disabled={usesManagedQwen ? !core?.inference.qwen_cpu.supported : false}
             onUpdateThreads={(threads) => actions.updateAsr("local_streaming", {
               engine: draft.asr.local_streaming?.engine ?? "sensevoice_small",
               threads,
             })}
             onUpdateQwenDevice={(device) => actions.updateManagedQwen("device", device)}
+            onUpdateQwenGpuDevice={(gpuDevice) => actions.updateManagedQwen("gpu_device", gpuDevice)}
           />
         )}
 

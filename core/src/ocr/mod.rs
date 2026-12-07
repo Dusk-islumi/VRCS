@@ -119,11 +119,23 @@ impl VrOcrService {
         }
         tokio::time::timeout_at(
             deadline,
-            self.local
-                .detect_polygons(images, cfg.ocr.device, &mut progress),
+            self.local.detect_polygons(
+                images,
+                cfg.ocr.device,
+                cfg.ocr.gpu_device.as_deref(),
+                &mut progress,
+            ),
         )
         .await
         .map_err(|_| "OCR task timed out".to_string())?
+    }
+
+    pub(crate) fn with_local_llama(
+        mut self,
+        local_llama: Arc<crate::llm::local_runtime::LocalLlamaRuntime>,
+    ) -> Self {
+        self.llm = crate::llm::LlmClient::with_local_llama(crate::http_client(), local_llama);
+        self
     }
 
     pub(crate) fn with_config_changed(
@@ -178,7 +190,12 @@ impl VrOcrService {
             let blocks = tokio::time::timeout_at(deadline, async {
                 let blocks = self
                     .local
-                    .recognize(images, ocr.device, &mut progress)
+                    .recognize_with_gpu(
+                        images,
+                        ocr.device,
+                        ocr.gpu_device.as_deref(),
+                        &mut progress,
+                    )
                     .await?
                     .into_iter()
                     .collect();
@@ -273,6 +290,7 @@ impl VrOcrService {
                     .recognize_each(
                         images,
                         config.ocr().device,
+                        config.ocr().gpu_device.as_deref(),
                         |phase| report_eye(None, phase),
                         recognized,
                     )

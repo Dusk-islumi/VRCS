@@ -1,6 +1,6 @@
 [package]
 name = "vrcs-core"
-version = "0.4.9"
+version = "0.4.11"
 description = "VRCS local core service (Rust)"
 authors.workspace = true
 license.workspace = true
@@ -46,6 +46,7 @@ mdns-sd = "=0.20.3"
 flate2 = "=1.1.9"
 tar = { version = "=0.4.46", default-features = false }
 whatlang = "0.16"
+ferrous-opencc = { version = "0.4", default-features = false, features = ["s2t-conversion"] }
 png = "0.17"
 vrchat-output-log = "0.1"
 
@@ -65,6 +66,7 @@ windows = { workspace = true, features = [
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
@@ -72,6 +74,7 @@ windows = { workspace = true, features = [
   "Win32_NetworkManagement_IpHelper",
   "Win32_NetworkManagement_Ndis",
   "Win32_Storage_FileSystem",
+  "Win32_Security",
   "Win32_Security_Credentials",
   "Win32_System_Com",
   "Win32_System_Diagnostics_ToolHelp",

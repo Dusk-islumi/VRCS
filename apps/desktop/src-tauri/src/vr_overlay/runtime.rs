@@ -1135,6 +1135,7 @@ fn worker_loop(
                 && let Some(backend) = state.backend.as_mut()
             {
                 if started >= next_pointer {
+                    backend.clear_tick_cache();
                     if state.player_audio.active() {
                         state.player_audio.update_pointer(&app, backend);
                     } else {
@@ -1733,6 +1734,8 @@ fn tick(
         state.reset_ui();
         return;
     };
+    #[cfg(any(windows, linux_vr))]
+    backend.clear_tick_cache();
     let openxr = backend.kind() == BackendKind::OpenXr;
     if !openxr || state.xr_session_ready {
         status.state = RuntimeState::Ready;
@@ -2011,8 +2014,9 @@ fn update_dashboard(
             return Ok(false);
         }
         let dark = lock_unpoisoned(&state.controls).dark();
+        let published_business = business && state.dashboard_surface.is_active();
         // Revoke stale input before polling; only the renderer owns recovery decisions.
-        if business {
+        if published_business {
             hub.publish(
                 app,
                 SurfaceId::Dashboard,
@@ -2176,7 +2180,7 @@ fn update_dashboard(
                 state.dashboard_repeat = Some(repeat);
             }
         }
-        let ready = if business || previous_ui != state.dashboard.ui {
+        let ready = if (business && !published_business) || previous_ui != state.dashboard.ui {
             state.dashboard_surface.present(
                 app,
                 backend,

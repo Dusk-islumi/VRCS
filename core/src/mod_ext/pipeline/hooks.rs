@@ -346,21 +346,3 @@ impl ModPipelineHooks {
         );
     }
 }
-
-pub(crate) fn effective_source_language(
-    saved_text: &str,
-    saved_language: Option<&str>,
-) -> Option<String> {
-    match saved_language {
-        Some(lang)
-            if matches!(
-                lang.replace('_', "-").to_ascii_lowercase().as_str(),
-                "zh-hant" | "zh-tw" | "zh-hk" | "zh-mo"
-            ) =>
-        {
-            Some(lang.to_owned())
-        }
-        other => crate::mod_ext::game_ocr::detect_text_language(saved_text, other)
-            .or_else(|| saved_language.map(str::to_owned)),
-    }
-}

@@ -12,6 +12,7 @@
       "credentials_unavailable": "このプラットフォームの安全な認証情報保存は未実装です。既存の環境変数を利用できます。キーを平文で保存することはありません。",
       "qwen_unavailable": "管理対象の Qwen ランタイムは、このプラットフォームでは利用できないか未起動です。クラウド音声認識は明示的に選択できます。",
       "local_translation_unavailable": "ローカル PLaMo 翻訳は利用できないか未起動です。保存済みのモデル設定は保持されます。必要に応じてクラウド設定を明示的に選択してください。",
+      "local_llama_unavailable": "カスタムローカル GGUF モデルはこのプラットフォームでは利用できません。保存済みのモデル設定は保持されます。必要に応じてクラウド設定を明示的に選択してください。",
       "network_capture_unsupported": "このプラットフォームでは実験的なプレイヤー別音声と Chatbox ネットワーク受信に対応していません。OSC Chatbox 送信は独立して利用できます。",
       "network_helper_missing": "システムネットワークキャプチャの認証を利用できません。プレイヤー別音声または Chatbox ネットワーク受信を有効にする前に、polkit を含むシステムパッケージ（.deb / .rpm など）で VRCS をインストールしてください。",
       "windows_only": "このオプションは Windows でのみ使用できます。",
@@ -460,8 +461,8 @@
         "copySelectedBilingual": "選択した原文と訳文をコピー",
         "copySuccess": "コピーしました",
         "copyFailed": "コピーできませんでした",
-        "analyze": "AI で文型を解析",
-        "reanalyze": "AI で文型を再解析",
+        "analyze": "文型を解析",
+        "reanalyze": "文型を再解析",
         "analyzeSelected": "選択内容を AI で解析",
         "reanalyzeSelected": "選択内容を再解析",
         "analyzing": "AI で解析中…",
@@ -470,9 +471,11 @@
         "openLearning": "学習項目を開く",
         "addSelectedLearning": "選択内容を学習に追加",
         "clearSelection": "選択を解除",
-        "quickAnalysisTitle": "AI 文型解析",
+        "quickAnalysisTitle": "文型解析",
         "closeAnalysis": "解析結果を閉じる",
-        "openFullAnalysis": "学習ワークスペースで完全な解析を表示"
+        "openFullAnalysis": "学習ワークスペースで完全な解析を表示",
+        "sendWordsToAnki": "Anki に送る ({{count}})",
+        "sentWordsToAnki": "{{count}} 件のカードを Anki に追加しました"
       }
     },
     "learning": {
@@ -561,6 +564,7 @@
         "moreDefinitions": "その他の辞書定義",
         "saveWorkingText": "変更を保存",
         "sourceTranslation": "収集時の翻訳",
+        "swapWithTranslation": "翻訳側を学習",
         "dictionarySnapshot": "辞書の定義",
         "views": "項目の表示",
         "study": "学習",
@@ -578,8 +582,8 @@
         "configureHint": "AI を設定すると分析できます。閲覧とカード作成は今すぐ使えます。",
         "openSettings": "モデル設定を開く",
         "explanationLanguage": "説明言語",
-        "speaking": "原文言語",
-        "speakingHint": "用語・太字の文節・例文の原文に使用します。",
+        "speaking": "学習言語",
+        "speakingHint": "学習対象・用語・例文に使用します。",
         "autoSpeaking": "自動",
         "autoDetectedSpeaking": "{{language}}（自動検出）",
         "explainIn": "説明言語",
@@ -663,6 +667,7 @@
           "random": "ランダム",
           "clear": "クリア",
           "shuffleChoices": "選択肢をシャッフル",
+          "swapSides": "左右を入れ替え",
           "choices": "選択肢数",
           "choiceCountOption": "{{count}} 択",
           "includeNativeOnFront": "表面に母語訳を表示",
@@ -1332,6 +1337,9 @@
         "themeDescription": "システムの外観に従うか、VRCS 用のテーマを選びます。",
         "themeLight": "ライト",
         "themeDark": "ダーク",
+        "timeFormat": "時刻の形式",
+        "timeFormat12h": "12時間制",
+        "timeFormat24h": "24時間制",
         "reduceMotion": "アニメーションを減らす",
         "interfaceScale": "表示サイズ",
         "transcriptionStartBehavior": "文字起こし開始時",
@@ -1736,7 +1744,7 @@
         "quotaGuide": "無料枠の案内を見る",
         "managedQwenSource": "ローカル Qwen ASR",
         "qwenModels": "Qwen ASR モデルパッケージ",
-        "qwenRuntimeComponents": "Qwen ランタイム",
+        "qwenRuntimeComponents": "llama.cpp ランタイム",
         "qwenRuntimeMissing": "ローカル Qwen 認識を使うには、ランタイムをダウンロードしてください。",
         "qwenRuntimeUpdateAvailable": "llama.cpp ランタイムの更新があります（{{current}} → {{next}}）。更新して古いバージョンを置き換えてください。",
         "qwenRuntimeUpToDate": "llama.cpp ランタイム {{version}} はインストール済みで最新です。",
@@ -2148,7 +2156,91 @@
         "conversationTitles": "会話タイトル",
         "learningAi": "学習 AI",
         "visionQuestions": "画像への質問",
-        "ocrVision": "OCR ビジョン認識"
+        "ocrVision": "OCR ビジョン認識",
+        "backends": {
+          "cloud": "クラウド API",
+          "local": "ローカルモデル"
+        },
+        "localModel": "ローカルモデル",
+        "selectLocalModel": "ローカル GGUF モデルを選択",
+        "noLocalModels": "先に「ローカルモデル」から対応する GGUF モデルをインポートしてください。",
+        "noLocalVisionModels": "先に「ローカルモデル」から mmproj を関連付けた GGUF モデルをインポートしてください。"
+      },
+      "localLlama": {
+        "title": "カスタムローカルモデル (GGUF)",
+        "runtimeSectionTitle": "llama.cpp ランタイム",
+        "runtimeChecking": "llama.cpp ランタイムを確認中…",
+        "runtimeSharedMissing": "Qwen ASR、PLaMo ローカル翻訳、およびカスタム GGUF モデルで共有される llama.cpp ランタイムです。",
+        "importButton": "GGUF をインポート",
+        "checking": "カスタムローカルモデルを確認中…",
+        "unload": "モデルをアンロード",
+        "emptyTitle": "カスタム GGUF モデルが未登録です",
+        "emptyDescription": "ローカルの .gguf ファイルをそのまま参照し、llama.cpp 経由で汎用テキスト・翻訳・ビジョンタスクに利用できます。",
+        "runtimeTitle": "llama.cpp ランタイムコンポーネント",
+        "runtimeMissing": "共有 llama.cpp ランタイムが未インストールです。カスタム GGUF モデルを実行する前にダウンロードしてください。",
+        "runtimeUpdate": "このバージョンでは新しい共有 llama.cpp ランタイムが必要です。更新してからカスタム GGUF モデルをご利用ください。",
+        "loadingBadge": "読み込み中",
+        "mmprojBadge": "ビジョン (mmproj)",
+        "mmprojRequiredHint": "画像理解を有効にするには上の欄で mmproj GGUF ファイルを指定してください。",
+        "missingBadge": "ファイル未検出",
+        "testAction": "モデルをテスト",
+        "loadAction": "モデルを読み込む",
+        "testSuccess": "{{device}} で {{ms}} ms に応答: {{output}}",
+        "deleteTitle": "カスタムローカルモデルを削除",
+        "confirmDelete": "VRCS から「{{name}}」を登録解除しますか？ディスク上の GGUF ファイルは削除されません。",
+        "importTitle": "GGUF モデルをインポート",
+        "editTitle": "GGUF モデルを編集",
+        "referenceNote": "VRCS は .gguf ファイルをコピーせず元の場所で参照します。元のパスにファイルを保持してください。",
+        "modelFile": "モデル GGUF ファイル",
+        "modelFilePlaceholder": ".gguf ファイルのパス（分割モデルの場合は最初のファイル）",
+        "browse": "参照…",
+        "inspect": "メタデータを解析",
+        "shardCount": "{{count}} 分割",
+        "maxContext": "最大コンテキスト {{tokens}}",
+        "missingChatTemplate": "GGUF メタデータに chat_template が見つかりません。デフォルト形式で動作する場合があります。",
+        "displayName": "表示名",
+        "displayNamePlaceholder": "モデル割り当てに表示される名前",
+        "mmprojFile": "ビジョンプロジェクター (mmproj、任意)",
+        "mmprojPlaceholder": "画像理解用の mmproj*.gguf パス",
+        "clearMmproj": "mmproj パスをクリア",
+        "capabilities": "対応機能",
+        "advancedOptions": "詳細ランタイム設定",
+        "importAction": "インポート",
+        "devices": {
+          "auto": "自動（GPU 優先）",
+          "gpu": "GPU (Vulkan)",
+          "cpu": "CPU"
+        },
+        "options": {
+          "device": "実行デバイス",
+          "gpuLayers": "GPU レイヤー数（-1 = すべて）",
+          "ctxSize": "コンテキスト長",
+          "parallel": "並列スロット数",
+          "reasoningFormat": "推論フォーマット",
+          "reasoningNone": "無効",
+          "timeoutSeconds": "リクエストタイムアウト（秒）",
+          "idleUnloadSeconds": "アイドル時自動アンロード（秒、0 = 無効）",
+          "jinja": "Jinja チャットテンプレートを有効化",
+          "jinjaDescription": "GGUF に埋め込まれた Jinja テンプレートやツール呼び出し形式を使用します。"
+        },
+        "validation": {
+          "modelRequired": "先に .gguf モデルファイルを選択してください。"
+        }
+      },
+      "localGpu": {
+        "title": "ローカル推論 GPU 設定",
+        "defaultDevice": "ローカルモデルの既定 GPU",
+        "targetGpu": "対象 GPU",
+        "followGlobal": "ローカルモデルの既定 GPU に従う",
+        "activeDevice": "現在の実行デバイス: {{device}}",
+        "options": {
+          "auto": "自動"
+        },
+        "kinds": {
+          "integrated": "内蔵 GPU",
+          "discrete": "専用 GPU",
+          "other": "GPU"
+        }
       }
     },
     "onboarding": {
@@ -2313,6 +2405,13 @@
       "apiProfiles": {
         "operation": "API プロファイルの操作に失敗しました。",
         "models": "この API プロファイルのモデル一覧を取得できませんでした。モデル名は手動で入力できます。"
+      },
+      "localLlama": {
+        "loadFailed": "カスタムローカル GGUF モデル一覧を読み込めませんでした。",
+        "inspectFailed": "選択した GGUF ファイルを解析できませんでした。",
+        "saveFailed": "カスタムローカルモデル設定を保存できませんでした。",
+        "runtimeFailed": "ローカル llama.cpp モデルの操作に失敗しました。",
+        "deleteFailed": "カスタムローカルモデルを削除できませんでした。"
       },
       "translation": {
         "failed": "翻訳に失敗しました。",

@@ -1013,6 +1013,8 @@ pub struct LearningItem {
     pub selected_text: Option<String>,
     pub source_translation: Option<String>,
     pub source_language: Option<String>,
+    #[serde(default)]
+    pub source_translation_language: Option<String>,
     pub source_subtitle_ids: Vec<i64>,
     pub dictionary_entries: Vec<DictionaryEntry>,
     pub analysis: Option<LearningAnalysis>,
@@ -1066,15 +1068,16 @@ impl LearningItem {
         if self.id <= 0 {
             return Err("Learning item ID must be positive".into());
         }
-        validate_item_fields(
-            &self.source_text,
-            &self.working_text,
-            self.selected_text.as_deref(),
-            self.source_translation.as_deref(),
-            self.source_language.as_deref(),
-            &self.source_subtitle_ids,
-            &self.dictionary_entries,
-        )?;
+        validate_item_fields(ItemFieldRefs {
+            source_text: &self.source_text,
+            working_text: &self.working_text,
+            selected_text: self.selected_text.as_deref(),
+            source_translation: self.source_translation.as_deref(),
+            source_language: self.source_language.as_deref(),
+            source_translation_language: self.source_translation_language.as_deref(),
+            source_subtitle_ids: &self.source_subtitle_ids,
+            dictionary_entries: &self.dictionary_entries,
+        })?;
         if let Some(analysis) = &self.analysis {
             analysis.validate()?;
         }
@@ -1104,6 +1107,8 @@ pub struct CreateLearningItem {
     #[serde(default)]
     pub source_language: Option<String>,
     #[serde(default)]
+    pub source_translation_language: Option<String>,
+    #[serde(default)]
     pub source_subtitle_ids: Vec<i64>,
     #[serde(default)]
     pub dictionary_entries: Vec<DictionaryEntry>,
@@ -1120,15 +1125,16 @@ impl CreateLearningItem {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        validate_item_fields(
-            &self.source_text,
-            self.working_text.as_deref().unwrap_or(&self.source_text),
-            self.selected_text.as_deref(),
-            self.source_translation.as_deref(),
-            self.source_language.as_deref(),
-            &self.source_subtitle_ids,
-            &self.dictionary_entries,
-        )
+        validate_item_fields(ItemFieldRefs {
+            source_text: &self.source_text,
+            working_text: self.working_text.as_deref().unwrap_or(&self.source_text),
+            selected_text: self.selected_text.as_deref(),
+            source_translation: self.source_translation.as_deref(),
+            source_language: self.source_language.as_deref(),
+            source_translation_language: self.source_translation_language.as_deref(),
+            source_subtitle_ids: &self.source_subtitle_ids,
+            dictionary_entries: &self.dictionary_entries,
+        })
     }
 }
 
@@ -1138,16 +1144,48 @@ pub struct PatchLearningItem {
     #[serde(default, deserialize_with = "deserialize_present_value")]
     pub working_text: Option<String>,
     #[serde(default, deserialize_with = "deserialize_present_option")]
+    pub source_translation: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_present_option")]
+    pub source_language: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_present_option")]
+    pub source_translation_language: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_present_option")]
     pub draft: Option<Option<LearningCardDraft>>,
 }
 
 impl PatchLearningItem {
     pub fn validate(&self) -> Result<(), String> {
-        if self.working_text.is_none() && self.draft.is_none() {
+        if self.working_text.is_none()
+            && self.source_translation.is_none()
+            && self.source_language.is_none()
+            && self.source_translation_language.is_none()
+            && self.draft.is_none()
+        {
             return Err("Learning item patch must contain at least one supported field".into());
         }
         if let Some(working_text) = &self.working_text {
             validate_text("working_text", working_text, 1, MAX_ITEM_TEXT_CHARS)?;
+        }
+        if let Some(source_translation) = &self.source_translation {
+            validate_optional_text(
+                "source_translation",
+                source_translation.as_deref(),
+                MAX_ITEM_TEXT_CHARS,
+            )?;
+        }
+        if let Some(source_language) = &self.source_language {
+            validate_optional_text(
+                "source_language",
+                source_language.as_deref(),
+                MAX_LANGUAGE_CHARS,
+            )?;
+        }
+        if let Some(source_translation_language) = &self.source_translation_language {
+            validate_optional_text(
+                "source_translation_language",
+                source_translation_language.as_deref(),
+                MAX_LANGUAGE_CHARS,
+            )?;
         }
         if let Some(Some(draft)) = &self.draft {
             draft.validate()?;
@@ -1633,6 +1671,7 @@ pub struct LearningService {
 }
 
 impl LearningService {
+    #[cfg(test)]
     pub fn new() -> Result<Self, String> {
         let http = crate::http_client_builder()
             .build()
@@ -1640,6 +1679,29 @@ impl LearningService {
         Ok(Self {
             llm: LlmClient::new(http),
         })
+    }
+
+    pub(crate) fn with_local_llama(
+        local_llama: std::sync::Arc<crate::llm::local_runtime::LocalLlamaRuntime>,
+    ) -> Result<Self, String> {
+        let http = crate::http_client_builder()
+            .build()
+            .map_err(|error| format!("Failed to create learning HTTP client: {error}"))?;
+        Ok(Self {
+            llm: LlmClient::with_local_llama(http, local_llama),
+        })
+    }
+
+    fn request_deadline(&self, profile: &ApiProfile, model: &str) -> Instant {
+        let timeout_ms = if profile.provider == crate::providers::LOCAL_LLAMA_PROVIDER {
+            self.llm
+                .local_llama_timeout_ms(model)
+                .unwrap_or(profile.timeout_ms)
+                .max(90_000)
+        } else {
+            profile.timeout_ms
+        };
+        Instant::now() + Duration::from_millis(timeout_ms)
     }
 
     pub async fn analyze(
@@ -1662,8 +1724,8 @@ impl LearningService {
             .validate()
             .map_err(|detail| learning_error("learning.invalid_request", detail, false))?;
         let (profile, api_key) = resolve_generation_profile(profiles, &request.profile_id).await?;
-        let deadline = Instant::now() + Duration::from_millis(profile.timeout_ms);
-        let (instructions, input) = analysis_prompt(item, request, profile);
+        let deadline = self.request_deadline(profile.as_ref(), &request.model);
+        let (instructions, input) = analysis_prompt(item, request, profile.as_ref());
         let llm_request = LlmRequest {
             model: &request.model,
             instructions: &instructions,
@@ -1720,14 +1782,14 @@ impl LearningService {
             progress_closure.as_ref().map(|cb| cb as &LlmProgress);
         let output = self
             .generate(
-                profile,
+                profile.as_ref(),
                 &api_key,
                 llm_request.clone(),
                 deadline,
                 on_progress,
             )
             .await?;
-        match parse_analysis_response(&output, request, profile) {
+        match parse_analysis_response(&output, request, profile.as_ref()) {
             Ok(analysis) => Ok(analysis),
             Err(first_error) => {
                 tracing::warn!(
@@ -1745,10 +1807,10 @@ impl LearningService {
                     .as_deref()
                     .or(item.source_language.as_deref());
                 let (repair_instructions, repair_input) =
-                    repair_prompt(&output, request, profile, effective_speaking);
+                    repair_prompt(&output, request, profile.as_ref(), effective_speaking);
                 let repaired = self
                     .generate(
-                        profile,
+                        profile.as_ref(),
                         &api_key,
                         LlmRequest {
                             instructions: &repair_instructions,
@@ -1761,7 +1823,7 @@ impl LearningService {
                         None,
                     )
                     .await?;
-                parse_analysis_response(&repaired, request, profile)
+                parse_analysis_response(&repaired, request, profile.as_ref())
                     .map_err(|detail| learning_error("learning.invalid_response", detail, false))
             }
         }
@@ -1785,11 +1847,11 @@ impl LearningService {
             .validate()
             .map_err(|detail| learning_error("learning.invalid_request", detail, false))?;
         let (profile, api_key) = resolve_generation_profile(profiles, &request.profile_id).await?;
-        let deadline = Instant::now() + Duration::from_millis(profile.timeout_ms);
+        let deadline = self.request_deadline(profile.as_ref(), &request.model);
         let (instructions, input) = selection_query_prompt(request);
         let output = self
             .generate(
-                profile,
+                profile.as_ref(),
                 &api_key,
                 LlmRequest {
                     model: &request.model,
@@ -1823,7 +1885,7 @@ impl LearningService {
             .validate()
             .map_err(|detail| learning_error("learning.invalid_request", detail, false))?;
         let (profile, api_key) = resolve_generation_profile(profiles, &request.profile_id).await?;
-        let deadline = Instant::now() + Duration::from_millis(profile.timeout_ms);
+        let deadline = self.request_deadline(profile.as_ref(), &request.model);
         let effective_speaking = request
             .speaking_language
             .as_deref()
@@ -1833,7 +1895,9 @@ impl LearningService {
                 item.current_analysis()
                     .and_then(|value| non_empty(value.sentence_translation.as_deref()))
             })
-            .or_else(|| non_empty(item.source_translation.as_deref()));
+            .or_else(|| {
+                usable_source_translation(item, effective_speaking, &request.explanation_language)
+            });
         let (instructions, input) =
             fill_blank_prepare_prompt(item, request, effective_speaking, known_native);
         let llm_request = LlmRequest {
@@ -1845,7 +1909,13 @@ impl LearningService {
             reasoning_control: request.reasoning_control.clone(),
         };
         let output = self
-            .generate(profile, &api_key, llm_request.clone(), deadline, None)
+            .generate(
+                profile.as_ref(),
+                &api_key,
+                llm_request.clone(),
+                deadline,
+                None,
+            )
             .await?;
         let parsed = match parse_fill_blank_prepare_response(&output) {
             Ok(parsed) => parsed,
@@ -1866,7 +1936,7 @@ impl LearningService {
                 );
                 let repaired = self
                     .generate(
-                        profile,
+                        profile.as_ref(),
                         &api_key,
                         LlmRequest {
                             instructions: &repair_instructions,
@@ -1902,14 +1972,20 @@ impl LearningService {
             .validate()
             .map_err(|detail| learning_error("learning.invalid_request", detail, false))?;
         let (profile, api_key) = resolve_generation_profile(profiles, &request.profile_id).await?;
-        let deadline = Instant::now() + Duration::from_millis(profile.timeout_ms);
+        let deadline = self.request_deadline(profile.as_ref(), &request.model);
         let learning_sentence = item.working_text.trim();
+        let effective_speaking = request
+            .speaking_language
+            .as_deref()
+            .or(item.source_language.as_deref());
         let known_native = non_empty(request.native_sentence.as_deref())
             .or_else(|| {
                 item.current_analysis()
                     .and_then(|value| non_empty(value.sentence_translation.as_deref()))
             })
-            .or_else(|| non_empty(item.source_translation.as_deref()));
+            .or_else(|| {
+                usable_source_translation(item, effective_speaking, &request.explanation_language)
+            });
 
         let preset_blanks = if request.blanks.is_empty() {
             None
@@ -1919,10 +1995,6 @@ impl LearningService {
             Some(sorted)
         };
 
-        let effective_speaking = request
-            .speaking_language
-            .as_deref()
-            .or(item.source_language.as_deref());
         let (instructions, input) = fill_blank_generate_prompt(
             item,
             request,
@@ -1939,7 +2011,13 @@ impl LearningService {
             reasoning_control: request.reasoning_control.clone(),
         };
         let output = self
-            .generate(profile, &api_key, llm_request.clone(), deadline, None)
+            .generate(
+                profile.as_ref(),
+                &api_key,
+                llm_request.clone(),
+                deadline,
+                None,
+            )
             .await?;
 
         let raw_seed = uuid::Uuid::new_v4().as_u128();
@@ -1972,7 +2050,7 @@ impl LearningService {
                 );
                 let repaired = self
                     .generate(
-                        profile,
+                        profile.as_ref(),
                         &api_key,
                         LlmRequest {
                             instructions: &repair_instructions,
@@ -2023,18 +2101,15 @@ impl LearningService {
 async fn resolve_generation_profile<'a>(
     profiles: &'a [ApiProfile],
     profile_id: &str,
-) -> Result<(&'a ApiProfile, String), LearningError> {
-    let profile = profiles
-        .iter()
-        .find(|profile| profile.id == profile_id)
-        .ok_or_else(|| {
-            learning_error(
-                "learning.not_configured",
-                "The selected AI profile does not exist",
-                false,
-            )
-        })?;
-    if !providers::supports_text_generation(profile) {
+) -> Result<(std::borrow::Cow<'a, ApiProfile>, String), LearningError> {
+    let profile = crate::providers::find_profile(profiles, profile_id).ok_or_else(|| {
+        learning_error(
+            "learning.not_configured",
+            "The selected AI profile does not exist",
+            false,
+        )
+    })?;
+    if !providers::supports_text_generation(profile.as_ref()) {
         return Err(learning_error(
             "learning.unsupported_provider",
             "The selected provider does not support text generation",
@@ -3651,6 +3726,44 @@ fn selection_query_prompt(request: &SelectionQueryRequest) -> (String, String) {
     (instructions, payload.to_string())
 }
 
+fn canonical_language_bucket(tag: &str) -> String {
+    let normalized = tag.trim().to_ascii_lowercase().replace('_', "-");
+    match normalized.as_str() {
+        "zh" | "zh-cn" | "zh-sg" | "zh-hans" => "zh-hans".to_owned(),
+        "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant" => "zh-hant".to_owned(),
+        _ => normalized.split('-').next().unwrap_or("").to_owned(),
+    }
+}
+
+fn language_matches(left: &str, right: &str) -> bool {
+    let a = canonical_language_bucket(left);
+    let b = canonical_language_bucket(right);
+    !a.is_empty() && a == b
+}
+
+fn usable_source_translation<'a>(
+    item: &'a LearningItem,
+    speaking_language: Option<&str>,
+    explanation_language: &str,
+) -> Option<&'a str> {
+    let translation = non_empty(item.source_translation.as_deref())?;
+    if let Some(tl) = non_empty(item.source_translation_language.as_deref()) {
+        if !language_matches(tl, explanation_language) {
+            return None;
+        }
+        return Some(translation);
+    }
+    if let Some(source_lang) = non_empty(item.source_language.as_deref())
+        && language_matches(source_lang, explanation_language)
+        && speaking_language
+            .and_then(|lang| non_empty(Some(lang)))
+            .is_some_and(|speaking| !language_matches(speaking, explanation_language))
+    {
+        return None;
+    }
+    Some(translation)
+}
+
 fn truncate_card_term(value: &str, max_chars: usize) -> String {
     let trimmed = value.trim();
     if trimmed.chars().count() <= max_chars {
@@ -3806,38 +3919,50 @@ fn learning_error(code: &'static str, detail: impl Into<String>, retryable: bool
     }
 }
 
-fn validate_item_fields(
-    source_text: &str,
-    working_text: &str,
-    selected_text: Option<&str>,
-    source_translation: Option<&str>,
-    source_language: Option<&str>,
-    source_subtitle_ids: &[i64],
-    dictionary_entries: &[DictionaryEntry],
-) -> Result<(), String> {
-    validate_text("source_text", source_text, 1, MAX_ITEM_TEXT_CHARS)?;
-    validate_text("working_text", working_text, 1, MAX_ITEM_TEXT_CHARS)?;
-    validate_optional_text("selected_text", selected_text, MAX_ITEM_TEXT_CHARS)?;
+struct ItemFieldRefs<'a> {
+    source_text: &'a str,
+    working_text: &'a str,
+    selected_text: Option<&'a str>,
+    source_translation: Option<&'a str>,
+    source_language: Option<&'a str>,
+    source_translation_language: Option<&'a str>,
+    source_subtitle_ids: &'a [i64],
+    dictionary_entries: &'a [DictionaryEntry],
+}
+
+fn validate_item_fields(fields: ItemFieldRefs<'_>) -> Result<(), String> {
+    validate_text("source_text", fields.source_text, 1, MAX_ITEM_TEXT_CHARS)?;
+    validate_text("working_text", fields.working_text, 1, MAX_ITEM_TEXT_CHARS)?;
+    validate_optional_text("selected_text", fields.selected_text, MAX_ITEM_TEXT_CHARS)?;
     validate_optional_text(
         "source_translation",
-        source_translation,
+        fields.source_translation,
         MAX_ITEM_TEXT_CHARS,
     )?;
-    validate_optional_text("source_language", source_language, MAX_LANGUAGE_CHARS)?;
+    validate_optional_text(
+        "source_language",
+        fields.source_language,
+        MAX_LANGUAGE_CHARS,
+    )?;
+    validate_optional_text(
+        "source_translation_language",
+        fields.source_translation_language,
+        MAX_LANGUAGE_CHARS,
+    )?;
     validate_array_len(
         "source_subtitle_ids",
-        source_subtitle_ids.len(),
+        fields.source_subtitle_ids.len(),
         MAX_SUBTITLE_IDS,
     )?;
-    if source_subtitle_ids.iter().any(|id| *id <= 0) {
+    if fields.source_subtitle_ids.iter().any(|id| *id <= 0) {
         return Err("source_subtitle_ids must contain positive integers".into());
     }
     validate_array_len(
         "dictionary_entries",
-        dictionary_entries.len(),
+        fields.dictionary_entries.len(),
         MAX_DICTIONARY_ENTRIES,
     )?;
-    for entry in dictionary_entries {
+    for entry in fields.dictionary_entries {
         validate_text("dictionary.term", &entry.term, 1, MAX_SHORT_TEXT_CHARS)?;
         validate_text(
             "dictionary.language",
@@ -4077,6 +4202,7 @@ mod tests {
             selected_text: Some("食べる".into()),
             source_translation: Some("The cat eats fish".into()),
             source_language: Some("ja".into()),
+            source_translation_language: Some("en".into()),
             source_subtitle_ids: vec![10],
             dictionary_entries: vec![DictionaryEntry {
                 term: "食べる".into(),
@@ -5182,5 +5308,29 @@ mod tests {
             vec![vec!["食べる".to_owned()]]
         );
         assert!(draft.definition.contains("#1. 食べる."));
+    }
+
+    #[test]
+    fn usable_source_translation_blocks_mismatched_and_inverted_languages() {
+        let mut current = item();
+        assert_eq!(
+            usable_source_translation(&current, Some("ja"), "en"),
+            Some("The cat eats fish")
+        );
+        current.source_translation_language = Some("ko".into());
+        assert_eq!(usable_source_translation(&current, Some("ja"), "en"), None);
+        assert_eq!(
+            usable_source_translation(&current, Some("ja"), "ko"),
+            Some("The cat eats fish")
+        );
+
+        // Legacy item without source_translation_language whose source matches explanation_language.
+        current.source_translation_language = None;
+        current.source_language = Some("en".into());
+        assert_eq!(usable_source_translation(&current, Some("ko"), "en"), None);
+        assert_eq!(
+            usable_source_translation(&current, Some("en"), "en"),
+            Some("The cat eats fish")
+        );
     }
 }

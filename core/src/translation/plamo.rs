@@ -8,10 +8,10 @@ use super::{RoomTranslationContext, TranslationContextEntry, TranslationError};
 pub(crate) const MODEL_ID: &str = "plamo-3-translate-0.8b-q4_k_m";
 pub(crate) const MODEL_FILENAME: &str = "plamo-3-translate-0.8b-Q4_K_M.gguf";
 pub(crate) const MODEL_REPOSITORY: &str = "pfnet/plamo-3-translate-0.8b-GGUF";
-pub(crate) const MODEL_REVISION: &str = "dbeb0856cb0b004b484f190bb71dd65876297013";
-pub(crate) const MODEL_BYTES: u64 = 573_123_200;
+pub(crate) const MODEL_REVISION: &str = "7de4409f84a9d70e3a5e87b81e84883d49f77b58";
+pub(crate) const MODEL_BYTES: u64 = 573_126_848;
 pub(crate) const MODEL_SHA256: &str =
-    "923b2f28a9856de1b8b3b610a7e59ded0b14d007466fd5dd526e6a9ecaadafdd";
+    "70891ec70dc7ab4205745a38307867c2881b99239f20327927633abfe4bc9ec6";
 pub(crate) const PROMPT_VERSION: &str = "pfml3-v1";
 const MAX_PROMPT_TOKENS: usize = 3_008;
 const MAX_OUTPUT_TOKENS: u32 = 1_024;
@@ -238,6 +238,14 @@ pub(crate) async fn translate(
     Ok(output.to_owned())
 }
 
+fn fits_without_tokenize(prompt: &str) -> bool {
+    if prompt.len() < MAX_PROMPT_TOKENS {
+        return true;
+    }
+    // Conservative CJK/multilingual upper bound (< ~1.5 tokens/char) skips HTTP /tokenize.
+    prompt.chars().count().saturating_mul(3) / 2 < MAX_PROMPT_TOKENS
+}
+
 async fn fit_prompt(
     http: &reqwest::Client,
     origin: &str,
@@ -256,7 +264,7 @@ async fn fit_prompt(
         )
     };
     let full = build_context(min_start)?;
-    if full.len() < MAX_PROMPT_TOKENS
+    if fits_without_tokenize(&full)
         || token_count(http, origin, token, &full).await? <= MAX_PROMPT_TOKENS
     {
         return Ok(full);

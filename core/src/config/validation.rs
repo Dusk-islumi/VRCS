@@ -185,8 +185,18 @@ impl AppConfig {
         if let Some(control) = &self.learning_ai.reasoning_control {
             control.validate()?;
         }
-        if self.local_translation.device != "cpu" {
-            return Err("Local translation device must be cpu".into());
+        crate::gpu::validate_gpu_preference(&self.local_inference.gpu_preference)?;
+        if !matches!(
+            self.local_translation.device.as_str(),
+            "cpu" | "auto" | "gpu"
+        ) {
+            return Err("Local translation device must be cpu, auto, or gpu".into());
+        }
+        if let Some(gpu_device) = &self.local_translation.gpu_device {
+            crate::gpu::validate_gpu_preference(gpu_device)?;
+        }
+        if let Some(gpu_device) = &self.ocr.gpu_device {
+            crate::gpu::validate_gpu_preference(gpu_device)?;
         }
         validate_translation_selection(
             "translation.model_selection",
@@ -310,24 +320,23 @@ fn validate_conversation_titles(config: &AppConfig) -> Result<(), SettingsValida
                 "Select a text generation profile for conversation titles",
             ));
         };
-        let profile = config
-            .asr
-            .api_profiles
-            .iter()
-            .find(|profile| profile.id == profile_id)
-            .ok_or_else(|| {
+        let profile =
+            providers::find_profile(&config.asr.api_profiles, profile_id).ok_or_else(|| {
                 SettingsValidationError::coded(
                     "settings.conversation_titles_profile_unavailable",
                     "Select a text generation profile for conversation titles",
                 )
             })?;
-        providers::resolve_profile_capability(profile, providers::CAPABILITY_TEXT_GENERATION)
-            .map_err(|detail| {
-                SettingsValidationError::coded(
-                    "settings.conversation_titles_profile_unavailable",
-                    detail,
-                )
-            })?;
+        providers::resolve_profile_capability(
+            profile.as_ref(),
+            providers::CAPABILITY_TEXT_GENERATION,
+        )
+        .map_err(|detail| {
+            SettingsValidationError::coded(
+                "settings.conversation_titles_profile_unavailable",
+                detail,
+            )
+        })?;
         if titles.model.trim().is_empty() {
             return Err(SettingsValidationError::coded(
                 "settings.conversation_titles_model_required",
@@ -374,14 +383,13 @@ fn validate_ocr_vision(config: &AppConfig) -> Result<(), String> {
         .as_ref()
         .filter(|_| ocr.use_vision_model || !vm.use_default_model)
     {
-        let profile = config
-            .asr
-            .api_profiles
-            .iter()
-            .find(|profile| &profile.id == id)
+        let profile = providers::find_profile(&config.asr.api_profiles, id)
             .ok_or_else(|| format!("Unknown ocr.vision_model.profile_id: {id}"))?;
-        providers::resolve_profile_capability(profile, providers::CAPABILITY_IMAGE_UNDERSTANDING)
-            .map_err(|detail| {
+        providers::resolve_profile_capability(
+            profile.as_ref(),
+            providers::CAPABILITY_IMAGE_UNDERSTANDING,
+        )
+        .map_err(|detail| {
             format!("ocr.vision_model.profile_id requires image_understanding: {detail}")
         })?;
     }
@@ -467,14 +475,10 @@ fn validate_vision(config: &AppConfig) -> Result<(), String> {
         .as_ref()
         .filter(|_| vision.enabled || !vision.use_default_model)
     {
-        let profile = config
-            .asr
-            .api_profiles
-            .iter()
-            .find(|profile| &profile.id == id)
+        let profile = providers::find_profile(&config.asr.api_profiles, id)
             .ok_or_else(|| format!("Unknown vision.profile_id: {id}"))?;
         crate::providers::resolve_profile_capability(
-            profile,
+            profile.as_ref(),
             crate::providers::CAPABILITY_IMAGE_UNDERSTANDING,
         )
         .map_err(|detail| format!("vision.profile_id requires image_understanding: {detail}"))?;
@@ -674,6 +678,9 @@ fn validate_recognition_options(asr: &AsrConfig) -> Result<(), String> {
             "Unsupported managed Qwen ASR device: {}",
             asr.managed_qwen.device
         ));
+    }
+    if let Some(gpu_device) = &asr.managed_qwen.gpu_device {
+        crate::gpu::validate_gpu_preference(gpu_device)?;
     }
     if !is_managed_local && !asr.service_settings.contains_key(&asr.backend) {
         return Err(format!(
@@ -971,6 +978,13 @@ fn validate_api_profiles(asr: &AsrConfig) -> Result<(), String> {
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     for profile in &asr.api_profiles {
+        if profile.id == providers::MANAGED_LLAMA_PROFILE_ID
+            || profile.provider == providers::LOCAL_LLAMA_PROVIDER
+        {
+            return Err(
+                "Managed local llama.cpp profiles cannot be stored as user API profiles".into(),
+            );
+        }
         let valid_id = !profile.id.is_empty()
             && profile.id.len() <= 64
             && profile
@@ -1152,22 +1166,19 @@ fn validate_translation_targets(
             }
             continue;
         };
-        let profile = profiles
-            .iter()
-            .find(|profile| profile.id == profile_id)
-            .ok_or_else(|| {
-                SettingsValidationError::coded(
-                    "settings.translation_profile_unavailable",
-                    "The selected translation API profile does not exist",
-                )
-            })?;
-        if !providers::supports_translation(profile) {
+        let profile = providers::find_profile(profiles, profile_id).ok_or_else(|| {
+            SettingsValidationError::coded(
+                "settings.translation_profile_unavailable",
+                "The selected translation API profile does not exist",
+            )
+        })?;
+        if !providers::supports_translation(profile.as_ref()) {
             return Err(SettingsValidationError::coded(
                 "settings.translation_profile_unavailable",
                 "The selected API profile does not support translation",
             ));
         }
-        if !providers::supports_translation_language(profile, &target.target_language) {
+        if !providers::supports_translation_language(profile.as_ref(), &target.target_language) {
             return Err(SettingsValidationError::with_params(
                 "settings.translation_language_unsupported",
                 serde_json::json!({ "language": target.target_language }),
@@ -1177,7 +1188,7 @@ fn validate_translation_targets(
                 ),
             ));
         }
-        if providers::supports_llm_models(profile) && target.model.trim().is_empty() {
+        if providers::supports_llm_models(profile.as_ref()) && target.model.trim().is_empty() {
             return Err(SettingsValidationError::coded(
                 "settings.translation_model_required",
                 "The LLM translation model cannot be empty",

@@ -58,6 +58,8 @@ pub const MIMO_PROVIDER: &str = "mimo";
 pub const LM_STUDIO_PROVIDER: &str = "lm_studio";
 pub const OLLAMA_PROVIDER: &str = "ollama";
 pub const QWEN_LOCAL_PROVIDER: &str = "qwen_local";
+pub const LOCAL_LLAMA_PROVIDER: &str = "llama_local";
+pub const MANAGED_LLAMA_PROFILE_ID: &str = "managed_llama_local";
 
 pub const API_PURPOSE_ASR: &str = "asr";
 pub const API_PURPOSE_LLM: &str = "llm";
@@ -304,6 +306,7 @@ pub enum OpenAiProtocolBehavior {
     DeepSeek,
     Groq,
     Mimo,
+    LlamaCpp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -312,6 +315,7 @@ pub enum ServiceAdapter {
     AlibabaChatCompletions,
     OpenAiResponses,
     OpenAiChatCompletions { behavior: OpenAiProtocolBehavior },
+    ManagedLlamaChatCompletions,
     GeminiGenerateContent,
     DeepLTextTranslation,
     MicrosoftTextTranslation,
@@ -476,7 +480,7 @@ const QWEN_CLOUD_SERVICES: &[ProviderServiceDefinition] = &[
 ];
 
 const ALIBABA_TOKEN_PLAN_SERVICES: &[ProviderServiceDefinition] = &[
-    text_service(
+    multimodal_service(
         "alibaba_token_plan_chat_completions",
         "Token Plan Chat Completions",
         ServiceAdapter::OpenAiChatCompletions {
@@ -751,6 +755,13 @@ const QWEN_LOCAL_SERVICES: &[ProviderServiceDefinition] = &[recognition_service_
         context_max_chars: None,
         support: SupportLevel::ProtocolCompatible,
     },
+)];
+
+const LOCAL_LLAMA_SERVICES: &[ProviderServiceDefinition] = &[multimodal_service(
+    "llama_local_chat_completions",
+    "Local llama.cpp",
+    ServiceAdapter::ManagedLlamaChatCompletions,
+    SupportLevel::ProtocolCompatible,
 )];
 
 const fn multimodal_service(
@@ -1130,6 +1141,21 @@ pub fn definition(provider: &str) -> Option<ProviderDefinition> {
                 OPENAI_MODELS,
                 false,
             ),
+            LOCAL_LLAMA_PROVIDER => (
+                "Local Models (llama.cpp)",
+                ProviderCategory::LocalService,
+                connection(
+                    ApiAuthMode::None,
+                    BaseUrlPolicy::Fixed("http://127.0.0.1"),
+                    &[],
+                    &[],
+                    false,
+                ),
+                LOCAL_LLAMA_SERVICES,
+                LLM_PURPOSES,
+                LLM_TRANSLATION_LANGUAGES,
+                true,
+            ),
             OPENAI_COMPATIBLE_PROVIDER => (
                 "Custom OpenAI Compatible",
                 ProviderCategory::CustomProtocol,
@@ -1222,6 +1248,7 @@ fn provider_id(provider: &str) -> &'static str {
         LM_STUDIO_PROVIDER => LM_STUDIO_PROVIDER,
         OLLAMA_PROVIDER => OLLAMA_PROVIDER,
         QWEN_LOCAL_PROVIDER => QWEN_LOCAL_PROVIDER,
+        LOCAL_LLAMA_PROVIDER => LOCAL_LLAMA_PROVIDER,
         _ => unreachable!("provider was matched before conversion"),
     }
 }
@@ -1279,6 +1306,36 @@ fn capabilities_from_services(
         supports_custom_translation_language,
         supported_languages,
     }
+}
+
+pub fn managed_llama_profile() -> ApiProfile {
+    ApiProfile {
+        id: MANAGED_LLAMA_PROFILE_ID.into(),
+        name: "Local Models (llama.cpp)".into(),
+        provider: LOCAL_LLAMA_PROVIDER.into(),
+        enabled_capabilities: vec![
+            CAPABILITY_TEXT_GENERATION.into(),
+            CAPABILITY_TEXT_TRANSLATION.into(),
+            CAPABILITY_IMAGE_UNDERSTANDING.into(),
+        ],
+        auth_mode: ApiAuthMode::None,
+        is_local: true,
+        timeout_ms: 60_000,
+        ..ApiProfile::default()
+    }
+}
+
+pub fn find_profile<'a>(
+    profiles: &'a [ApiProfile],
+    id: &str,
+) -> Option<std::borrow::Cow<'a, ApiProfile>> {
+    if id == MANAGED_LLAMA_PROFILE_ID {
+        return Some(std::borrow::Cow::Owned(managed_llama_profile()));
+    }
+    profiles
+        .iter()
+        .find(|profile| profile.id == id)
+        .map(std::borrow::Cow::Borrowed)
 }
 
 #[cfg(test)]
@@ -2127,10 +2184,26 @@ mod tests {
         );
 
         assert_eq!(provider.services.len(), 2);
+        assert!(provider.capabilities.supports_image_understanding);
         assert!(
             provider.services[0]
                 .capabilities
                 .contains(&CAPABILITY_TEXT_GENERATION)
+        );
+        assert!(
+            provider.services[0]
+                .capabilities
+                .contains(&CAPABILITY_IMAGE_UNDERSTANDING)
+        );
+        let image_profile = profile(
+            ALIBABA_TOKEN_PLAN_PROVIDER,
+            &[CAPABILITY_IMAGE_UNDERSTANDING],
+        );
+        let resolved_image =
+            resolve_profile_capability(&image_profile, CAPABILITY_IMAGE_UNDERSTANDING).unwrap();
+        assert_eq!(
+            resolved_image.service.id,
+            "alibaba_token_plan_chat_completions"
         );
         let realtime = provider
             .services

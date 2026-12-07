@@ -280,11 +280,16 @@ fn job_priority(job: &TranslationJob) -> Context {
     player(job).map(Context::for_player).unwrap_or_default()
 }
 
+fn uses_local_budget(target: &TranslationTargetConfig) -> bool {
+    target.backend.is_local()
+        || target.profile_id.as_deref() == Some(crate::providers::MANAGED_LLAMA_PROFILE_ID)
+}
+
 fn resources(job: &TranslationJob) -> (usize, usize) {
     let local = job
         .targets
         .iter()
-        .filter(|target| target.backend.is_local())
+        .filter(|target| uses_local_budget(target))
         .count();
     (job.targets.len() - local, local)
 }
@@ -474,7 +479,7 @@ impl TranslationDispatcher {
                     let player_id = player(&job).map(str::to_owned);
                     let shared_context = Arc::new(tokio::sync::OnceCell::new());
                     for (index, target) in job.targets.iter().cloned().enumerate() {
-                        let budget = if target.backend.is_local() {
+                        let budget = if uses_local_budget(&target) {
                             &local
                         } else {
                             &remote
@@ -844,5 +849,54 @@ async fn process_job(
                 })
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::config::TranslationBackend;
+
+    #[test]
+    fn managed_llama_and_plamo_use_local_budget_consistently() {
+        let mut plamo = TranslationTargetConfig::new("ja");
+        plamo.backend = TranslationBackend::PlamoLocal;
+        let mut opus = TranslationTargetConfig::new("zh-Hans");
+        opus.backend = TranslationBackend::OpusMtLocal;
+        let mut managed_llama = TranslationTargetConfig::new("en");
+        managed_llama.profile_id = Some(crate::providers::MANAGED_LLAMA_PROFILE_ID.to_string());
+        let mut remote = TranslationTargetConfig::new("ko");
+        remote.profile_id = Some("custom-remote".to_string());
+
+        assert!(uses_local_budget(&plamo));
+        assert!(uses_local_budget(&opus));
+        assert!(uses_local_budget(&managed_llama));
+        assert!(!uses_local_budget(&remote));
+
+        let job = TranslationJob {
+            subtitle: Subtitle {
+                id: Some(1),
+                conversation_id: None,
+                speaker: None,
+                text: "hello".into(),
+                language: None,
+                started_at: None,
+                ended_at: None,
+                source: "speaker".into(),
+                created_at: crate::models::now_iso8601(),
+                translations: Vec::new(),
+            },
+            message_id: "msg-1".into(),
+            targets: vec![plamo, managed_llama, remote],
+            prompt: TranslationPromptConfig::default(),
+            profiles: Vec::new(),
+            include_vrcx_context: false,
+            first_preferred: true,
+            queued_at: Instant::now(),
+            validity: TaskValidity::new(),
+            vrchat_context: VrchatContextConfig::default(),
+            room_snapshot: RoomContextSnapshot::default(),
+        };
+        assert_eq!(resources(&job), (1, 2));
     }
 }

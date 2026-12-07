@@ -1,6 +1,7 @@
 //! Shared supervision for managed local llama-server processes.
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -148,6 +149,68 @@ pub(crate) async fn stop_child(child: &mut Option<Child>, label: &str) -> Result
             .map_err(|error| format!("Could not stop {label} runtime: {error}"))?;
     }
     Ok(())
+}
+
+pub(crate) fn append_gpu_args(
+    args: &mut Vec<OsString>,
+    vulkan_device: Option<&str>,
+    gpu_layers: i32,
+    has_mmproj: bool,
+) {
+    if !cfg!(feature = "vulkan") || gpu_layers == 0 {
+        args.extend([
+            "--device".into(),
+            "none".into(),
+            "--gpu-layers".into(),
+            "0".into(),
+            "--no-op-offload".into(),
+        ]);
+        if has_mmproj {
+            args.push("--no-mmproj-offload".into());
+        }
+        return;
+    }
+    let Some(vulkan_device) = vulkan_device else {
+        args.extend([
+            "--device".into(),
+            "none".into(),
+            "--gpu-layers".into(),
+            "0".into(),
+            "--no-op-offload".into(),
+        ]);
+        if has_mmproj {
+            args.push("--no-mmproj-offload".into());
+        }
+        return;
+    };
+    args.extend([
+        "--device".into(),
+        vulkan_device.into(),
+        "--split-mode".into(),
+        "none".into(),
+    ]);
+    if has_mmproj {
+        args.extend(["--mmproj-device".into(), vulkan_device.into()]);
+    }
+    if gpu_layers < 0 {
+        args.extend(["--gpu-layers".into(), "all".into()]);
+    } else {
+        args.extend(["--gpu-layers".into(), gpu_layers.to_string().into()]);
+    }
+}
+
+pub(crate) fn is_address_in_use_diagnostic(diagnostics: &Mutex<VecDeque<String>>) -> bool {
+    let tail = diagnostics.lock().expect("runtime diagnostics lock");
+    tail.iter().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("address already in use")
+            || lower.contains("only one usage of each socket address")
+            || lower.contains("eaddrinuse")
+            || lower.contains("couldn't bind")
+            || lower.contains("failed to bind")
+            || lower.contains("failed to listen")
+            || lower.contains("10048")
+    })
 }
 
 pub(crate) fn with_diagnostics(error: String, tail: &Mutex<VecDeque<String>>) -> String {

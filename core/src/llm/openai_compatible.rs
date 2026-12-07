@@ -317,8 +317,11 @@ async fn stream_chat_completion(
         .then(InlineReasoningFilter::default);
     while let Some(chunk) = chunks.next().await {
         buffer.extend_from_slice(&chunk.map_err(network_error)?);
-        while let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
-            let line = buffer.drain(..=newline).collect::<Vec<_>>();
+        let mut cursor = 0usize;
+        while let Some(rel) = buffer[cursor..].iter().position(|byte| *byte == b'\n') {
+            let end = cursor + rel + 1;
+            let line = &buffer[cursor..end];
+            cursor = end;
             if line.iter().all(|byte| matches!(byte, b'\r' | b'\n')) {
                 if process_sse_event(
                     &event,
@@ -333,8 +336,11 @@ async fn stream_chat_completion(
                 }
                 event.clear();
             } else {
-                event.extend_from_slice(&line);
+                event.extend_from_slice(line);
             }
+        }
+        if cursor > 0 {
+            buffer.drain(..cursor);
         }
     }
     event.extend_from_slice(&buffer);
@@ -927,6 +933,12 @@ mod tests {
                 "https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions",
             ),
             (
+                providers::ALIBABA_TOKEN_PLAN_PROVIDER,
+                None,
+                None,
+                "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
+            ),
+            (
                 providers::ALIBABA_PROVIDER,
                 Some("singapore"),
                 None,
@@ -989,6 +1001,11 @@ mod tests {
             ),
             (
                 "https://ws.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
+                20_000_000,
+                "20 MB",
+            ),
+            (
+                "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
                 20_000_000,
                 "20 MB",
             ),

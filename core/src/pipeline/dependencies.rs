@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 #[cfg(any(windows, target_os = "linux", test))]
 use std::sync::Weak;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use tokio::sync::broadcast;
@@ -53,6 +54,7 @@ pub(crate) struct PipelineDependencies {
     room_context: crate::room_context::RoomContextReader,
     asr_context_source: Option<crate::asr::AsrContextSource>,
     mod_hooks: crate::mod_ext::pipeline::ModPipelineHooks,
+    prefer_traditional_chinese: Arc<AtomicBool>,
 }
 
 impl PipelineDependencies {
@@ -111,6 +113,7 @@ impl PipelineDependencies {
             room_context: crate::room_context::RoomContextReader::default(),
             asr_context_source: None,
             mod_hooks: Default::default(),
+            prefer_traditional_chinese: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -182,6 +185,44 @@ impl PipelineDependencies {
     ) -> Self {
         self.managed_qwen = Some((runtime, manager));
         self
+    }
+
+    pub(crate) fn with_prefer_traditional_chinese(mut self, prefer: Arc<AtomicBool>) -> Self {
+        self.prefer_traditional_chinese = prefer;
+        self
+    }
+
+    fn normalize_asr_output(
+        &self,
+        text: String,
+        language: Option<String>,
+    ) -> (String, Option<String>) {
+        if !self.prefer_traditional_chinese.load(Ordering::Relaxed)
+            || !crate::language_detect::should_convert_asr_to_traditional(
+                language.as_deref(),
+                &text,
+            )
+        {
+            return (text, language);
+        }
+        let converted = crate::language_detect::to_traditional_chinese_s2t(&text);
+        let normalized_language = match language.as_deref() {
+            Some(lang) if crate::language_detect::has_explicit_language(Some(lang)) => {
+                let base = lang
+                    .trim()
+                    .split(['-', '_'])
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(base.as_str(), "zh" | "cmn") {
+                    Some("zh-Hant".into())
+                } else {
+                    language
+                }
+            }
+            _ => Some("zh-Hant".into()),
+        };
+        (converted, normalized_language)
     }
 
     pub(crate) fn managed_qwen(&self) -> Option<(Arc<QwenRuntime>, Arc<ModelManager>)> {
@@ -365,6 +406,19 @@ impl PipelineDependencies {
         if !self.current_player_selected() {
             return;
         }
+        let source_language = snapshot.language.clone();
+        let (text, next_language) =
+            self.normalize_asr_output(snapshot.text, source_language.clone());
+        snapshot.text = text;
+        snapshot.language = next_language;
+        if let Some(completed) = snapshot.completed_original.take() {
+            let (completed, completed_language) =
+                self.normalize_asr_output(completed, source_language);
+            snapshot.completed_original = Some(completed);
+            if snapshot.language.is_none() || completed_language.as_deref() == Some("zh-Hant") {
+                snapshot.language = completed_language;
+            }
+        }
         if source == "microphone" {
             snapshot.speaker = None;
         }
@@ -377,9 +431,15 @@ impl PipelineDependencies {
         self.output.live_translation(source, snapshot);
     }
 
-    pub(crate) fn publish_live(&self, event: LiveTranscription) {
+    pub(crate) fn publish_live(&self, mut event: LiveTranscription) {
         if !self.current_player_selected() {
             return;
+        }
+        if let LiveTranscription::Partial { text, language, .. } = &mut event {
+            let (normalized_text, normalized_language) =
+                self.normalize_asr_output(std::mem::take(text), language.take());
+            *text = normalized_text;
+            *language = normalized_language;
         }
         match &event {
             LiveTranscription::Partial {
@@ -1142,6 +1202,8 @@ impl PipelineDependencies {
         self.mod_hooks
             .record_player_text_if_applicable(self.player.is_some(), &text);
         let speaker = self.mod_hooks.effective_speaker(speaker);
+        let original_language = language.clone();
+        let (text, language) = self.normalize_asr_output(text, language);
         let mut subtitle = Subtitle {
             speaker,
             id: None,
@@ -1232,10 +1294,6 @@ impl PipelineDependencies {
                 utterance_audio,
             );
         }
-        let effective_source_lang = crate::mod_ext::pipeline::effective_source_language(
-            &saved.text,
-            saved.language.as_deref(),
-        );
         let (mut translation_targets, translation_prompt, api_profiles, include_vrcx_context) = {
             let config = self.config.read().expect("config lock");
             let language = self
@@ -1243,11 +1301,15 @@ impl PipelineDependencies {
                 .read()
                 .expect("language session lock")
                 .resolve(&config);
+            let effective_source_language = original_language
+                .as_deref()
+                .filter(|lang| crate::language_detect::has_explicit_language(Some(lang)))
+                .or_else(|| crate::language_detect::detect_language(&saved.text));
             (
                 automatic_translation_targets(
                     &language.translation,
                     source,
-                    effective_source_lang.as_deref(),
+                    effective_source_language,
                 ),
                 language.translation.prompt,
                 config.asr.api_profiles.clone(),
@@ -2741,5 +2803,60 @@ mod tests {
             .unwrap();
         assert_eq!(history[0].source, "microphone");
         assert!(history[0].speaker.is_none());
+    }
+
+    #[tokio::test]
+    async fn traditional_ui_converts_chinese_asr_and_unknown_language_skips_same_target() {
+        let dependencies =
+            super::super::tests::test_dependencies(crate::domain_events::DomainEventHub::new())
+                .with_prefer_traditional_chinese(std::sync::Arc::new(
+                    std::sync::atomic::AtomicBool::new(true),
+                ));
+        {
+            let mut config = dependencies.config.write().unwrap();
+            config.translation.mode = "automatic".into();
+            config.translation.speaker_targets = vec![TranslationTargetConfig::new("zh-Hans")];
+        }
+        let mut translations = dependencies.output.subscribe_translations();
+
+        dependencies
+            .publish_text(
+                "今天我们测试中文过滤功能".into(),
+                None,
+                "speaker",
+                "utt-zh-none".into(),
+            )
+            .await
+            .unwrap();
+        dependencies
+            .publish_text(
+                "漢字テスト".into(),
+                Some("ja".into()),
+                "speaker",
+                "utt-ja".into(),
+            )
+            .await
+            .unwrap();
+
+        let history = dependencies
+            .database
+            .lock()
+            .unwrap()
+            .subtitle_history(10)
+            .unwrap();
+        assert_eq!(history[1].text, "今天我們測試中文過濾功能");
+        assert_eq!(history[1].language.as_deref(), Some("zh-Hant"));
+        assert_eq!(history[0].text, "漢字テスト");
+        assert_eq!(history[0].language.as_deref(), Some("ja"));
+
+        let event = tokio::time::timeout(std::time::Duration::from_secs(2), translations.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            event,
+            crate::subtitle_output::TranslationEvent::TranslationStarted { subtitle_id, .. }
+                if subtitle_id == history[0].id.unwrap()
+        ));
     }
 }

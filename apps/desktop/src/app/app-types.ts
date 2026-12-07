@@ -11,6 +11,7 @@ export type LookupOrigin = {
   source: Subtitle["source"] | null;
   createdAt: string;
   translation: string | null;
+  translationLanguage?: string | null;
 };
 
 export type SelectionTarget = {

@@ -8,6 +8,11 @@ import type { AsrSettings, QwenModelRecord, QwenRuntimeStatus } from "../../prov
 import { InlineAlert } from "../../shared/ui/InlineAlert";
 import { QwenRuntimePanel } from "../../settings/recognition/ManagedQwenSettings";
 import { Select } from "../../settings/SettingsControls";
+import {
+  buildGpuSelectOptions,
+  FOLLOW_GLOBAL_GPU_VALUE,
+  useLocalGpuInventory,
+} from "../../settings/local-gpu";
 import { localEngineApi, type LocalEngineModel } from "../local-engine-api";
 import {
   LOCAL_ASR_CATALOG,
@@ -183,21 +188,28 @@ export function LocalAsrModelFields({
 export function LocalAsrRuntimeFields({
   asr,
   qwenRuntime,
+  globalGpuPreference = "auto",
   disabled,
   onUpdateThreads,
   onUpdateQwenDevice,
+  onUpdateQwenGpuDevice,
 }: {
   asr: Pick<AsrSettings, "backend" | "local_streaming" | "managed_qwen">;
   qwenRuntime: QwenRuntimeStatus | null;
+  globalGpuPreference?: string;
   disabled: boolean;
   onUpdateThreads: (threads: number) => void;
   onUpdateQwenDevice: (device: "auto" | "cpu" | "gpu") => void;
+  onUpdateQwenGpuDevice?: (gpuDevice: string | null) => void;
 }) {
   const { t } = useTranslation();
+  const { inventory: gpuInventory } = useLocalGpuInventory();
   const isQwen = asr.backend === "qwen_local_managed";
   const threads = asr.local_streaming?.threads || 6;
 
   if (isQwen) {
+    const hasVulkanGpu = Boolean(qwenRuntime?.gpu_devices.length || gpuInventory.vulkan.length);
+    const gpuDeviceValue = asr.managed_qwen.gpu_device ?? FOLLOW_GLOBAL_GPU_VALUE;
     return (
       <>
         <Select
@@ -206,14 +218,34 @@ export function LocalAsrRuntimeFields({
           options={[
             { value: "auto", label: t("common.autoSelect") },
             { value: "cpu", label: "CPU" },
-            ...(qwenRuntime?.gpu_devices.length ? [{ value: "gpu", label: "GPU (Vulkan)" }] : []),
-            ...(asr.managed_qwen.device === "gpu" && !qwenRuntime?.gpu_devices.length
+            ...(hasVulkanGpu ? [{ value: "gpu", label: "GPU (Vulkan)" }] : []),
+            ...(asr.managed_qwen.device === "gpu" && !hasVulkanGpu
               ? [{ value: "gpu", label: `GPU (Vulkan) · ${t("common.unavailable")}` }]
               : []),
           ]}
           disabled={disabled}
           onChange={(value) => onUpdateQwenDevice(value as "auto" | "cpu" | "gpu")}
         />
+        {onUpdateQwenGpuDevice && asr.managed_qwen.device !== "cpu" && (
+          <Select
+            label={t("settings.localGpu.targetGpu")}
+            value={gpuDeviceValue}
+            options={buildGpuSelectOptions(gpuInventory.vulkan, t, {
+              includeFollowGlobal: true,
+              globalPreference: globalGpuPreference,
+              currentValue: asr.managed_qwen.gpu_device,
+            })}
+            disabled={disabled}
+            onChange={(value) => onUpdateQwenGpuDevice(
+              value === FOLLOW_GLOBAL_GPU_VALUE ? null : value,
+            )}
+          />
+        )}
+        {qwenRuntime?.status === "ready" && qwenRuntime.device === "gpu" && qwenRuntime.device_name && (
+          <p className="model-manager-feedback" role="status">
+            {t("settings.localGpu.activeDevice", { device: `GPU (Vulkan) · ${qwenRuntime.device_name}` })}
+          </p>
+        )}
         {qwenRuntime?.fallback && (
           <p className="model-manager-feedback" role="status">
             {t("settings.recognition.qwenCpuFallback")}
@@ -256,15 +288,19 @@ export function LocalAsrRuntimeFields({
 export function LocalStreamingRuntimeRow({
   asr,
   qwenRuntime,
+  globalGpuPreference = "auto",
   disabled,
   onUpdateThreads,
   onUpdateQwenDevice,
+  onUpdateQwenGpuDevice,
 }: {
   asr: Pick<AsrSettings, "backend" | "local_streaming" | "managed_qwen">;
   qwenRuntime: QwenRuntimeStatus | null;
+  globalGpuPreference?: string;
   disabled: boolean;
   onUpdateThreads: (threads: number) => void;
   onUpdateQwenDevice: (device: "auto" | "cpu" | "gpu") => void;
+  onUpdateQwenGpuDevice?: (gpuDevice: string | null) => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -277,9 +313,11 @@ export function LocalStreamingRuntimeRow({
         <LocalAsrRuntimeFields
           asr={asr}
           qwenRuntime={qwenRuntime}
+          globalGpuPreference={globalGpuPreference}
           disabled={disabled}
           onUpdateThreads={onUpdateThreads}
           onUpdateQwenDevice={onUpdateQwenDevice}
+          onUpdateQwenGpuDevice={onUpdateQwenGpuDevice}
         />
       </div>
     </div>

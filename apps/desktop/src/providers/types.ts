@@ -12,6 +12,7 @@ export interface AsrSettings {
   managed_qwen: {
     package_id: string;
     device: "auto" | "cpu" | "gpu";
+    gpu_device?: string | null;
   };
   local_streaming?: {
     engine: string;
@@ -134,6 +135,7 @@ export interface ApiProfile extends ApiProfileInput {
 
 export interface ApiProfileView extends ApiProfile {
   provider_display_name: string;
+  managed?: boolean;
   active: boolean;
   translation_active: boolean;
   credential: CredentialStatus;
@@ -216,6 +218,7 @@ export interface QwenRuntimeStatus {
   status: "not_loaded" | "loading" | "ready" | "error";
   error: string | null;
   device: "cpu" | "gpu" | null;
+  device_name?: string | null;
   fallback: string | null;
   gpu_devices: string[];
   installation: {

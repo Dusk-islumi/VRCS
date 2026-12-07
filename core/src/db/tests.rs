@@ -823,7 +823,7 @@ fn subtitle_search_finds_originals_and_translations_without_duplicates() {
             .collect::<std::collections::HashSet<_>>(),
         [first.id.unwrap(), second.id.unwrap()]
             .into_iter()
-            .collect()
+            .collect::<std::collections::HashSet<_>>()
     );
     let translated = database.search_subtitles("going to the", 50, 0).unwrap();
     assert_eq!(translated.items.len(), 1);
@@ -1154,7 +1154,7 @@ fn feature_switches_cancel_dictionary_replacement_without_losing_existing_entrie
             .query_row("SELECT COUNT(*) FROM dictionary_entries", [], |row| row
                 .get::<_, i64>(0))
             .unwrap(),
-        501
+        i64::try_from(INSERT_BATCH_SIZE + 1).unwrap()
     );
 }
 
@@ -1197,7 +1197,8 @@ fn dictionary_import_flushes_full_and_partial_batches() {
         || false,
     )
     .unwrap();
-    assert_eq!(imported.entry_count, 501);
+    let expected = i64::try_from(INSERT_BATCH_SIZE + 1).unwrap();
+    assert_eq!(imported.entry_count, expected);
     assert_eq!(progress.first(), Some(&0.0));
     assert_eq!(progress.last(), Some(&1.0));
     assert!(progress.windows(2).all(|pair| pair[0] <= pair[1]));
@@ -1208,7 +1209,7 @@ fn dictionary_import_flushes_full_and_partial_batches() {
             .query_row("SELECT COUNT(*) FROM dictionary_entries", [], |row| row
                 .get::<_, i64>(0))
             .unwrap(),
-        501
+        expected
     );
 
     let reimported = import_yomitan(&db, &archive);
@@ -1221,7 +1222,7 @@ fn dictionary_import_flushes_full_and_partial_batches() {
             .query_row("SELECT COUNT(*) FROM dictionary_entries", [], |row| row
                 .get::<_, i64>(0))
             .unwrap(),
-        501
+        expected
     );
 }
 
@@ -1393,5 +1394,114 @@ fn version_5_preserves_history_and_round_trips_session_scoped_speakers() {
             .unwrap()
             .speaker,
         item.speaker
+    );
+}
+
+#[test]
+fn version_13_maintains_conversation_subtitle_count_and_updated_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v13-catalog.db");
+    let db = Database::open(&path).unwrap();
+
+    let mut first = subtitle("First line");
+    first.created_at = "2026-12-06T10:00:00Z".into();
+    let saved_first = db.add_subtitle(&first).unwrap();
+
+    let mut second = subtitle("Second line");
+    second.created_at = "2026-12-06T10:05:00Z".into();
+    let saved_second = db.add_subtitle(&second).unwrap();
+
+    let mut older = subtitle("Out of order older line");
+    older.created_at = "2026-12-06T09:59:00Z".into();
+    let saved_older = db.add_subtitle(&older).unwrap();
+
+    let catalog = db.conversation_catalog().unwrap();
+    assert_eq!(catalog.conversations[0].subtitle_count, 3);
+    assert_eq!(catalog.conversations[0].updated_at, "2026-12-06T10:05:00Z");
+
+    // Simulate a v12 database without subtitle_count/triggers and verify upgrade backfill.
+    db.conn
+        .execute_batch(
+            "DROP TRIGGER IF EXISTS conversations_subtitle_count_ai;
+             DROP TRIGGER IF EXISTS conversations_subtitle_count_ad;
+             DROP TRIGGER IF EXISTS conversations_subtitle_count_au;
+             DROP INDEX IF EXISTS idx_subtitles_conversation_created_at;
+             ALTER TABLE conversations DROP COLUMN subtitle_count;
+             UPDATE conversations SET updated_at = 'stale';
+             PRAGMA user_version = 12;",
+        )
+        .unwrap();
+    drop(db);
+
+    let mut db = Database::open(&path).unwrap();
+    let catalog = db.conversation_catalog().unwrap();
+    assert_eq!(catalog.conversations[0].subtitle_count, 3);
+    assert_eq!(catalog.conversations[0].updated_at, "2026-12-06T10:05:00Z");
+
+    // Deleting the newest row recomputes updated_at from remaining rows.
+    db.conn
+        .execute(
+            "DELETE FROM subtitles WHERE id = ?1",
+            [saved_second.id.unwrap()],
+        )
+        .unwrap();
+    let catalog = db.conversation_catalog().unwrap();
+    assert_eq!(catalog.conversations[0].subtitle_count, 2);
+    assert_eq!(catalog.conversations[0].updated_at, "2026-12-06T10:00:00Z");
+
+    // Deleting an older row keeps updated_at unchanged.
+    db.conn
+        .execute(
+            "DELETE FROM subtitles WHERE id = ?1",
+            [saved_older.id.unwrap()],
+        )
+        .unwrap();
+    let catalog = db.conversation_catalog().unwrap();
+    assert_eq!(catalog.conversations[0].subtitle_count, 1);
+    assert_eq!(catalog.conversations[0].updated_at, "2026-12-06T10:00:00Z");
+
+    // Switching conversations starts the new active conversation with 0 count.
+    let catalog = db.create_conversation().unwrap();
+    assert_eq!(catalog.conversations.len(), 2);
+    assert_eq!(catalog.conversations[0].subtitle_count, 0);
+    assert_eq!(catalog.conversations[1].subtitle_count, 1);
+    assert_eq!(
+        saved_first.conversation_id.as_deref(),
+        Some(catalog.conversations[1].id.as_str())
+    );
+
+    // Clearing history resets subtitle_count to 0.
+    db.clear_subtitle_history().unwrap();
+    let catalog = db.conversation_catalog().unwrap();
+    assert_eq!(catalog.conversations.len(), 1);
+    assert_eq!(catalog.conversations[0].subtitle_count, 0);
+}
+
+#[test]
+fn version_14_adds_dictionary_lookup_covering_indexes() {
+    let db = Database::open(std::path::Path::new(":memory:")).unwrap();
+    let version: u32 = db
+        .conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 14);
+    let mut stmt = db
+        .conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'dictionary_entries'")
+        .unwrap();
+    let names: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(
+        names
+            .iter()
+            .any(|n| n == "idx_dictionary_entries_term_lookup")
+    );
+    assert!(
+        names
+            .iter()
+            .any(|n| n == "idx_dictionary_entries_reading_lookup")
     );
 }

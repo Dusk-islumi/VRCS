@@ -13,6 +13,7 @@ pub mod downloads;
 mod error;
 mod external_api;
 mod glossary;
+pub(crate) mod gpu;
 mod language_detect;
 mod language_session;
 mod learning;
@@ -166,6 +167,7 @@ impl CoreHandle {
             self.state.content.translation_service.clone(),
             self.state.config.local_ocr.clone(),
         )
+        .with_local_llama(Arc::clone(&self.state.content.local_llama_runtime))
         .with_config_changed(self.state.config.config_changed.subscribe())
     }
 
@@ -255,10 +257,12 @@ impl CoreHandle {
             .await;
         self.state.content.local_translation_models.cancel().await;
         let plamo_stop = self.state.content.plamo_runtime.stop().await;
+        let local_llama_stop = self.state.content.local_llama_runtime.stop().await;
         let qwen_stop = self.state.capture.qwen_runtime.force_stop().await;
         self.state.capture.mod_ext.shutdown().await;
         self.model_manager.cancel_all_and_wait().await;
         plamo_stop?;
+        local_llama_stop?;
         qwen_stop?;
         result
     }

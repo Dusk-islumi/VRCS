@@ -4,6 +4,8 @@ use crate::db::Database;
 use crate::mod_ext::db::migrations::{LATEST_MOD_SCHEMA_VERSION, current_mod_schema_version};
 use crate::models::{Subtitle, now_iso8601};
 
+const EXPECTED_UPSTREAM_SCHEMA_VERSION: u32 = 14;
+
 fn read_user_version(conn: &Connection) -> u32 {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap()
@@ -116,12 +118,12 @@ fn apply_legacy_v12_schema(conn: &Connection, threshold: f64) {
 }
 
 #[test]
-fn fresh_database_sets_upstream_v11_and_latest_mod_schema_version() {
+fn fresh_database_sets_upstream_latest_and_latest_mod_schema_version() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fresh.db");
     let db = Database::open(&path).unwrap();
 
-    assert_eq!(read_user_version(db.conn()), 11);
+    assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
     assert_eq!(LATEST_MOD_SCHEMA_VERSION, 9);
     assert_eq!(
         current_mod_schema_version(db.conn()).unwrap(),
@@ -180,7 +182,7 @@ fn pure_upstream_v11_database_upgrades_without_losing_existing_rows() {
     let (conv_id, sub_id) = create_pure_upstream_v11_db(&path);
 
     let db = Database::open(&path).unwrap();
-    assert_eq!(read_user_version(db.conn()), 11);
+    assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
     assert_eq!(
         current_mod_schema_version(db.conn()).unwrap(),
         Some(LATEST_MOD_SCHEMA_VERSION)
@@ -195,7 +197,29 @@ fn pure_upstream_v11_database_upgrades_without_losing_existing_rows() {
 }
 
 #[test]
-fn legacy_mod_v12_database_reconciles_to_v11_and_applies_remaining_mod_migrations() {
+fn pure_upstream_v14_database_upgrades_to_mod_without_downgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("upstream_v14.db");
+    let (conv_id, sub_id) = create_pure_upstream_v11_db(&path);
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", 14).unwrap();
+    }
+
+    let db = Database::open(&path).unwrap();
+    assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
+    assert_eq!(
+        current_mod_schema_version(db.conn()).unwrap(),
+        Some(LATEST_MOD_SCHEMA_VERSION)
+    );
+    assert!(table_exists(db.conn(), "speaker_profiles"));
+    let loaded = db.subtitle(sub_id).unwrap().unwrap();
+    assert_eq!(loaded.text, "Hello upstream v11");
+    assert_eq!(loaded.conversation_id.as_deref(), Some(conv_id.as_str()));
+}
+
+#[test]
+fn legacy_mod_v12_database_reconciles_and_upgrades_to_latest_upstream_and_mod_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("legacy_v12.db");
     let (_conv_id, sub_id) = create_pure_upstream_v11_db(&path);
@@ -218,7 +242,7 @@ fn legacy_mod_v12_database_reconciles_to_v11_and_applies_remaining_mod_migration
     }
 
     let db = Database::open(&path).unwrap();
-    assert_eq!(read_user_version(db.conn()), 11);
+    assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
     assert_eq!(
         current_mod_schema_version(db.conn()).unwrap(),
         Some(LATEST_MOD_SCHEMA_VERSION)
@@ -279,7 +303,7 @@ fn legacy_mod_v13_v14_and_v15_databases_reconcile_accurately() {
             .unwrap();
         }
         let db = Database::open(&path).unwrap();
-        assert_eq!(read_user_version(db.conn()), 11);
+        assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
         assert_eq!(
             current_mod_schema_version(db.conn()).unwrap(),
             Some(LATEST_MOD_SCHEMA_VERSION)
@@ -313,7 +337,7 @@ fn legacy_mod_v13_v14_and_v15_databases_reconcile_accurately() {
             .unwrap();
         }
         let db = Database::open(&path).unwrap();
-        assert_eq!(read_user_version(db.conn()), 11);
+        assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
         assert_eq!(
             current_mod_schema_version(db.conn()).unwrap(),
             Some(LATEST_MOD_SCHEMA_VERSION)
@@ -342,7 +366,7 @@ fn legacy_mod_v13_v14_and_v15_databases_reconcile_accurately() {
             .unwrap();
         }
         let db = Database::open(&path).unwrap();
-        assert_eq!(read_user_version(db.conn()), 11);
+        assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
         assert_eq!(
             current_mod_schema_version(db.conn()).unwrap(),
             Some(LATEST_MOD_SCHEMA_VERSION)
@@ -393,7 +417,7 @@ fn legacy_mod_v16_database_reconciles_to_v11_and_preserves_all_data_and_settings
     }
 
     let db = Database::open(&path).unwrap();
-    assert_eq!(read_user_version(db.conn()), 11);
+    assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
     assert_eq!(
         current_mod_schema_version(db.conn()).unwrap(),
         Some(LATEST_MOD_SCHEMA_VERSION)
@@ -422,50 +446,50 @@ fn legacy_mod_v16_database_reconciles_to_v11_and_preserves_all_data_and_settings
 }
 
 #[test]
-fn simulated_future_pure_upstream_v12_database_is_not_downgraded_and_errors() {
+fn simulated_future_pure_upstream_v15_database_is_not_downgraded_and_errors() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("future_upstream_v12.db");
+    let path = dir.path().join("future_upstream_v15.db");
     let _ = create_pure_upstream_v11_db(&path);
 
     {
         let conn = Connection::open(&path).unwrap();
-        conn.pragma_update(None, "user_version", 12).unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
     }
 
     let err = match Database::open(&path) {
-        Ok(_) => panic!("future pure upstream v12 database must not be silently downgraded"),
+        Ok(_) => panic!("future pure upstream v15 database must not be silently downgraded"),
         Err(err) => err.to_string(),
     };
     assert!(
-        err.contains("schema version 12 is newer than supported version 11"),
+        err.contains("schema version 15 is newer than supported version 14"),
         "unexpected error: {err}"
     );
 
     let conn = Connection::open(&path).unwrap();
-    assert_eq!(read_user_version(&conn), 12);
+    assert_eq!(read_user_version(&conn), 15);
     assert!(!table_exists(&conn, "mod_schema_version"));
     assert!(!table_exists(&conn, "speaker_profiles"));
 }
 
 #[test]
-fn decoupled_mod_database_upgraded_to_future_upstream_v12_or_v16_is_never_downgraded() {
-    for future_version in [12u32, 16u32] {
+fn decoupled_mod_database_upgraded_to_future_upstream_v15_or_v16_is_never_downgraded() {
+    for future_version in [15u32, 16u32] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir
             .path()
             .join(format!("decoupled_upstream_v{future_version}.db"));
 
-        // Create a modern Phase 1+ DB that already has mod_schema_version = 5 and all mod tables/columns
+        // Create a modern Phase 1+ DB that already has mod_schema_version and all mod tables/columns
         {
             let db = Database::open(&path).unwrap();
-            assert_eq!(read_user_version(db.conn()), 11);
+            assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
             assert_eq!(
                 current_mod_schema_version(db.conn()).unwrap(),
                 Some(LATEST_MOD_SCHEMA_VERSION)
             );
         }
 
-        // Simulate a future upstream upgrade bumping PRAGMA user_version to 12 or 16
+        // Simulate a future upstream upgrade bumping PRAGMA user_version to 15 or 16
         {
             let conn = Connection::open(&path).unwrap();
             conn.pragma_update(None, "user_version", future_version)
@@ -480,7 +504,7 @@ fn decoupled_mod_database_upgraded_to_future_upstream_v12_or_v16_is_never_downgr
         };
         assert!(
             err.contains(&format!(
-                "schema version {future_version} is newer than supported version 11"
+                "schema version {future_version} is newer than supported version {EXPECTED_UPSTREAM_SCHEMA_VERSION}"
             )),
             "unexpected error for v{future_version}: {err}"
         );
@@ -502,7 +526,7 @@ fn reopening_database_is_idempotent_for_both_schema_versions() {
     {
         let db = Database::open(&path).unwrap();
         db.add_subtitle(&make_subtitle("First open")).unwrap();
-        assert_eq!(read_user_version(db.conn()), 11);
+        assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
         assert_eq!(
             current_mod_schema_version(db.conn()).unwrap(),
             Some(LATEST_MOD_SCHEMA_VERSION)
@@ -511,7 +535,7 @@ fn reopening_database_is_idempotent_for_both_schema_versions() {
 
     for _ in 0..2 {
         let db = Database::open(&path).unwrap();
-        assert_eq!(read_user_version(db.conn()), 11);
+        assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
         assert_eq!(
             current_mod_schema_version(db.conn()).unwrap(),
             Some(LATEST_MOD_SCHEMA_VERSION)
@@ -531,7 +555,7 @@ fn open_read_only_skips_mod_migrations_and_supports_filtered_search() {
         let db = Database::open(&path).unwrap();
         db.add_subtitle(&make_subtitle("Hello readonly search"))
             .unwrap();
-        assert_eq!(read_user_version(db.conn()), 11);
+        assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
         assert_eq!(
             current_mod_schema_version(db.conn()).unwrap(),
             Some(LATEST_MOD_SCHEMA_VERSION)
@@ -581,7 +605,7 @@ fn open_read_only_skips_mod_migrations_and_supports_filtered_search() {
     let ro_v5 = Database::open_read_only(&path).unwrap();
     assert_eq!(current_mod_schema_version(ro_v5.conn()).unwrap(), Some(5));
     assert!(!table_exists(ro_v5.conn(), "mod_conversation_meta"));
-    assert_eq!(read_user_version(ro_v5.conn()), 11);
+    assert_eq!(read_user_version(ro_v5.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
 }
 
 #[test]
@@ -612,13 +636,13 @@ fn mod_v5_database_upgrades_to_v6_idempotently_without_touching_user_version() {
              UPDATE mod_schema_version SET version = 5 WHERE singleton = 1;",
         )
         .unwrap();
-        assert_eq!(read_user_version(&conn), 11);
+        assert_eq!(read_user_version(&conn), EXPECTED_UPSTREAM_SCHEMA_VERSION);
         assert_eq!(current_mod_schema_version(&conn).unwrap(), Some(5));
     }
 
     for _ in 0..2 {
         let db = Database::open(&path).unwrap();
-        assert_eq!(read_user_version(db.conn()), 11);
+        assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
         assert_eq!(
             current_mod_schema_version(db.conn()).unwrap(),
             Some(LATEST_MOD_SCHEMA_VERSION)
@@ -1419,7 +1443,7 @@ fn mod_v8_database_upgrades_to_v9_and_adds_missing_region_room_and_merge_columns
 
     for _ in 0..2 {
         let db = Database::open(&path).unwrap();
-        assert_eq!(read_user_version(db.conn()), 11);
+        assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
         assert_eq!(current_mod_schema_version(db.conn()).unwrap(), Some(9));
         assert!(column_exists(db.conn(), "mod_conversation_worlds", "region"));
         assert!(column_exists(

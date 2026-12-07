@@ -116,6 +116,23 @@ impl Default for Entry {
     }
 }
 
+#[cfg(any(windows, test))]
+fn has_indeterminate_stage(progress: &super::ocr_progress::ProgressView) -> bool {
+    progress.stages.iter().enumerate().any(|(index, stage)| {
+        if *stage != super::ocr_progress::Stage::Active {
+            return false;
+        }
+        if index == 2 {
+            progress
+                .translation_fraction
+                .filter(|&(_, total)| total > 0)
+                .is_none()
+        } else {
+            true
+        }
+    })
+}
+
 impl Entry {
     fn set_state(
         &mut self,
@@ -177,14 +194,14 @@ impl Entry {
         let animated = matches!(
             self.state.as_ref().map(|s| &s.view),
             Some(SurfaceView::OcrProgress {
-                progress: Some(_),
+                progress: Some(progress),
                 ..
-            })
+            }) if has_indeterminate_stage(progress)
         );
         animated
             && self
                 .last_anim_paint
-                .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(16))
+                .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(33))
     }
 
     #[cfg(not(windows))]
@@ -368,6 +385,10 @@ pub struct SurfaceRenderer {
 }
 
 impl SurfaceRenderer {
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
     pub fn new(surface: SurfaceId) -> Self {
         Self {
             surface,
@@ -525,6 +546,66 @@ impl SurfaceRenderer {
         #[cfg(windows)]
         let adapter_index = backend.surface_adapter_index()?;
 
+        #[cfg(windows)]
+        let (key, draw) = {
+            let mut inner = crate::vr_overlay::runtime::lock_unpoisoned(&hub.0);
+            let inner = &mut *inner;
+            let locale = &inner.locale;
+            let engine = inner.engine.get_or_insert_with(|| {
+                let mut engine = GpuUiEngine::new();
+                if !locale.is_empty() {
+                    let _ = engine.text.set_locale(locale);
+                }
+                engine
+            });
+            let entry = &mut inner.entries[self.surface.index()];
+            let Some(state) = entry.state.as_ref() else {
+                return Ok(false);
+            };
+            let key = state.key;
+            let (layout, draw) = engine.render_surface(state, &mut entry.runtime, now);
+            let geometry_unchanged = entry.layout.as_ref().is_some_and(|prev| {
+                prev.key == layout.key
+                    && prev.regions == layout.regions
+                    && prev.panels == layout.panels
+                    && prev.menu_bounds == layout.menu_bounds
+                    && prev.unplaced == layout.unplaced
+                    && prev.page_count == layout.page_count
+                    && prev.capture_bounds == layout.capture_bounds
+            });
+            if !geometry_unchanged {
+                layout.validate(self.surface)?;
+            }
+            entry.layout = Some(Arc::new(layout));
+            entry.dirty = false;
+            entry.last_anim_paint = Some(now);
+            D3D11_PAINTER.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                let need_new = slot.as_ref().is_none_or(|(idx, _)| *idx != adapter_index);
+                if need_new {
+                    let painter =
+                        crate::vr_overlay::gpu_ui::painter_d3d11::D3d11Painter::new(adapter_index)?;
+                    *slot = Some((adapter_index, painter));
+                }
+                let (_, painter) = slot.as_mut().expect("painter initialized");
+                painter.sync_atlases(&engine.text.atlas);
+                Ok::<_, String>(())
+            })?;
+            (key, draw)
+        };
+
+        #[cfg(windows)]
+        let captured = {
+            let mut cap = capture.borrow_mut();
+            D3D11_PAINTER.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                let (_, painter) = slot.as_mut().expect("painter initialized");
+                let (shared_handle, _) = painter.render_synced(&mut cap.target, &draw)?;
+                Ok::<_, String>(frame::Captured { shared_handle })
+            })?
+        };
+
+        #[cfg(all(linux_vr, target_arch = "x86_64"))]
         let (key, captured) = {
             let mut inner = crate::vr_overlay::runtime::lock_unpoisoned(&hub.0);
             let inner = &mut *inner;
@@ -542,34 +623,21 @@ impl SurfaceRenderer {
             };
             let key = state.key;
             let (layout, draw) = engine.render_surface(state, &mut entry.runtime, now);
-            layout.validate(self.surface)?;
+            let geometry_unchanged = entry.layout.as_ref().is_some_and(|prev| {
+                prev.key == layout.key
+                    && prev.regions == layout.regions
+                    && prev.panels == layout.panels
+                    && prev.menu_bounds == layout.menu_bounds
+                    && prev.unplaced == layout.unplaced
+                    && prev.page_count == layout.page_count
+                    && prev.capture_bounds == layout.capture_bounds
+            });
+            if !geometry_unchanged {
+                layout.validate(self.surface)?;
+            }
             entry.layout = Some(Arc::new(layout));
             entry.dirty = false;
-            #[cfg(windows)]
-            {
-                entry.last_anim_paint = Some(now);
-            }
 
-            #[cfg(windows)]
-            let captured = {
-                let mut cap = capture.borrow_mut();
-                D3D11_PAINTER.with(|cell| {
-                    let mut slot = cell.borrow_mut();
-                    let need_new = slot.as_ref().is_none_or(|(idx, _)| *idx != adapter_index);
-                    if need_new {
-                        let painter = crate::vr_overlay::gpu_ui::painter_d3d11::D3d11Painter::new(
-                            adapter_index,
-                        )?;
-                        *slot = Some((adapter_index, painter));
-                    }
-                    let (_, painter) = slot.as_mut().expect("painter initialized");
-                    let (shared_handle, _) =
-                        painter.render(&mut cap.target, &engine.text.atlas, &draw)?;
-                    Ok::<_, String>(frame::Captured { shared_handle })
-                })?
-            };
-
-            #[cfg(all(linux_vr, target_arch = "x86_64"))]
             let captured = VULKAN_PAINTER.with(|cell| {
                 let mut slot = cell.borrow_mut();
                 if slot.is_none() {
@@ -657,25 +725,34 @@ pub(crate) fn render_ocr_result_direct(
     dark: bool,
     scene: &crate::vr_overlay::ocr_plane::OcrScene,
 ) -> Result<(SurfaceLayout, frame::Captured), String> {
-    let hub = app.state::<SurfaceHub>();
-    let mut inner = crate::vr_overlay::runtime::lock_unpoisoned(&hub.0);
-    let engine = inner.engine_mut();
-    let (layout, draw) = crate::vr_overlay::gpu_ui::views::passive::render_ocr_result(
-        &mut engine.text,
-        key,
-        dark,
-        scene,
-    );
-    layout.validate(SurfaceId::OcrResult)?;
+    let (layout, draw) = {
+        let hub = app.state::<SurfaceHub>();
+        let mut inner = crate::vr_overlay::runtime::lock_unpoisoned(&hub.0);
+        let engine = inner.engine_mut();
+        let (layout, draw) = crate::vr_overlay::gpu_ui::views::passive::render_ocr_result(
+            &mut engine.text,
+            key,
+            dark,
+            scene,
+        );
+        layout.validate(SurfaceId::OcrResult)?;
+        D3D11_PAINTER.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.as_ref().is_none_or(|(idx, _)| *idx != adapter_index) {
+                let painter =
+                    crate::vr_overlay::gpu_ui::painter_d3d11::D3d11Painter::new(adapter_index)?;
+                *slot = Some((adapter_index, painter));
+            }
+            let (_, painter) = slot.as_mut().expect("painter initialized");
+            painter.sync_atlases(&engine.text.atlas);
+            Ok::<_, String>(())
+        })?;
+        (layout, draw)
+    };
     let shared_handle = D3D11_PAINTER.with(|cell| {
         let mut slot = cell.borrow_mut();
-        if slot.as_ref().is_none_or(|(idx, _)| *idx != adapter_index) {
-            let painter =
-                crate::vr_overlay::gpu_ui::painter_d3d11::D3d11Painter::new(adapter_index)?;
-            *slot = Some((adapter_index, painter));
-        }
         let (_, painter) = slot.as_mut().expect("painter initialized");
-        let (shared_handle, _) = painter.render(&mut target.target, &engine.text.atlas, &draw)?;
+        let (shared_handle, _) = painter.render_synced(&mut target.target, &draw)?;
         Ok::<_, String>(shared_handle)
     })?;
     Ok((layout, frame::Captured { shared_handle }))
@@ -763,4 +840,85 @@ pub(crate) fn smoke(app: AppHandle, views: Vec<(SurfaceId, SurfaceView)>) {
         }
     }
     app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vr_overlay::ocr_progress::{ProgressLabels, ProgressTask, ProgressView, Stage};
+
+    fn sample_progress(
+        stages: [Stage; 4],
+        translation_fraction: Option<(usize, usize)>,
+    ) -> ProgressView {
+        ProgressView {
+            task: ProgressTask::Ocr,
+            scan_id: 1,
+            status: String::new(),
+            detail: String::new(),
+            elapsed_seconds: 0,
+            stages,
+            stage_labels: std::array::from_fn(|_| String::new()),
+            translation_fraction,
+        }
+    }
+
+    #[test]
+    fn indeterminate_stage_detection_ignores_completed_and_determinate_progress() {
+        let _ = ProgressLabels::default();
+        assert!(has_indeterminate_stage(&sample_progress(
+            [
+                Stage::Active,
+                Stage::Pending,
+                Stage::Pending,
+                Stage::Pending
+            ],
+            None,
+        )));
+        assert!(has_indeterminate_stage(&sample_progress(
+            [
+                Stage::Complete,
+                Stage::Complete,
+                Stage::Active,
+                Stage::Pending
+            ],
+            None,
+        )));
+        assert!(has_indeterminate_stage(&sample_progress(
+            [
+                Stage::Complete,
+                Stage::Complete,
+                Stage::Active,
+                Stage::Pending
+            ],
+            Some((0, 0)),
+        )));
+        assert!(!has_indeterminate_stage(&sample_progress(
+            [
+                Stage::Complete,
+                Stage::Complete,
+                Stage::Active,
+                Stage::Pending
+            ],
+            Some((2, 5)),
+        )));
+        assert!(!has_indeterminate_stage(&sample_progress(
+            [
+                Stage::Complete,
+                Stage::Complete,
+                Stage::Complete,
+                Stage::Complete
+            ],
+            None,
+        )));
+        assert!(!has_indeterminate_stage(&sample_progress(
+            [
+                Stage::Complete,
+                Stage::Failed,
+                Stage::Skipped,
+                Stage::Pending
+            ],
+            None,
+        )));
+    }
 }

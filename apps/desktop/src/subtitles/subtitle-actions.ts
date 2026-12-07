@@ -1,12 +1,43 @@
-import type { LearningAnalysis } from "../learning/types";
+import type {
+  FillBlankPrepareResponse,
+  LearningAnalysis,
+  LearningAnalysisSegment,
+  LearningTaskType,
+} from "../learning/types";
 import type { Subtitle } from "./types";
 
 export type SubtitleCopyMode = "original" | "translation" | "bilingual";
 
-export type SubtitleAnalysisOutcome =
-  | { status: "completed"; itemId: number; analysis: LearningAnalysis }
-  | { status: "opened"; itemId: number }
-  | { status: "failed"; itemId: number; error: string };
+export type SubtitleQuickAnalysis = {
+  key: string;
+  anchorSubtitleId: number | null;
+  sourceText: string;
+  itemId: number | null;
+  status: "analyzing" | "completed" | "error";
+  taskType: LearningTaskType;
+  analysis: LearningAnalysis | null;
+  error: string;
+  inlineSegments?: LearningAnalysisSegment[];
+  inlineBreakdownReady?: boolean;
+  alignment?: FillBlankPrepareResponse | null;
+  alignmentNativeText?: string | null;
+};
+
+export function mergeInlineBreakdownFields(
+  previous: SubtitleQuickAnalysis | undefined,
+  analysis: LearningAnalysis,
+  replaceInlineSegments = false,
+) {
+  const isBreakdown = analysis.task_type === "word_for_word_breakdown";
+  const keepPreviousBreakdown = !isBreakdown
+    && !replaceInlineSegments
+    && Boolean(previous?.inlineBreakdownReady)
+    && Boolean(previous?.inlineSegments?.length);
+  return {
+    inlineSegments: keepPreviousBreakdown ? previous!.inlineSegments : analysis.segments,
+    inlineBreakdownReady: isBreakdown || (keepPreviousBreakdown && Boolean(previous?.inlineBreakdownReady)),
+  };
+}
 
 export function subtitleCopyText(
   original: string,

@@ -24,6 +24,8 @@ mod prompt;
 
 pub use dispatcher::TranslationDispatcher;
 pub(crate) use local_models::LocalTranslationModels;
+#[cfg(test)]
+pub(crate) use local_models::official_asset_urls as plamo_official_asset_urls;
 pub(crate) use plamo::{
     MODEL_ID, MODEL_REVISION, PROMPT_VERSION, SUPPORTED_LANGUAGE_CODES,
     build_prompt_with_room_context as build_plamo_prompt_with_room_context,
@@ -97,6 +99,14 @@ impl TranslationService {
             local.runtime.stop().await?;
         }
         crate::mod_ext::translation::stop_capture_runtime(self.mod_backends.as_ref()).await
+    }
+
+    pub(crate) fn with_local_llama(
+        mut self,
+        local_llama: Arc<crate::llm::local_runtime::LocalLlamaRuntime>,
+    ) -> Self {
+        self.llm = LlmClient::with_local_llama(self.http.clone(), local_llama);
+        self
     }
 
     pub(crate) fn ocr_glossary_text(&self, prompt: &TranslationPromptConfig) -> String {
@@ -272,11 +282,26 @@ impl TranslationService {
             self.resolve_remote_profile(target_config, profiles).await?;
         match adapter {
             ServiceAdapter::DeepLTextTranslation => {
-                deepl::translate(&self.http, profile, &api_key, text, source_language, target).await
+                deepl::translate(
+                    &self.http,
+                    profile.as_ref(),
+                    &api_key,
+                    text,
+                    source_language,
+                    target,
+                )
+                .await
             }
             ServiceAdapter::MicrosoftTextTranslation => {
-                microsoft::translate(&self.http, profile, &api_key, text, source_language, target)
-                    .await
+                microsoft::translate(
+                    &self.http,
+                    profile.as_ref(),
+                    &api_key,
+                    text,
+                    source_language,
+                    target,
+                )
+                .await
             }
             adapter
                 if crate::mod_ext::translation::is_qwen_mt_adapter(
@@ -288,7 +313,7 @@ impl TranslationService {
                     &self.http,
                     self.glossary.as_ref(),
                     prompt,
-                    profile,
+                    profile.as_ref(),
                     &api_key,
                     &target_config.model,
                     text,
@@ -300,10 +325,11 @@ impl TranslationService {
             }
             ServiceAdapter::OpenAiResponses
             | ServiceAdapter::OpenAiChatCompletions { .. }
+            | ServiceAdapter::ManagedLlamaChatCompletions
             | ServiceAdapter::AlibabaChatCompletions
             | ServiceAdapter::GeminiGenerateContent => {
                 self.llm(
-                    profile,
+                    profile.as_ref(),
                     &api_key,
                     &target_config.model,
                     target_config.thinking_enabled,
@@ -341,11 +367,11 @@ impl TranslationService {
         let Some(profile_id) = target_config.profile_id.as_deref() else {
             return false;
         };
-        let Some(profile) = profiles.iter().find(|profile| profile.id == profile_id) else {
+        let Some(profile) = providers::find_profile(profiles, profile_id) else {
             return false;
         };
         let Ok(resolved) =
-            providers::resolve_profile_capability(profile, CAPABILITY_TEXT_TRANSLATION)
+            providers::resolve_profile_capability(profile.as_ref(), CAPABILITY_TEXT_TRANSLATION)
         else {
             return false;
         };
@@ -359,6 +385,7 @@ impl TranslationService {
             resolved.service.adapter,
             ServiceAdapter::OpenAiResponses
                 | ServiceAdapter::OpenAiChatCompletions { .. }
+                | ServiceAdapter::ManagedLlamaChatCompletions
                 | ServiceAdapter::AlibabaChatCompletions
                 | ServiceAdapter::GeminiGenerateContent
         )
@@ -388,6 +415,7 @@ impl TranslationService {
             adapter,
             ServiceAdapter::OpenAiResponses
                 | ServiceAdapter::OpenAiChatCompletions { .. }
+                | ServiceAdapter::ManagedLlamaChatCompletions
                 | ServiceAdapter::AlibabaChatCompletions
                 | ServiceAdapter::GeminiGenerateContent
         ) {
@@ -427,7 +455,7 @@ Return ONLY a valid JSON array of translated strings in the exact same order and
         let raw = self
             .llm
             .generate_for_capability(
-                profile,
+                profile.as_ref(),
                 &api_key,
                 CAPABILITY_TEXT_TRANSLATION,
                 LlmRequest {
@@ -460,7 +488,7 @@ Return ONLY a valid JSON array of translated strings in the exact same order and
         &self,
         target_config: &TranslationTargetConfig,
         profiles: &'a [ApiProfile],
-    ) -> Result<(&'a ApiProfile, String, ServiceAdapter), TranslationError> {
+    ) -> Result<(std::borrow::Cow<'a, ApiProfile>, String, ServiceAdapter), TranslationError> {
         let target = &target_config.target_language;
         let profile_id = target_config.profile_id.as_deref().ok_or_else(|| {
             error(
@@ -469,17 +497,14 @@ Return ONLY a valid JSON array of translated strings in the exact same order and
                 false,
             )
         })?;
-        let profile = profiles
-            .iter()
-            .find(|profile| profile.id == profile_id)
-            .ok_or_else(|| {
-                error(
-                    "translation.not_configured",
-                    "The selected translation API profile does not exist",
-                    false,
-                )
-            })?;
-        if !providers::supports_translation_language(profile, target) {
+        let profile = providers::find_profile(profiles, profile_id).ok_or_else(|| {
+            error(
+                "translation.not_configured",
+                "The selected translation API profile does not exist",
+                false,
+            )
+        })?;
+        if !providers::supports_translation_language(profile.as_ref(), target) {
             return Err(error(
                 "translation.invalid_target_language",
                 format!(
@@ -502,8 +527,9 @@ Return ONLY a valid JSON array of translated strings in the exact same order and
         } else {
             String::new()
         };
-        let resolved = providers::resolve_profile_capability(profile, CAPABILITY_TEXT_TRANSLATION)
-            .map_err(|detail| error("translation.unsupported_provider", detail, false))?;
+        let resolved =
+            providers::resolve_profile_capability(profile.as_ref(), CAPABILITY_TEXT_TRANSLATION)
+                .map_err(|detail| error("translation.unsupported_provider", detail, false))?;
         Ok((profile, api_key, resolved.service.adapter))
     }
 
@@ -712,24 +738,43 @@ fn parse_batch_translations(raw: &str, expected: usize) -> Option<Vec<String>> {
 }
 
 pub fn same_translation_language(source: &str, target: &str) -> bool {
-    let source = canonical_translation_language(source);
-    let target = canonical_translation_language(target);
-    if source == target {
-        return true;
+    let (source_base, source_variant) = canonical_translation_language(source);
+    let (target_base, target_variant) = canonical_translation_language(target);
+    if source_base.is_empty() || source_base != target_base {
+        return false;
     }
-    if !target.contains('-') {
-        return source.split('-').next() == Some(target.as_str());
+    match (source_variant, target_variant) {
+        (Some(source), Some(target)) => source == target,
+        _ => true,
     }
-    false
 }
 
-fn canonical_translation_language(language: &str) -> String {
-    let language = language.replace('_', "-").to_ascii_lowercase();
-    match language.as_str() {
-        "zh-cn" | "zh-sg" | "zh-hans" => "zh-hans".into(),
-        "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant" => "zh-hant".into(),
-        _ => language,
-    }
+fn canonical_translation_language(language: &str) -> (String, Option<String>) {
+    let normalized = language.trim().replace('_', "-").to_ascii_lowercase();
+    let mut parts = normalized.split('-').filter(|part| !part.is_empty());
+    let Some(raw_base) = parts.next() else {
+        return (String::new(), None);
+    };
+    let base = match raw_base {
+        "cmn" => "zh",
+        "tl" => "fil",
+        "in" => "id",
+        "iw" => "he",
+        other => other,
+    };
+    let subtags: Vec<&str> = parts.collect();
+    let variant = if base == "zh" {
+        subtags.iter().find_map(|tag| match *tag {
+            "hans" | "cn" | "sg" => Some("hans".to_owned()),
+            "hant" | "tw" | "hk" | "mo" => Some("hant".to_owned()),
+            _ => None,
+        })
+    } else if subtags.is_empty() {
+        None
+    } else {
+        Some(subtags.join("-"))
+    };
+    (base.to_owned(), variant)
 }
 
 pub(crate) fn error(
@@ -881,38 +926,46 @@ mod tests {
     #[test]
     fn compares_language_codes_by_script_and_base_language() {
         assert!(same_translation_language("zh", "zh"));
-        assert!(!same_translation_language("zh", "zh-Hans"));
+        assert!(same_translation_language("zh", "zh-Hans"));
+        assert!(same_translation_language("zh", "zh-Hant"));
+        assert!(same_translation_language("cmn-Hans-CN", "zh-Hans"));
         assert!(same_translation_language("zh_SG", "zh-Hans"));
-        assert!(!same_translation_language("zh", "zh-Hant"));
         assert!(same_translation_language("zh-CN", "zh-Hans"));
         assert!(same_translation_language("zh-HK", "zh-Hant"));
-        assert!(!same_translation_language("ja", "en"));
+        assert!(same_translation_language("yue", "yue-Hant"));
+        assert!(same_translation_language("pt", "pt-BR"));
+        assert!(same_translation_language("tl", "fil"));
         assert!(same_translation_language("en-US", "en"));
+        assert!(!same_translation_language("zh-Hans", "zh-Hant"));
+        assert!(!same_translation_language("zh-CN", "zh-Hant"));
+        assert!(!same_translation_language("ja", "en"));
         assert!(!same_translation_language("en-US", "en-GB"));
         assert!(!same_translation_language("pt-BR", "pt-PT"));
     }
 
     #[tokio::test]
     async fn matching_languages_do_not_require_a_translation_profile() {
-        let result = TranslationService::new()
-            .unwrap()
-            .translate(
-                &TranslationTargetConfig::new("zh-Hans"),
-                &TranslationPromptConfig::default(),
-                &[],
-                "你好",
-                Some("zh-CN"),
-                &[],
-            )
-            .await
-            .unwrap();
+        for source in ["zh", "zh-CN"] {
+            let result = TranslationService::new()
+                .unwrap()
+                .translate(
+                    &TranslationTargetConfig::new("zh-Hans"),
+                    &TranslationPromptConfig::default(),
+                    &[],
+                    "你好",
+                    Some(source),
+                    &[],
+                )
+                .await
+                .unwrap();
 
-        assert_eq!(result.text, "你好");
-        assert_eq!(result.provider, "local");
+            assert_eq!(result.text, "你好");
+            assert_eq!(result.provider, "local");
+        }
     }
 
     #[tokio::test]
-    async fn ambiguous_chinese_source_does_not_skip_an_explicit_script_target() {
+    async fn explicit_chinese_script_mismatch_still_requires_a_translation_profile() {
         let error = TranslationService::new()
             .unwrap()
             .translate(
@@ -920,7 +973,7 @@ mod tests {
                 &TranslationPromptConfig::default(),
                 &[],
                 "漢字",
-                Some("zh"),
+                Some("zh-Hant"),
                 &[],
             )
             .await

@@ -12,6 +12,7 @@
       "credentials_unavailable": "当前平台尚未实现安全凭据存储。可使用现有环境变量方式，不会将密钥明文保存。",
       "qwen_unavailable": "当前平台的托管 Qwen 运行组件不可用或尚未运行，可显式选择云端识别。",
       "local_translation_unavailable": "当前平台的 PLaMo 本地翻译不可用或尚未运行。已保存的模型绑定会保留，需要时请显式选择云端配置。",
+      "local_llama_unavailable": "当前平台不支持自定义本地 GGUF 模型。已保存的模型绑定会保留，需要时请显式选择云端配置。",
       "network_capture_unsupported": "当前平台不支持实验性分玩家音轨和 Chatbox 网络接收；OSC Chatbox 发送独立可用。",
       "network_helper_missing": "系统网络采集授权不可用。启用分玩家音轨或 Chatbox 网络接收前，请先通过系统安装包（如 .deb / .rpm）安装 VRCS 与 polkit 策略。",
       "windows_only": "此选项仅在 Windows 上可用。",
@@ -460,8 +461,8 @@
         "copySelectedBilingual": "复制所选双语内容",
         "copySuccess": "已复制",
         "copyFailed": "复制失败",
-        "analyze": "AI 句型分析",
-        "reanalyze": "重新进行 AI 句型分析",
+        "analyze": "句型分析",
+        "reanalyze": "重新进行句型分析",
         "analyzeSelected": "AI 分析所选内容",
         "reanalyzeSelected": "重新分析所选内容",
         "analyzing": "正在进行 AI 分析…",
@@ -470,9 +471,11 @@
         "openLearning": "打开学习项目",
         "addSelectedLearning": "将所选内容加入学习",
         "clearSelection": "清除选择",
-        "quickAnalysisTitle": "AI 句型分析",
+        "quickAnalysisTitle": "句型分析",
         "closeAnalysis": "关闭分析结果",
-        "openFullAnalysis": "在学习工作台中查看完整分析"
+        "openFullAnalysis": "在学习工作台中查看完整分析",
+        "sendWordsToAnki": "发送到 Anki ({{count}})",
+        "sentWordsToAnki": "已发送 {{count}} 张词卡到 Anki"
       }
     },
     "learning": {
@@ -561,6 +564,7 @@
         "moreDefinitions": "更多词典释义",
         "saveWorkingText": "保存修改",
         "sourceTranslation": "收集时译文",
+        "swapWithTranslation": "改学译文侧",
         "dictionarySnapshot": "词典释义",
         "views": "项目视图",
         "study": "研读",
@@ -578,8 +582,8 @@
         "configureHint": "设置 AI 后即可分析，当前仍可阅读内容和制作卡片。",
         "openSettings": "前往模型设置",
         "explanationLanguage": "解释语言",
-        "speaking": "原句语言",
-        "speakingHint": "用于术语、加粗句段与例句原文。",
+        "speaking": "学习语言",
+        "speakingHint": "用于匹配双语学习方向、术语与例句。",
         "autoSpeaking": "自动",
         "autoDetectedSpeaking": "{{language}}（自动识别）",
         "explainIn": "解释语言",
@@ -663,6 +667,7 @@
           "random": "随机选词",
           "clear": "清空",
           "shuffleChoices": "打乱选项",
+          "swapSides": "对调两侧",
           "choices": "选项数量",
           "choiceCountOption": "{{count}} 项",
           "includeNativeOnFront": "正面显示母语译文",
@@ -1332,6 +1337,9 @@
         "themeDescription": "跟随系统外观，或单独指定 VRCS 使用的主题。",
         "themeLight": "浅色",
         "themeDark": "深色",
+        "timeFormat": "时间格式",
+        "timeFormat12h": "12 小时制",
+        "timeFormat24h": "24 小时制",
         "reduceMotion": "减少动画效果",
         "interfaceScale": "界面大小",
         "transcriptionStartBehavior": "开始转写时",
@@ -1736,7 +1744,7 @@
         "quotaGuide": "查看额度说明",
         "managedQwenSource": "本地 Qwen ASR",
         "qwenModels": "Qwen ASR 模型包",
-        "qwenRuntimeComponents": "Qwen 运行组件",
+        "qwenRuntimeComponents": "llama.cpp 运行组件",
         "qwenRuntimeMissing": "下载运行组件后即可使用本地 Qwen 识别。",
         "qwenRuntimeUpdateAvailable": "检测到 llama.cpp 运行时版本更新（{{current}} → {{next}}），请更新以替换旧版本。",
         "qwenRuntimeUpToDate": "llama.cpp 运行时 {{version}} 已安装且为最新版本。",
@@ -2148,7 +2156,91 @@
         "conversationTitles": "总结标题",
         "learningAi": "学习 AI",
         "visionQuestions": "视觉提问",
-        "ocrVision": "截图视觉识别"
+        "ocrVision": "截图视觉识别",
+        "backends": {
+          "cloud": "云端 API",
+          "local": "本地模型"
+        },
+        "localModel": "本地模型",
+        "selectLocalModel": "选择本地 GGUF 模型",
+        "noLocalModels": "请先在「本地模型」中导入支持该能力的 GGUF 模型。",
+        "noLocalVisionModels": "请先在「本地模型」中导入已关联视觉投影（mmproj）的 GGUF 模型。"
+      },
+      "localLlama": {
+        "title": "自定义本地模型 (GGUF)",
+        "runtimeSectionTitle": "llama.cpp 运行组件",
+        "runtimeChecking": "正在检查 llama.cpp 运行组件…",
+        "runtimeSharedMissing": "Qwen ASR、PLaMo 本地翻译与自定义 GGUF 模型共用的 llama.cpp 运行组件，下载后即可运行。",
+        "importButton": "导入 GGUF",
+        "checking": "正在检查自定义本地模型…",
+        "unload": "卸载模型",
+        "emptyTitle": "尚未导入自定义 GGUF 模型",
+        "emptyDescription": "原地引用本地 .gguf 文件，即可通过 llama.cpp 用于通用文本、翻译或视觉理解任务。",
+        "runtimeTitle": "llama.cpp 运行组件",
+        "runtimeMissing": "尚未安装共享 llama.cpp 运行组件，请先下载后再运行自定义 GGUF 模型。",
+        "runtimeUpdate": "当前版本需要更新的共享 llama.cpp 运行组件，请更新后继续使用自定义 GGUF 模型。",
+        "loadingBadge": "加载中",
+        "mmprojBadge": "视觉投影 (mmproj)",
+        "mmprojRequiredHint": "请在上方关联 mmproj GGUF 文件后启用图像理解能力。",
+        "missingBadge": "文件缺失",
+        "testAction": "测试模型",
+        "loadAction": "加载模型",
+        "testSuccess": "已在 {{device}} 响应（{{ms}} ms）：{{output}}",
+        "deleteTitle": "移除自定义本地模型",
+        "confirmDelete": "从 VRCS 中移除“{{name}}”？磁盘上的本地 GGUF 文件不会被删除。",
+        "importTitle": "导入 GGUF 模型",
+        "editTitle": "编辑 GGUF 模型",
+        "referenceNote": "VRCS 仅原地引用你的 .gguf 文件，不会复制模型。请保持原路径文件可访问。",
+        "modelFile": "模型 GGUF 文件",
+        "modelFilePlaceholder": ".gguf 文件路径（多卷模型请选择首个分片）",
+        "browse": "浏览…",
+        "inspect": "解析元信息",
+        "shardCount": "{{count}} 个分片",
+        "maxContext": "最大上下文 {{tokens}}",
+        "missingChatTemplate": "GGUF 元信息中未找到 chat_template，模型输出效果可能受默认模板影响。",
+        "displayName": "显示名称",
+        "displayNamePlaceholder": "在模型分配中显示的名称",
+        "mmprojFile": "视觉投影文件（mmproj，可选）",
+        "mmprojPlaceholder": "用于图像理解的 mmproj*.gguf 路径",
+        "clearMmproj": "清除 mmproj 路径",
+        "capabilities": "模型能力",
+        "advancedOptions": "高级运行参数",
+        "importAction": "导入",
+        "devices": {
+          "auto": "自动（优先 GPU）",
+          "gpu": "GPU (Vulkan)",
+          "cpu": "CPU"
+        },
+        "options": {
+          "device": "运行设备",
+          "gpuLayers": "GPU 层数（-1 = 全部）",
+          "ctxSize": "上下文长度",
+          "parallel": "并发槽位",
+          "reasoningFormat": "推理标签格式",
+          "reasoningNone": "关闭",
+          "timeoutSeconds": "请求超时（秒）",
+          "idleUnloadSeconds": "空闲自动卸载（秒，0 = 不卸载）",
+          "jinja": "启用 Jinja 对话模板",
+          "jinjaDescription": "用于支持 GGUF 内嵌的 Jinja 对话模板与工具调用格式。"
+        },
+        "validation": {
+          "modelRequired": "请先选择 .gguf 模型文件。"
+        }
+      },
+      "localGpu": {
+        "title": "本地推理 GPU 选择",
+        "defaultDevice": "本地模型默认 GPU",
+        "targetGpu": "目标 GPU",
+        "followGlobal": "跟随本地模型默认 GPU",
+        "activeDevice": "当前实际运行设备：{{device}}",
+        "options": {
+          "auto": "自动选择"
+        },
+        "kinds": {
+          "integrated": "集成显卡",
+          "discrete": "独立显卡",
+          "other": "GPU"
+        }
       }
     },
     "onboarding": {
@@ -2313,6 +2405,13 @@
       "apiProfiles": {
         "operation": "API 配置操作失败。",
         "models": "无法获取此 API 配置的模型列表，可手动填写模型名。"
+      },
+      "localLlama": {
+        "loadFailed": "无法加载自定义本地 GGUF 模型列表。",
+        "inspectFailed": "无法解析所选 GGUF 文件。",
+        "saveFailed": "无法保存自定义本地模型配置。",
+        "runtimeFailed": "本地 llama.cpp 模型操作失败。",
+        "deleteFailed": "无法移除自定义本地模型。"
       },
       "translation": {
         "failed": "翻译失败。",

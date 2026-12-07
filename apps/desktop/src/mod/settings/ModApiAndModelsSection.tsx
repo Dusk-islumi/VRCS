@@ -224,6 +224,7 @@ export function ModApiAndModelsSection({
                   saveState={saveState}
                   models={asrModels}
                   actions={asrActions}
+                  applySettings={applySettings}
                 />
               </div>
             )}

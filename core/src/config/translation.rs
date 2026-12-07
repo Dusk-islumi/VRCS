@@ -118,12 +118,15 @@ pub struct TranslationPromptConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct LocalTranslationConfig {
     pub device: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_device: Option<String>,
 }
 
 impl Default for LocalTranslationConfig {
     fn default() -> Self {
         Self {
             device: "cpu".into(),
+            gpu_device: None,
         }
     }
 }
