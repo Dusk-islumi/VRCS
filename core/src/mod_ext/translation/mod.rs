@@ -26,7 +26,9 @@ pub(crate) use hy_mt::{
     HY_MT_MODEL_ID, HyMtRuntime, build_prompt as build_hy_mt_prompt,
     supports_language as hy_mt_supports_language,
 };
-pub(crate) use opus_mt::{OPUS_MT_MODEL_ID, opus_mt_supports_language};
+pub(crate) use opus_mt::{
+    NLLB_MT_MODEL_ID, OPUS_MT_MODEL_ID, opus_mt_only_supports_target, opus_mt_supports_language,
+};
 
 #[derive(Clone)]
 pub(crate) struct ModTranslationBackends {

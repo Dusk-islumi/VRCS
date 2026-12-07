@@ -8,9 +8,10 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::conversation_titles;
-use crate::mod_ext::db::conversations::VrchatRoomSyncOutcome;
+use crate::mod_ext::db::conversations::{RoomSyncOptions, VrchatRoomSyncOutcome};
 use crate::mod_ext::db::subtitles::{AUDIO_RETENTION_DAYS, delete_unreferenced_audio_files};
 use crate::mod_ext::room_format::DetectedVrchatRoom;
+use crate::mod_ext::segments;
 use crate::mod_ext::summary;
 use crate::server::{self, AppState, ServiceContext};
 
@@ -27,17 +28,39 @@ pub(crate) async fn maybe_rotate_conversation_for_world(
     let Some(room) = room else {
         return;
     };
-    let auto_generate_title = {
+    let ai_title_configured = {
         let config = state.config.config.read().expect("config lock");
         config.conversation_titles.auto_generate
             && conversation_titles::configuration(&config).is_some()
     };
+    let capture_active = state
+        .capture
+        .capture_requested
+        .load(std::sync::atomic::Ordering::SeqCst)
+        || state
+            .capture
+            .network_capture_requested
+            .load(std::sync::atomic::Ordering::SeqCst);
     let catalog_tx = state.content.conversation_catalog_tx.clone();
     let result = server::db_call(Arc::clone(&state.content.db), move |db| {
-        if !db.speaker_settings()?.auto_new_conversation {
+        let speaker_settings = db.speaker_settings()?;
+        let mod_settings = db.mod_conversation_settings()?;
+        let rotate_on_change =
+            speaker_settings.auto_new_conversation && mod_settings.title_display_mode == "world";
+        if !rotate_on_change && !capture_active {
             return Ok(None);
         }
-        let outcome = db.sync_active_conversation_for_vrchat_room(&room, auto_generate_title)?;
+        let auto_generate_title =
+            mod_settings.title_display_mode == "ai" && ai_title_configured;
+        let outcome = db.sync_active_conversation_for_vrchat_room_with_options(
+            &room,
+            RoomSyncOptions {
+                auto_generate_title,
+                rotate_on_change,
+                title_display_mode: mod_settings.title_display_mode,
+                world_title_parts: mod_settings.world_title_parts,
+            },
+        )?;
         Ok(Some(outcome))
     })
     .await;
@@ -61,7 +84,11 @@ pub(crate) async fn maybe_rotate_conversation_for_world(
             if let Some(job) = title_job {
                 conversation_titles::spawn(service.clone(), job, true);
             }
-            summary::maybe_spawn_auto_summary_for_conversation(service, archived_conversation_id);
+            summary::maybe_spawn_auto_summary_for_conversation(
+                service.clone(),
+                archived_conversation_id.clone(),
+            );
+            segments::maybe_spawn_auto_for_conversation(service, archived_conversation_id);
         }
         Ok(None) => {}
         Err(error) => {

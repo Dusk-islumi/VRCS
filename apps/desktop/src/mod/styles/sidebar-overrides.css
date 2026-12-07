@@ -51,14 +51,121 @@
   }
 }
 
-/* D07 collapsible time group headers */
-.conversation-group.is-collapsed + .conversation-group {
+/* D07 collapsible time group headers + multi-select controls */
+.conversation-group + .conversation-group {
   margin-top: 10px;
 }
-.conversation-group > h2.mod-conversation-group-heading {
-  margin: 0 4px 6px;
+.conversation-group.is-collapsed + .conversation-group {
+  margin-top: 8px;
+}
+.mod-conversation-group-header-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 4px 4px;
+  min-width: 0;
+}
+.mod-conversation-group-header-row > h2.mod-conversation-group-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
   padding: 0;
   overflow: visible;
+}
+.mod-sidebar-multiselect-trigger {
+  display: inline-grid;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-quiet);
+  background: transparent;
+  cursor: pointer;
+  transition: color 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out;
+}
+.mod-sidebar-multiselect-trigger:hover {
+  color: var(--text);
+  background: var(--surface-subtle);
+}
+.mod-sidebar-multiselect-trigger.active {
+  color: var(--primary-ink);
+  border-color: color-mix(in srgb, var(--primary) 34%, transparent);
+  background: var(--primary-softer);
+}
+.mod-sidebar-checkbox {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.mod-group-checkbox {
+  margin-left: 4px;
+}
+.mod-row-checkbox {
+  margin-left: 6px;
+}
+.mod-conversation-row-wrap.is-selecting {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-md);
+}
+.mod-conversation-row-wrap.is-selecting > .conversation-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.mod-conversation-row-wrap.is-selecting.is-checked {
+  background: var(--primary-softer);
+}
+
+/* 2-row bulk action footer in multi-select mode */
+.mod-sidebar-bulk-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mod-sidebar-bulk-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mod-sidebar-bulk-btn {
+  display: inline-flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 30px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.mod-sidebar-bulk-btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mod-sidebar-bulk-exit {
+  display: inline-grid;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  place-items: center;
+  padding: 0;
+}
+.mod-sidebar-bulk-delete:not(:disabled) {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 34%, transparent);
+}
+.mod-sidebar-bulk-delete:not(:disabled):hover {
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+  border-color: var(--error);
 }
 .mod-conversation-group-toggle {
   display: flex;

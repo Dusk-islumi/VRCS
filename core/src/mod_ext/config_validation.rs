@@ -3,7 +3,8 @@
 use crate::config::{TranslationBackend, TranslationTargetConfig};
 use crate::mod_ext::config::{LocalStreamingAsrConfig, is_supported_local_streaming_engine};
 use crate::mod_ext::translation::{
-    HY_MT_MODEL_ID, OPUS_MT_MODEL_ID, hy_mt_supports_language, opus_mt_supports_language,
+    HY_MT_MODEL_ID, NLLB_MT_MODEL_ID, OPUS_MT_MODEL_ID, hy_mt_supports_language,
+    opus_mt_only_supports_target, opus_mt_supports_language,
 };
 
 pub(crate) fn validate_mod_model_defaults(
@@ -18,9 +19,9 @@ pub(crate) fn validate_mod_model_defaults(
                     .into(),
             );
         }
-        if model != OPUS_MT_MODEL_ID {
+        if model != OPUS_MT_MODEL_ID && model != NLLB_MT_MODEL_ID {
             return Err(format!(
-                "model_defaults.translation.model must be {OPUS_MT_MODEL_ID}"
+                "model_defaults.translation.model must be {OPUS_MT_MODEL_ID} or {NLLB_MT_MODEL_ID}"
             ));
         }
     }
@@ -65,18 +66,23 @@ pub(crate) fn validate_mod_translation_target(
                 target.target_language
             ));
         }
-        if target.model != OPUS_MT_MODEL_ID {
+        if target.model != OPUS_MT_MODEL_ID && target.model != NLLB_MT_MODEL_ID {
             return Err(format!(
-                "The local OPUS-MT translation model must be {OPUS_MT_MODEL_ID}"
+                "The local fast translation model must be {OPUS_MT_MODEL_ID} or {NLLB_MT_MODEL_ID}"
             ));
         }
         if target.thinking_enabled || target.reasoning_control.is_some() {
             return Err("Local OPUS-MT translation does not support reasoning controls".into());
         }
-        if !opus_mt_supports_language(&target.target_language) {
+        let supported = if target.model == OPUS_MT_MODEL_ID {
+            opus_mt_only_supports_target(&target.target_language)
+        } else {
+            opus_mt_supports_language(&target.target_language)
+        };
+        if !supported {
             return Err(format!(
-                "Local fast MT (OPUS-MT / NLLB-200) does not support target language: {}",
-                target.target_language
+                "Local fast MT ({}) does not support target language: {}",
+                target.model, target.target_language
             ));
         }
         return Ok(true);
@@ -107,9 +113,18 @@ pub(crate) fn validate_mod_translation_target(
     Ok(false)
 }
 
-pub(crate) fn expected_mod_local_model(backend: TranslationBackend) -> Option<&'static str> {
+pub(crate) fn expected_mod_local_model(
+    backend: TranslationBackend,
+    requested_model: &str,
+) -> Option<&'static str> {
     match backend {
-        TranslationBackend::OpusMtLocal => Some(OPUS_MT_MODEL_ID),
+        TranslationBackend::OpusMtLocal => {
+            if requested_model == NLLB_MT_MODEL_ID {
+                Some(NLLB_MT_MODEL_ID)
+            } else {
+                Some(OPUS_MT_MODEL_ID)
+            }
+        }
         TranslationBackend::HyMtLocal => Some(HY_MT_MODEL_ID),
         _ => None,
     }

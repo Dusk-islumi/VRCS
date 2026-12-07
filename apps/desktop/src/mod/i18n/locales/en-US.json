@@ -155,6 +155,7 @@
   "conversations": {
     "startNew": "New chat",
     "timeGroups": {
+      "pinned": "Pinned",
       "today": "Today",
       "last7Days": "Last 7 days",
       "last30Days": "Last 30 days",
@@ -175,21 +176,21 @@
   "settings": {
     "translation": {
       "backends": {
-        "opus_mt_local": "Local Fast CPU (OPUS+NLLB)",
-        "hy_mt_local": "Local HY-MT1.5 (1.8B)"
+        "opus_mt_local": "Local Fast CPU (OPUS / NLLB)",
+        "hy_mt_local": "Local model (Retired)"
       },
-      "opusHybridDraft": "Zero-VRAM Multilingual Hybrid Fast Draft (OPUS-MT + NLLB-200)",
-      "opusHybridDraftHint": "100% pure CPU (0 VRAM): routes English live drafts through OPUS-MT (~26ms) and Japanese/Korean/German/Russian/Chinese live drafts through NLLB-200 (~60–120ms), then seamlessly refines with your cloud model on sentence finalization.",
-      "opusLocalModelNote": "Pure CPU 0-VRAM router: EN→ZH via OPUS-MT (~26ms) and JA/KO/DE/RU/FR/ES↔ZH via NLLB-200 INT8 (~60–120ms), zero API cost.",
-      "hyMtLocalModelNote": "Tencent HY-MT1.5-1.8B (GGUF Q4_K_M · pure CPU 0 VRAM), 33-language high-accuracy translation (JA↔ZH, EN↔ZH, ZH→EN/JA). Download on demand in Local Models.",
-      "opusMtMicRouteHint": "Local fast router uses OPUS-MT for EN→ZH and NLLB-200 for JA/multilingual↔ZH (0 VRAM). Download NLLB-200 above or switch to Cloud / Tencent HY-MT1.5-1.8B for Chinese→EN/JA."
+      "opusHybridDraft": "Zero-VRAM Multilingual Fast Draft (OPUS-MT + NLLB-200)",
+      "opusHybridDraftHint": "100% pure CPU (0 VRAM): routes English live drafts through OPUS-MT and Japanese/Korean/German/Russian/Chinese live drafts through NLLB-200, then seamlessly refines with your default translation model on sentence finalization.",
+      "opusLocalModelNote": "Pure CPU 0-VRAM router: EN→ZH via OPUS-MT and JA/KO/DE/RU/FR/ES↔ZH via NLLB-200 INT8, zero API cost.",
+      "hyMtLocalModelNote": "Removed from the built-in catalog. Use PLaMo 3 0.8B, OPUS-MT, NLLB-200, or a cloud model instead.",
+      "opusMtMicRouteHint": "Local fast router uses OPUS-MT for EN→ZH and NLLB-200 for JA/multilingual↔ZH (0 VRAM). Download NLLB-200 in Local Models or switch to PLaMo 3 0.8B / Cloud."
     },
     "recognition": {
-      "localStreamingSource": "Local Streaming ASR (SenseVoice / Fun-ASR / Parakeet / Moonshine)",
+      "localStreamingSource": "Local Streaming ASR (SenseVoice / Fun-ASR / Moonshine)",
       "localStreamingModel": "Local Streaming Model",
       "localStreamingStatusTitle": "Model Status & Language Policy",
       "localStreamingThreads": "CPU Inference Threads",
-      "localStreamingModelsTitle": "Local Streaming ASR & OPUS-MT Models",
+      "localStreamingModelsTitle": "Local Streaming ASR Models",
       "moonshineManualLanguageHint": "Tip: Moonshine v2 Medium requires manually selecting the active language (EN / JA / ZH) above for best accuracy.",
       "autoLanguageHint": "Supports automatic EN / JA / ZH / KO language detection without manual switching (or lock a specific language above).",
       "micAsrTitle": "Independent Mic ASR (Chinese)",
@@ -263,11 +264,33 @@
   },
   "modConversations": {
     "startBehaviorNote": "When auto-splitting by world is on, this only applies when VRChat is not detected.",
+    "jumpToBottom": "Jump to bottom",
     "hover": {
       "summaryLabel": "Overview summary",
       "noSummary": "No overview summary yet",
+      "worldsLabel": "Visited worlds",
+      "emptyWorldTooltip": "No subtitles in this world (merged into this session)",
       "speakersLabel": "Speakers",
       "noSpeakers": "No identified speakers yet"
+    },
+    "pin": {
+      "pin": "Pin conversation",
+      "unpin": "Unpin conversation"
+    },
+    "multiSelect": {
+      "enter": "Select conversations",
+      "exit": "Exit selection",
+      "selectGroup": "Select all in {{group}}",
+      "generateTitles": "Generate AI titles",
+      "deleteConfirm": "Permanently delete the {{count}} selected conversations and their subtitles? This cannot be undone."
+    },
+    "timeline": {
+      "worldAriaLabel": "World timeline navigation",
+      "aiAriaLabel": "AI conversation segments navigation",
+      "generateSegments": "Generate AI segments",
+      "regenerateSegments": "Regenerate AI segments",
+      "generating": "Generating segments…",
+      "notConfigured": "Configure a text generation model in Settings first"
     },
     "summary": {
       "title": "Overview Summary",
@@ -304,7 +327,133 @@
       "saveAudioTitle": "Save original audio recordings (7-day retention)",
       "saveAudioDesc": "Raw audio is kept for 7 days by default; clips manually marked Keep in the content pane are kept permanently, and text transcripts are always kept permanently.",
       "loadFailed": "Could not load current module settings. Refresh to try again.",
-      "saveFailed": "Could not save settings; restored the previous value."
+      "saveFailed": "Could not save settings; restored the previous value.",
+      "titleDisplayModeTitle": "Conversation title mode",
+      "titleDisplayModeDesc": "Choose how conversations are titled (None / World name / AI generated).",
+      "titleDisplayModes": {
+        "none": "None",
+        "world": "World name",
+        "ai": "AI generated"
+      },
+      "worldTitleFormatTitle": "World title format",
+      "worldTitleParts": {
+        "world": "World name",
+        "room_type": "Instance type",
+        "region": "Region",
+        "room_number": "Instance ID"
+      },
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "autoNewRequiresWorldMode": "Available only when Conversation title mode is set to World name.",
+      "summaryMaxCharsTitle": "Summary max characters",
+      "summaryPromptTitle": "Custom summary prompt",
+      "summaryPromptPlaceholder": "Leave blank to use the default summary prompt…",
+      "retainPinnedAudioTitle": "Keep raw audio for pinned conversations",
+      "retainPinnedAudioDesc": "Raw audio clips inside pinned conversations are exempt from 7-day automatic cleanup.",
+      "timelineModeTitle": "Right-side timeline rail",
+      "timelineModeDesc": "Shows a compact navigation rail on the right edge of the conversation view to jump across worlds or AI topic segments.",
+      "timelineModes": {
+        "world": "World timeline",
+        "ai": "AI segments"
+      },
+      "timelineFallbackAiTitle": "Fallback to AI segments for single-world sessions",
+      "timelineFallbackAiDesc": "When World timeline is active and a session has 0 or 1 world, automatically fall back to AI segments.",
+      "autoSegmentsTitle": "Auto-generate AI segments after session",
+      "autoSegmentsDesc": "Asynchronously generates topic segment ticks in the background after a session ends.",
+      "segmentsPromptTitle": "Custom AI segments prompt",
+      "segmentsPromptPlaceholder": "Leave blank to use the default segments prompt…",
+      "segmentsModelTitle": "Dedicated AI segments model",
+      "segmentsModelDesc": "Follows your default text model unless customized for conversation segmentation."
+    }
+  },
+  "modModels": {
+    "sections": {
+      "speechModels": "Local speech models",
+      "translationModels": "Local translation models",
+      "otherModels": "Other models"
+    },
+    "names": {
+      "speaker_campplus_zh_en": "3D-Speaker CAM++ Voiceprint"
+    },
+    "descriptions": {
+      "sensevoice_small": "Auto-detects ZH/JA/KO/YUE/EN on pure CPU with very low memory (~0.4 GB peak) and sliding-window drafts; balanced on clear speech, weaker on noisy English.",
+      "funasr_nano": "Auto-detects ZH/EN/JA/YUE (Korean not supported) with strong conversational accuracy and punctuation; slower on CPU with higher memory use (~1.6 GB peak).",
+      "parakeet_tdt_en": "Top local English-only recognizer with strong noise robustness, natural casing and punctuation on pure CPU (~1.0 GB peak).",
+      "moonshine_v2_medium": "Low-CPU true streaming (EN Medium / JA Small / ZH Tiny; manual language switch). Strong on Japanese and clean English; Chinese uses Tiny and omits punctuation.",
+      "moonshine_v2_small_en": "Lightweight English-only true streaming (~0.34 GB peak) with fast live output; lower accuracy than Parakeet under heavy noise or rare words.",
+      "moonshine_v2_small_ja": "Lightweight Japanese-only true streaming (~0.34 GB peak) with very high Japanese accuracy; outputs text without trailing punctuation.",
+      "qwen3_asr_0_6b": "Auto-detects 30 languages with strong noise robustness on CPU or Vulkan GPU; sentence-end (non-streaming) recognition using ~1.6 GB RAM on CPU.",
+      "qwen3_asr_1_7b": "Flagship 30-language local recognizer with the highest accuracy in noisy or complex speech; ~2.5 GB download with heavier RAM/latency cost—Vulkan GPU recommended.",
+      "plamo_3_0_8b": "Best local translation quality (53 languages) with conversation context and glossary support; far more natural than lightweight models on pure CPU (~0.9 GB peak).",
+      "opus_mt_en_zh": "Ultra-light, blazing-fast pure-CPU EN→ZH model (~160 MB peak), ideal for live fast drafts; translates proper nouns literally and has no context support.",
+      "nllb_200_600m_zh": "Runtime-free pure-CPU multilingual model (20+ languages, ~1.0 GB peak); less natural than PLaMo and may drop rare slang, best as a multilingual draft fallback.",
+      "ppocrv6_small": "Lightweight offline OCR model for Game Subtitle OCR racing and VR screen text capture on pure CPU with zero VRAM.",
+      "speaker_campplus_zh_en": "Local 192-dim voiceprint embedding model on pure CPU (~130 MB peak) for automatic speaker clustering and VRCX room member binding."
+    },
+    "tags": {
+      "local": "Local",
+      "cpu": "CPU",
+      "cpuGpu": "CPU / GPU",
+      "supportsContext": "Context",
+      "noContext": "No context",
+      "balanced": "Balanced",
+      "enToZh": "EN→ZH",
+      "multilingual": "Multilingual",
+      "enOnly": "English only",
+      "jaOnly": "Japanese only",
+      "streaming": "Streaming",
+      "highAccuracy": "High accuracy"
+    },
+    "ratings": {
+      "accuracy": "Accuracy",
+      "speed": "Speed",
+      "memory": "Memory"
+    }
+  },
+  "modAsr": {
+    "localModelServiceSource": "Local model service",
+    "localStreamingService": "Local fast streaming (CPU)",
+    "managedQwenService": "Managed Qwen ASR",
+    "providerLabel": "Recognition provider",
+    "recognitionModelSection": "Speech recognition model",
+    "recognitionService": "Recognition service",
+    "localStreamingDeviceCpu": "CPU only (0 VRAM)",
+    "threadsOption4": "4 threads (Light)",
+    "threadsOption6": "6 threads (Recommended)",
+    "threadsOption8": "8 threads (High)",
+    "threadsOption12": "12 threads (Max)",
+    "contextUnsupportedNote": "The selected recognition service does not support context prompts.",
+    "showContextPreview": "Preview effective context",
+    "hideContextPreview": "Hide preview",
+    "contextPreviewTitle": "Effective context (with glossary & speakers)",
+    "contextPreviewEmpty": "No active context text to inject right now.",
+    "contextLivePhrasesSummary": "Loaded {{count}} live phrase hints",
+    "micIndependentTitle": "Independent microphone model",
+    "micIndependentToggle": "Use a dedicated ASR model for your microphone",
+    "micIndependentDesc": "When off, your microphone follows the main recognition model above; turn on to configure a separate provider, service, and model for your microphone.",
+    "micIndependentSummaryLabel": "Active microphone setup"
+  },
+  "modTranslation": {
+    "modeApi": "API / Cloud",
+    "modeLocal": "Local model",
+    "fastDraftLabel": "Live fast draft",
+    "fastDraftHint": "Shows instant drafts from a lightweight local CPU model while speaking, then refines with your default translation model once finalized.",
+    "localFastModelsTitle": "Lightweight local CPU translation models",
+    "draftModes": {
+      "off": "Off",
+      "auto": "OPUS-MT + NLLB-200 (Auto route)",
+      "opus_mt": "OPUS-MT only (EN→ZH)",
+      "nllb": "NLLB-200 only (Multilingual)"
+    },
+    "localModels": {
+      "plamo": "PLaMo 3 0.8B (Local LLM)",
+      "opusMt": "OPUS-MT (EN→ZH)",
+      "nllb": "NLLB-200 (Multilingual)"
+    },
+    "localModelHints": {
+      "plamo": "High-quality local translation LLM supporting English, Japanese, Chinese, and more (manage in Local Models).",
+      "opusMt": "Lightweight pure-CPU EN→ZH model with zero VRAM usage.",
+      "nllb": "Pure-CPU multilingual model with zero VRAM usage, supporting 20+ languages."
     }
   },
   "modChatbox": {

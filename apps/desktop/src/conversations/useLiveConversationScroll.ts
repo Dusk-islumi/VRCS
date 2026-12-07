@@ -83,9 +83,23 @@ export function useLiveConversationScroll({
       || focusedSubtitleId !== null
     ) return;
     smoothLiveScrollRef.current = false;
+    const isEndedHistory = activeConversationId !== null && selectedConversationId !== activeConversationId;
+    if (isEndedHistory) {
+      const scrollRegion = liveScrollRef.current;
+      if (scrollRegion) {
+        scrollRegion.scrollTop = 0;
+        previousLiveScrollTopRef.current = 0;
+        const alreadyFits = scrollRegion.scrollHeight - scrollRegion.clientHeight <= 24;
+        setFollowingLive(alreadyFits);
+      } else {
+        setFollowingLive(false);
+      }
+      return;
+    }
     setFollowingLive(true);
     autoScrollLiveViewToBottom();
   }, [
+    activeConversationId,
     loadingConversationSubtitles,
     openedConversationId,
     page,

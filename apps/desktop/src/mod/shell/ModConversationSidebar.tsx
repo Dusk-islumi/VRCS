@@ -2,18 +2,21 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   BookOpenText,
+  CheckSquare,
   ChevronDown,
-  Folder,
-  FolderOpen,
   GraduationCap,
   MessageSquare,
   MessageSquarePlus,
   Mic,
   PanelLeftClose,
+  Pin,
+  PinOff,
   Plus,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 
 import type { Page } from "../../app/app-types";
@@ -36,6 +39,7 @@ import { useConversationSidebarResize } from "../../conversations/useConversatio
 import {
   modConversationsApi,
   type ModConversationMetaItem,
+  type ModSegmentsStatus,
 } from "../conversations/api";
 import {
   ModConversationHoverCard,
@@ -44,6 +48,9 @@ import {
 import {
   getCachedModSettings,
   loadModSettings,
+  publishConversationPinUpdate,
+  publishConversationSegmentsTrigger,
+  subscribeConversationPinUpdate,
   subscribeConversationSummaryUpdate,
   subscribeModSettings,
 } from "../conversations/mod-settings-store";
@@ -90,6 +97,35 @@ type HoverPreviewState = {
   rect: HoverAnchorRect;
 };
 
+function GroupSelectCheckbox({
+  checked,
+  indeterminate,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  indeterminate: boolean;
+  label: string;
+  onChange: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (inputRef.current) {
+      inputRef.current.indeterminate = indeterminate;
+    }
+  }, [indeterminate]);
+  return (
+    <input
+      ref={inputRef}
+      type="checkbox"
+      className="mod-sidebar-checkbox mod-group-checkbox"
+      checked={checked}
+      aria-label={label}
+      onChange={onChange}
+    />
+  );
+}
+
 export const ModConversationSidebar = memo(function ModConversationSidebar({
   open,
   page = "live",
@@ -118,11 +154,6 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
   onOpenGlobalSearch,
 }: ModSidebarProps) {
   const { t } = useTranslation();
-  const timeGroups = useMemo(
-    () => groupConversationsByTime(conversations, activeId),
-    [activeId, conversations],
-  );
-  const [historyExpanded, setHistoryExpanded] = useState(true);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<ConversationTimeBucketKey>>(
     () => new Set(),
   );
@@ -130,11 +161,17 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
     () => getCachedModSettings()?.auto_new_conversation ?? null,
   );
   const [metaById, setMetaById] = useState<Record<string, ModConversationMetaItem>>({});
+  const [segmentsStatusById, setSegmentsStatusById] = useState<Record<string, ModSegmentsStatus>>({});
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
   const lastMetaFetchAtRef = useRef(0);
   const metaThrottleTimerRef = useRef<number | null>(null);
+
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedBulkIds, setSelectedBulkIds] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [pendingBulkDelete, setPendingBulkDelete] = useState<string[] | null>(null);
 
   const [actionsId, setActionsId] = useState<string | null>(null);
   const [actionsPopoverPosition, setActionsPopoverPosition] = useState<ConversationActionsPosition | null>(null);
@@ -144,6 +181,19 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
   const [pendingDelete, setPendingDelete] = useState<ConversationSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
   const actionsTriggerRef = useRef<HTMLButtonElement>(null);
+
+  const pinnedIds = useMemo(() => {
+    const next = new Set<string>();
+    for (const [id, meta] of Object.entries(metaById)) {
+      if (meta?.pinned_at) next.add(id);
+    }
+    return next;
+  }, [metaById]);
+
+  const timeGroups = useMemo(
+    () => groupConversationsByTime(conversations, activeId, undefined, pinnedIds),
+    [activeId, conversations, pinnedIds],
+  );
 
   const cancelHoverClose = useCallback(() => {
     if (hoverCloseTimerRef.current !== null) {
@@ -198,6 +248,20 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
     return unsubscribeSettings;
   }, []);
 
+  // Prune stale IDs from multi-select when conversations list changes
+  useEffect(() => {
+    const valid = new Set(conversations.map((c) => c.id));
+    setSelectedBulkIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (valid.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [conversations]);
+
   const catalogSignature = useMemo(
     () => conversations.map((c) => `${c.id}:${c.endedAt ?? ""}:${c.summaryTitle ?? ""}`).join("|"),
     [conversations],
@@ -233,12 +297,11 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
   }, [fetchMetaNow]);
 
   useEffect(() => {
-    if (!open) return;
     refreshMeta();
   }, [open, catalogSignature, refreshMeta]);
 
   useEffect(() => {
-    return subscribeConversationSummaryUpdate(({ conversationId, summary }) => {
+    const unsubSummary = subscribeConversationSummaryUpdate(({ conversationId, summary }) => {
       if (summary) {
         setMetaById((prev) => {
           const existing = prev[conversationId];
@@ -247,6 +310,8 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
             [conversationId]: {
               vrchat_world_name: existing?.vrchat_world_name ?? null,
               vrchat_room_type: existing?.vrchat_room_type ?? null,
+              pinned_at: existing?.pinned_at ?? null,
+              worlds: existing?.worlds ?? [],
               speakers: existing?.speakers ?? [],
               summary_text: summary.summary_text,
               summary_status: summary.summary_status,
@@ -259,6 +324,29 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
         refreshMeta(true);
       }
     });
+    const unsubPin = subscribeConversationPinUpdate(({ conversationId, pinned }) => {
+      setMetaById((prev) => {
+        const existing = prev[conversationId];
+        return {
+          ...prev,
+          [conversationId]: {
+            vrchat_world_name: existing?.vrchat_world_name ?? null,
+            vrchat_room_type: existing?.vrchat_room_type ?? null,
+            pinned_at: pinned ? new Date().toISOString() : null,
+            worlds: existing?.worlds ?? [],
+            speakers: existing?.speakers ?? [],
+            summary_text: existing?.summary_text ?? null,
+            summary_status: existing?.summary_status ?? "idle",
+            summary_error: existing?.summary_error ?? null,
+            summary_updated_at: existing?.summary_updated_at ?? null,
+          },
+        };
+      });
+    });
+    return () => {
+      unsubSummary();
+      unsubPin();
+    };
   }, [refreshMeta]);
 
   const closeActions = useCallback((restoreFocus = false) => {
@@ -279,15 +367,21 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
   });
 
   useEffect(() => {
-    if (!open || editingId !== null || actionsId !== null || resize.resizing || pendingDelete !== null) {
+    if (!open || selectMode || editingId !== null || actionsId !== null || resize.resizing || pendingDelete !== null) {
       clearHover();
     }
-  }, [actionsId, clearHover, editingId, open, pendingDelete, resize.resizing]);
+  }, [actionsId, clearHover, editingId, open, pendingDelete, resize.resizing, selectMode]);
+
+  const exitSelectMode = useCallback(() => {
+    setSelectMode(false);
+    setSelectedBulkIds(new Set());
+  }, []);
 
   const handleToggle = () => {
     if (resize.resizing) resize.finish();
     closeActions();
     clearHover();
+    exitSelectMode();
     setEditingId(null);
     onToggle();
   };
@@ -318,11 +412,39 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
     clientX: number,
     clientY: number,
   ) => {
+    if (selectMode) return;
     clearHover();
     actionsTriggerRef.current = target;
     setActionsPopoverPosition(conversationActionsPosition(clientX, clientY));
     setChoosingIcon(false);
     setActionsId(conversation.id);
+    if (!conversation.active && conversation.subtitleCount > 0) {
+      void modConversationsApi
+        .timeline(conversation.id)
+        .then((resp) => {
+          setSegmentsStatusById((prev) => ({ ...prev, [conversation.id]: resp.segments_status }));
+        })
+        .catch(() => undefined);
+    }
+  };
+
+  const handleTogglePin = async (conversationId: string, nextPinned: boolean) => {
+    publishConversationPinUpdate({ conversationId, pinned: nextPinned });
+    try {
+      await modConversationsApi.setPinned(conversationId, nextPinned);
+    } catch {
+      publishConversationPinUpdate({ conversationId, pinned: !nextPinned });
+    }
+  };
+
+  const handleRegenerateSegments = async (conversationId: string) => {
+    setSegmentsStatusById((prev) => ({ ...prev, [conversationId]: "pending" }));
+    try {
+      await modConversationsApi.generateSegments(conversationId, true);
+      publishConversationSegmentsTrigger({ conversationId });
+    } catch {
+      setSegmentsStatusById((prev) => ({ ...prev, [conversationId]: "failed" }));
+    }
   };
 
   const startRename = (conversation: ConversationSummary) => {
@@ -342,8 +464,85 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
     });
   };
 
+  const toggleBulkId = (id: string) => {
+    setSelectedBulkIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleGroupBulk = (items: ConversationSummary[]) => {
+    setSelectedBulkIds((prev) => {
+      const next = new Set(prev);
+      const allSelected = items.every((item) => next.has(item.id));
+      for (const item of items) {
+        if (allSelected) next.delete(item.id);
+        else next.add(item.id);
+      }
+      return next;
+    });
+  };
+
+  const selectedBulkList = useMemo(
+    () => conversations.filter((item) => selectedBulkIds.has(item.id)),
+    [conversations, selectedBulkIds],
+  );
+  const allSelectedPinned = selectedBulkList.length > 0
+    && selectedBulkList.every((item) => pinnedIds.has(item.id));
+  const eligibleTitleTargets = useMemo(
+    () => selectedBulkList.filter((item) => !item.active && item.subtitleCount > 0 && !item.hasCustomTitle),
+    [selectedBulkList],
+  );
+
+  const runBulkGenerateTitles = async () => {
+    if (bulkBusy || eligibleTitleTargets.length === 0) return;
+    if (!titleConfigured) {
+      onOpenTitleSettings();
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      for (const item of eligibleTitleTargets) {
+        await onGenerateTitle(item.id, Boolean(item.summaryTitle));
+      }
+      exitSelectMode();
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const runBulkPin = async () => {
+    if (bulkBusy || selectedBulkList.length === 0) return;
+    const nextPinned = !allSelectedPinned;
+    setBulkBusy(true);
+    try {
+      for (const item of selectedBulkList) {
+        await handleTogglePin(item.id, nextPinned);
+      }
+      exitSelectMode();
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const confirmBulkDelete = async () => {
+    if (!pendingBulkDelete || deleting) return;
+    setDeleting(true);
+    try {
+      for (const id of pendingBulkDelete) {
+        await onDelete(id);
+      }
+      setPendingBulkDelete(null);
+      exitSelectMode();
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const handleRowPointerEnter = (conversationId: string, element: HTMLDivElement) => {
-    if (!open || editingId !== null || actionsId !== null || resize.resizing || pendingDelete !== null) {
+    if (!open || selectMode || editingId !== null || actionsId !== null || resize.resizing || pendingDelete !== null) {
       return;
     }
     cancelHoverClose();
@@ -385,11 +584,20 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
 
   const activeHoverVisible =
     open
+    && !selectMode
     && hoverPreview !== null
     && editingId === null
     && actionsId === null
     && !resize.resizing
     && pendingDelete === null;
+
+  const menuSegmentsStatus = actionsPresence.value
+    ? segmentsStatusById[actionsPresence.value.conversation.id]
+    : undefined;
+  const menuSegmentsRegenerateVisible =
+    menuSegmentsStatus === "ready" || menuSegmentsStatus === "failed";
+  const menuSegmentsGenerating =
+    menuSegmentsStatus === "pending" || menuSegmentsStatus === "running";
 
   return (
     <aside
@@ -397,6 +605,7 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
         "conversation-sidebar",
         open ? "" : "conversation-sidebar-collapsed",
         resize.resizing ? "conversation-sidebar-resizing" : "",
+        selectMode ? "conversation-sidebar-selecting" : "",
       ].filter(Boolean).join(" ")}
       aria-label={t("conversations.sidebar")}
     >
@@ -410,6 +619,7 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
           conversations={conversations}
           activeId={activeId}
           selectedId={selectedId}
+          pinnedIds={pinnedIds}
           onToggle={handleToggle}
           onNew={handleNew}
           onSelect={selectConversation}
@@ -523,32 +733,9 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
                 <span>{t("navigation.glossary")}</span>
               </button>
             )}
-            <button
-              type="button"
-              className="mod-sidebar-nav-item mod-sidebar-history-toggle"
-              aria-expanded={historyExpanded}
-              aria-controls="mod-sidebar-history-list"
-              onClick={() => {
-                closeActions();
-                clearHover();
-                setHistoryExpanded((v) => !v);
-              }}
-            >
-              <span className="mod-sidebar-nav-item-main">
-                {historyExpanded ? (
-                  <FolderOpen size={17} aria-hidden="true" />
-                ) : (
-                  <Folder size={17} aria-hidden="true" />
-                )}
-                <span>{t("navigation.history")}</span>
-              </span>
-              <ChevronDown
-                size={14}
-                className={`mod-sidebar-history-chevron ${historyExpanded ? "" : "collapsed"}`}
-                aria-hidden="true"
-              />
-            </button>
           </nav>
+
+          <div className="mod-sidebar-section-divider" aria-hidden="true" />
 
           <div
             id="mod-sidebar-history-list"
@@ -558,17 +745,30 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
               clearHover();
             }}
           >
-            {historyExpanded && (
-              timeGroups.length > 0 ? timeGroups.map((group) => {
-                const collapsed = collapsedGroups.has(group.key);
-                const groupHeadingId = `conversation-group-${group.key}`;
-                const groupListId = `conversation-group-items-${group.key}`;
-                return (
-                  <section
-                    key={group.key}
-                    className={`conversation-group ${collapsed ? "is-collapsed" : ""}`}
-                    aria-labelledby={groupHeadingId}
-                  >
+            {timeGroups.length > 0 ? timeGroups.map((group, groupIndex) => {
+              const collapsed = collapsedGroups.has(group.key);
+              const groupHeadingId = `conversation-group-${group.key}`;
+              const groupListId = `conversation-group-items-${group.key}`;
+              const groupSelectedCount = group.items.filter((item) => selectedBulkIds.has(item.id)).length;
+              const groupAllSelected = group.items.length > 0 && groupSelectedCount === group.items.length;
+              const groupIndeterminate = groupSelectedCount > 0 && !groupAllSelected;
+              return (
+                <section
+                  key={group.key}
+                  className={`conversation-group ${collapsed ? "is-collapsed" : ""}`}
+                  aria-labelledby={groupHeadingId}
+                >
+                  <div className="mod-conversation-group-header-row">
+                    {selectMode && (
+                      <GroupSelectCheckbox
+                        checked={groupAllSelected}
+                        indeterminate={groupIndeterminate}
+                        label={t("modConversations.multiSelect.selectGroup", {
+                          group: t(`conversations.timeGroups.${group.key}`),
+                        })}
+                        onChange={() => toggleGroupBulk(group.items)}
+                      />
+                    )}
                     <h2 id={groupHeadingId} className="mod-conversation-group-heading">
                       <button
                         type="button"
@@ -582,64 +782,147 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
                           className={`mod-conversation-group-chevron ${collapsed ? "collapsed" : ""}`}
                           aria-hidden="true"
                         />
+                        {group.key === "pinned" && <Pin size={11} aria-hidden="true" />}
                         <span>{t(`conversations.timeGroups.${group.key}`)}</span>
                       </button>
                     </h2>
-                    {!collapsed && (
-                      <div id={groupListId} className="mod-conversation-group-items">
-                        {group.items.map((conversation) => (
+                    {groupIndex === 0 && (
+                      <button
+                        type="button"
+                        className={`mod-sidebar-multiselect-trigger${selectMode ? " active" : ""}`}
+                        aria-pressed={selectMode}
+                        aria-label={t(selectMode ? "modConversations.multiSelect.exit" : "modConversations.multiSelect.enter")}
+                        data-tooltip={t(selectMode ? "modConversations.multiSelect.exit" : "modConversations.multiSelect.enter")}
+                        onClick={() => {
+                          closeActions();
+                          clearHover();
+                          if (selectMode) exitSelectMode();
+                          else setSelectMode(true);
+                        }}
+                      >
+                        <CheckSquare size={14} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                  {!collapsed && (
+                    <div id={groupListId} className="mod-conversation-group-items">
+                      {group.items.map((conversation) => {
+                        const checked = selectedBulkIds.has(conversation.id);
+                        return (
                           <div
                             key={conversation.id}
-                            className="mod-conversation-row-wrap"
+                            className={`mod-conversation-row-wrap${selectMode ? " is-selecting" : ""}${checked ? " is-checked" : ""}`}
                             onPointerEnter={(event) => handleRowPointerEnter(conversation.id, event.currentTarget)}
                             onPointerLeave={scheduleCloseHover}
                           >
+                            {selectMode && (
+                              <input
+                                type="checkbox"
+                                className="mod-sidebar-checkbox mod-row-checkbox"
+                                checked={checked}
+                                aria-label={conversation.title}
+                                onChange={() => toggleBulkId(conversation.id)}
+                              />
+                            )}
                             <ConversationRow
                               conversation={conversation}
                               active={conversation.id === activeId}
-                              selected={page === "live" && selectedId === conversation.id}
-                              editing={editingId === conversation.id}
+                              selected={!selectMode && page === "live" && selectedId === conversation.id}
+                              editing={!selectMode && editingId === conversation.id}
                               editDraft={editDraft}
-                              actionsOpen={actionsId === conversation.id}
+                              actionsOpen={!selectMode && actionsId === conversation.id}
                               onDraftChange={setEditDraft}
                               onCommitRename={() => {
                                 onRename(conversation.id, editDraft);
                                 setEditingId(null);
                               }}
                               onCancelRename={() => setEditingId(null)}
-                              onSelect={selectConversation}
+                              onSelect={(id) => {
+                                if (selectMode) toggleBulkId(id);
+                                else selectConversation(id);
+                              }}
                               onOpenActions={openActions}
                             />
                           </div>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                );
-              }) : (
-                <div className="conversation-list-empty">
-                  <MessageSquare size={15} aria-hidden="true" />
-                  <span>{t("conversations.empty")}</span>
-                </div>
-              )
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              );
+            }) : (
+              <div className="conversation-list-empty">
+                <MessageSquare size={15} aria-hidden="true" />
+                <span>{t("conversations.empty")}</span>
+              </div>
             )}
           </div>
 
-          <div className="mod-sidebar-footer">
-            <button
-              type="button"
-              className={`mod-sidebar-nav-item mod-sidebar-settings-button ${page === "settings" ? "active" : ""}`}
-              aria-current={page === "settings" ? "page" : undefined}
-              onFocus={() => onPageIntent?.("settings")}
-              onPointerDown={() => onPageIntent?.("settings")}
-              onPointerEnter={() => onPageIntent?.("settings")}
-              onClick={() => navigateTo("settings")}
-            >
-              <SlidersHorizontal size={17} aria-hidden="true" />
-              <span>{t("navigation.settings")}</span>
-              {updateAvailable && <span className="mod-sidebar-update-dot" aria-hidden="true" />}
-            </button>
-          </div>
+          {selectMode ? (
+            <div className="mod-sidebar-footer mod-sidebar-bulk-bar" role="region" aria-label={t("modConversations.multiSelect.enter")}>
+              <div className="mod-sidebar-bulk-row">
+                <button
+                  type="button"
+                  className="secondary-button mod-sidebar-bulk-btn"
+                  disabled={bulkBusy || eligibleTitleTargets.length === 0}
+                  onClick={() => void runBulkGenerateTitles()}
+                >
+                  <Sparkles size={13} aria-hidden="true" />
+                  <span>{t("modConversations.multiSelect.generateTitles")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button mod-sidebar-bulk-exit"
+                  aria-label={t("modConversations.multiSelect.exit")}
+                  onClick={exitSelectMode}
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="mod-sidebar-bulk-row">
+                <button
+                  type="button"
+                  className="secondary-button mod-sidebar-bulk-btn"
+                  disabled={bulkBusy || selectedBulkList.length === 0}
+                  onClick={() => void runBulkPin()}
+                >
+                  {allSelectedPinned ? <PinOff size={13} aria-hidden="true" /> : <Pin size={13} aria-hidden="true" />}
+                  <span>
+                    {t(allSelectedPinned ? "modConversations.pin.unpin" : "modConversations.pin.pin")}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button mod-sidebar-bulk-btn mod-sidebar-bulk-delete"
+                  disabled={bulkBusy || selectedBulkList.length === 0}
+                  onClick={() => setPendingBulkDelete(selectedBulkList.map((item) => item.id))}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  <span>
+                    {selectedBulkList.length > 0
+                      ? `${t("conversations.delete")} (${selectedBulkList.length})`
+                      : t("conversations.delete")}
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="mod-sidebar-footer">
+              <button
+                type="button"
+                className={`mod-sidebar-nav-item mod-sidebar-settings-button ${page === "settings" ? "active" : ""}`}
+                aria-current={page === "settings" ? "page" : undefined}
+                onFocus={() => onPageIntent?.("settings")}
+                onPointerDown={() => onPageIntent?.("settings")}
+                onPointerEnter={() => onPageIntent?.("settings")}
+                onClick={() => navigateTo("settings")}
+              >
+                <SlidersHorizontal size={17} aria-hidden="true" />
+                <span>{t("navigation.settings")}</span>
+                {updateAvailable && <span className="mod-sidebar-update-dot" aria-hidden="true" />}
+              </button>
+            </div>
+          )}
 
           {activeHoverVisible && hoverPreview && (
             <ModConversationHoverCard
@@ -656,6 +939,19 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
               position={actionsPresence.value.position}
               closing={actionsPresence.closing}
               choosingIcon={actionsPresence.value.choosingIcon}
+              pinned={pinnedIds.has(actionsPresence.value.conversation.id)}
+              onTogglePin={() => {
+                const target = actionsPresence.value!.conversation;
+                closeActions();
+                void handleTogglePin(target.id, !pinnedIds.has(target.id));
+              }}
+              segmentsRegenerateVisible={menuSegmentsRegenerateVisible}
+              segmentsGenerating={menuSegmentsGenerating}
+              onRegenerateSegments={() => {
+                const target = actionsPresence.value!.conversation;
+                closeActions();
+                void handleRegenerateSegments(target.id);
+              }}
               onChooseIcon={(icon) => {
                 onIconChange(actionsPresence.value!.conversation.id, icon);
                 closeActions();
@@ -668,7 +964,10 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
               }}
               titleConfigured={titleConfigured}
               onGenerateTitle={() => {
-                void onGenerateTitle(actionsPresence.value!.conversation.id, Boolean(actionsPresence.value!.conversation.summaryTitle));
+                void onGenerateTitle(
+                  actionsPresence.value!.conversation.id,
+                  Boolean(actionsPresence.value!.conversation.summaryTitle),
+                );
                 closeActions();
               }}
               onOpenTitleSettings={() => {
@@ -693,6 +992,18 @@ export const ModConversationSidebar = memo(function ModConversationSidebar({
             returnFocusRef={actionsTriggerRef}
             onClose={() => setPendingDelete(null)}
             onConfirm={confirmDelete}
+          />
+          <ConfirmDialog
+            open={Boolean(pendingBulkDelete && pendingBulkDelete.length > 0)}
+            title={t("conversations.delete")}
+            message={t("modConversations.multiSelect.deleteConfirm", {
+              count: pendingBulkDelete?.length ?? 0,
+            })}
+            confirmLabel={t("conversations.delete")}
+            busy={deleting}
+            icon={<Trash2 size={16} />}
+            onClose={() => setPendingBulkDelete(null)}
+            onConfirm={confirmBulkDelete}
           />
         </>
       )}

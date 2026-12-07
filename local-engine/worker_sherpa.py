@@ -94,7 +94,7 @@ class SherpaWorker:
         # (min_audio_sec, refresh_interval_sec)
         if self.engine == "sensevoice_small":
             return (0.35, 0.35)
-        if self.engine in ("parakeet_tdt_en", "parakeet_tdt_v3_eu"):
+        if self.engine == "parakeet_tdt_en":
             return (0.55, 0.45)
         # funasr_nano (~520ms full, ~180ms short)
         return (0.50, 0.65)
@@ -136,7 +136,7 @@ class SherpaWorker:
                     itn=True,
                     provider="cpu",
                 )
-            elif engine in ("parakeet_tdt_en", "parakeet_tdt_v3_eu"):
+            elif engine == "parakeet_tdt_en":
                 self.recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
                     encoder=str(model_dir / "encoder.int8.onnx"),
                     decoder=str(model_dir / "decoder.int8.onnx"),
@@ -148,7 +148,7 @@ class SherpaWorker:
                     decoding_method="greedy_search",
                     provider="cpu",
                 )
-                lang = "en" if engine == "parakeet_tdt_en" else "auto"
+                lang = "en"
             else:
                 raise ValueError(f"Unsupported sherpa engine: {engine}")
 
@@ -176,8 +176,6 @@ class SherpaWorker:
             det_lang = _normalize_sv_lang(raw_lang, txt)
         elif self.engine == "parakeet_tdt_en":
             det_lang = "en"
-        elif self.engine == "parakeet_tdt_v3_eu":
-            det_lang = None
         else:
             det_lang = _detect_script_lang(txt, None if self.language == "auto" else self.language)
         return txt, det_lang

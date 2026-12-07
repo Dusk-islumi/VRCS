@@ -9,7 +9,7 @@ const LEGACY_MOD_MAX_USER_VERSION: u32 = 16;
 
 /// Independent VRCS-mod schema version tracked in `mod_schema_version`, completely
 /// decoupled from upstream `PRAGMA user_version`.
-pub(crate) const LATEST_MOD_SCHEMA_VERSION: u32 = 6;
+pub(crate) const LATEST_MOD_SCHEMA_VERSION: u32 = 9;
 
 const MOD_SCHEMA_VERSION_DDL: &str = "
 CREATE TABLE IF NOT EXISTS mod_schema_version (
@@ -237,6 +237,84 @@ pub(crate) fn migrate_mod_schema(conn: &mut Connection) -> AppResult<()> {
                  WHERE source <> 'world';",
         )?;
         set_mod_version(&transaction, 6)?;
+        transaction.commit()?;
+    }
+
+    // Mod v7: conversation pinning, multi-world trail, AI segmentation, and conversation settings
+    if version < 7 {
+        let transaction = conn.transaction()?;
+        ensure_column(&transaction, "mod_conversation_meta", "pinned_at", "TEXT")?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS mod_conversation_worlds (
+                 conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                 world_name TEXT NOT NULL,
+                 room_type TEXT NOT NULL DEFAULT '',
+                 instance_key TEXT NOT NULL DEFAULT '',
+                 first_seen_at TEXT NOT NULL,
+                 last_seen_at TEXT NOT NULL,
+                 PRIMARY KEY (conversation_id, world_name, instance_key)
+             );
+             CREATE INDEX IF NOT EXISTS idx_mod_conversation_worlds_conv
+                 ON mod_conversation_worlds(conversation_id, first_seen_at);
+             CREATE TABLE IF NOT EXISTS mod_conversation_segments (
+                 conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                 status TEXT NOT NULL DEFAULT 'idle',
+                 error TEXT,
+                 segments_json TEXT,
+                 source_max_subtitle_id INTEGER,
+                 updated_at TEXT
+             );
+             CREATE TABLE IF NOT EXISTS mod_conversation_settings (
+                 singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                 settings_json TEXT NOT NULL
+             );",
+        )?;
+        set_mod_version(&transaction, 7)?;
+        transaction.commit()?;
+    }
+
+    // Mod v8: independent microphone ASR provider/service/model/context/device override
+    if version < 8 {
+        let transaction = conn.transaction()?;
+        ensure_column(&transaction, "speaker_settings", "microphone_asr_json", "TEXT")?;
+        set_mod_version(&transaction, 8)?;
+        transaction.commit()?;
+    }
+
+    // Mod v9: persist region/room_number on world trail + empty-world merge lineage
+    if version < 9 {
+        let transaction = conn.transaction()?;
+        ensure_column(
+            &transaction,
+            "mod_conversation_worlds",
+            "region",
+            "TEXT NOT NULL DEFAULT ''",
+        )?;
+        ensure_column(
+            &transaction,
+            "mod_conversation_worlds",
+            "room_number",
+            "TEXT NOT NULL DEFAULT ''",
+        )?;
+        ensure_column(
+            &transaction,
+            "mod_conversation_meta",
+            "vrchat_region",
+            "TEXT",
+        )?;
+        ensure_column(
+            &transaction,
+            "mod_conversation_meta",
+            "vrchat_room_number",
+            "TEXT",
+        )?;
+        ensure_column(
+            &transaction,
+            "mod_conversation_meta",
+            "merged_from_conversation_id",
+            "TEXT",
+        )?;
+        set_mod_version(&transaction, 9)?;
         transaction.commit()?;
     }
 

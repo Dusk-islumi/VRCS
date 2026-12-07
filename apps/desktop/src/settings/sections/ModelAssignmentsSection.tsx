@@ -6,6 +6,7 @@ import { ConfirmDialog } from "../../app/components/ConfirmDialog";
 import { formatLocalizedList } from "../../i18n/format-list";
 import { profileSupportsCapability } from "../../providers/provider-catalog";
 import type { ApiProfileView } from "../../providers/types";
+import { ModTranslationDefaultModelCard } from "../../mod/translation/ModTranslationDefaultModelCard";
 import { DefaultModelEditor, ModelSelectionField } from "../api/ModelSelectionField";
 import {
   applyModelDefaults,
@@ -61,11 +62,18 @@ export function ModelAssignmentsSection({ settings, profiles, applySettings }: {
         capability="text_generation" onChange={(value) => update((current) => ({
           ...current, model_defaults: { ...current.model_defaults, text: value },
         }))} />
-      <DefaultModelEditor title={t("settings.modelAssignments.translationDefault")}
-        icon={<Languages size={17} />} value={defaults.translation} profiles={profiles}
-        capability="text_translation" onChange={(value) => update((current) => ({
-          ...current, model_defaults: { ...current.model_defaults, translation: value },
-        }))} />
+      <ModTranslationDefaultModelCard
+        settings={settings}
+        profiles={profiles}
+        onChangeDefault={(value) => update((current) => ({
+          ...current,
+          model_defaults: { ...current.model_defaults, translation: value },
+        }))}
+        onChangeHybridDraft={(opus_hybrid_draft) => update((current) => ({
+          ...current,
+          translation: { ...current.translation, opus_hybrid_draft },
+        }))}
+      />
       <DefaultModelEditor title={t("settings.modelAssignments.visionDefault")}
         icon={<Eye size={17} />} value={defaults.vision} profiles={profiles}
         capability="image_understanding" onChange={(value) => update((current) => ({

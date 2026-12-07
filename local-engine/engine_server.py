@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import base64
 import collections
+import gc
 import json
 import os
 import pathlib
@@ -255,6 +256,13 @@ class NllbCt2Translator:
     def is_available(self) -> bool:
         return find_model_path("nllb_200_600m_zh", self.models_dir) is not None
 
+    def unload(self) -> None:
+        with self._lock:
+            self._translator = None
+            self._sp = None
+            self._cache.clear()
+        gc.collect()
+
     def _ensure_loaded(self) -> None:
         if self._translator is not None:
             return
@@ -352,6 +360,14 @@ class OpusMtTranslator:
     def is_available(self) -> bool:
         return find_model_path("opus_mt_en_zh", self.models_dir) is not None
 
+    def unload(self) -> None:
+        with self._lock:
+            self._translator = None
+            self._sp_src = None
+            self._sp_tgt = None
+            self._cache.clear()
+        gc.collect()
+
     def _ensure_loaded(self) -> None:
         if self._translator is not None:
             return
@@ -417,6 +433,11 @@ class SpeakerEmbeddingService:
 
     def is_available(self) -> bool:
         return find_model_path("speaker_campplus_zh_en", self.models_dir) is not None
+
+    def unload(self) -> None:
+        with self._lock:
+            self._extractor = None
+        gc.collect()
 
     def _ensure_loaded(self) -> None:
         if self._extractor is not None:
@@ -648,6 +669,24 @@ def build_app(models_dir: pathlib.Path, threads: int, token: str) -> web.Applica
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=404)
 
+    async def delete_model(req: web.Request) -> web.Response:
+        model_id = req.match_info["id"]
+        if model_id == "opus_mt_en_zh":
+            opus.unload()
+        elif model_id == "nllb_200_600m_zh":
+            nllb.unload()
+        elif model_id == "speaker_campplus_zh_en":
+            speaker_id.unload()
+        try:
+            res = await asyncio.to_thread(downloads.delete_model, model_id)
+            return web.json_response(res)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+        except RuntimeError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=500)
+
     async def opus_translate(req: web.Request) -> web.Response:
         try:
             body = await req.json()
@@ -673,10 +712,17 @@ def build_app(models_dir: pathlib.Path, threads: int, token: str) -> web.Applica
                 }
             )
 
-        wants_opus = (
-            engine_pref == "opus_mt"
-            or (engine_pref == "auto" and src == "en" and tgt in ("zh-hans", "zh-hant"))
-        )
+        is_en_to_zh = src == "en" and tgt in ("zh-hans", "zh-hant")
+        if engine_pref == "opus_mt" and not is_en_to_zh:
+            return web.json_response(
+                {
+                    "error": f"OPUS-MT only supports English to Chinese ({src}->{tgt})",
+                    "code": "opus_mt.unsupported_language",
+                },
+                status=422,
+            )
+
+        wants_opus = engine_pref == "opus_mt" or (engine_pref == "auto" and is_en_to_zh)
         try:
             if wants_opus and opus.is_available():
                 translated, dt_ms = await asyncio.to_thread(opus.translate, text, beam_size)
@@ -807,6 +853,7 @@ def build_app(models_dir: pathlib.Path, threads: int, token: str) -> web.Applica
     app.router.add_get("/health", health)
     app.router.add_get("/v1/models", list_models)
     app.router.add_post("/v1/models/{id}/download", download_model)
+    app.router.add_delete("/v1/models/{id}", delete_model)
     app.router.add_post("/v1/opus-mt/translate", opus_translate)
     app.router.add_post("/v1/local-mt/translate", opus_translate)
     app.router.add_post("/v1/speaker/embed", speaker_embed)

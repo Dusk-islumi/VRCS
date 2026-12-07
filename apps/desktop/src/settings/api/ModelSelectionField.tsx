@@ -7,12 +7,10 @@ import {
   isLocalTranslationSelection,
   isModelBindingConfigured,
   localBackendLabel,
-  localBackendNeedsLlama,
-  TRANSLATION_BACKEND_ORDER,
+  NLLB_LOCAL_MODEL_ID,
 } from "../../mod/translation/local-backends";
 import {
   LocalTranslationModelCard,
-  TranslationBackendIcon,
 } from "../../mod/translation/LocalBackendUi";
 import { profileSupportsCapability } from "../../providers/provider-catalog";
 import type { ApiCapability, ApiProfileView } from "../../providers/types";
@@ -41,7 +39,7 @@ export interface ModelChoice extends ModelSelection {
 }
 
 export function modelBindingLabel(value: ModelBinding, profiles: ApiProfileView[], empty: string): string {
-  const localLabel = localBackendLabel(value.backend);
+  const localLabel = localBackendLabel(value.backend, value.model);
   if (localLabel) return localLabel;
   if (!value.profile_id) return empty;
   const profile = profiles.find((item) => item.id === value.profile_id);
@@ -64,7 +62,7 @@ export function ModelSourceToggle({ useDefaultModel, label, onChange }: {
   </div>;
 }
 
-function TranslationBackendToggle({ value, profiles, disabled = false, iconOnly = false, onChange }: {
+function TranslationBackendToggle({ value, profiles, disabled = false, onChange }: {
   value: ModelChoice;
   profiles: ApiProfileView[];
   disabled?: boolean;
@@ -72,52 +70,69 @@ function TranslationBackendToggle({ value, profiles, disabled = false, iconOnly 
   onChange: (value: ModelChoice) => void;
 }) {
   const { t } = useTranslation();
-  const { core } = usePlatformCapabilities();
+  const isLocal = isLocalTranslationBackend(value.backend);
   const apiBinding = useRef<ModelBinding | null>(
-    (value.backend ?? "api") === "api"
+    !isLocal
       ? { backend: "api", profile_id: value.profile_id, model: value.model }
       : null,
   );
+  const localBinding = useRef<ModelBinding>({
+    backend: "opus_mt_local",
+    profile_id: null,
+    model: NLLB_LOCAL_MODEL_ID,
+  });
+  if (isLocal) {
+    localBinding.current = {
+      backend: value.backend,
+      profile_id: null,
+      model: value.model || NLLB_LOCAL_MODEL_ID,
+    };
+  } else if (value.profile_id || value.model) {
+    apiBinding.current = {
+      backend: "api",
+      profile_id: value.profile_id,
+      model: value.model,
+    };
+  }
   const compatible = profiles.filter((profile) => profileSupportsCapability(profile, "text_translation"));
-  return <div className={`theme-toggle-group translation-backend-toggle${iconOnly ? " icon-only" : ""}`}
+  return <div className="theme-toggle-group translation-backend-toggle"
     role="group" aria-label={t("settings.translation.backend")}>
-    {TRANSLATION_BACKEND_ORDER.map((backend) => {
-      const label = t(`settings.translation.backends.${backend}`);
-      const currentBackend = value.backend ?? "api";
-      const needsLlama = localBackendNeedsLlama(backend);
-      return <button key={backend} type="button" aria-label={label}
-        aria-pressed={currentBackend === backend}
-        className={currentBackend === backend ? "active" : ""}
-        disabled={disabled || (needsLlama && !core?.inference.local_translation.supported)}
-        title={needsLlama && !core?.inference.local_translation.supported
-          ? t("platform.local_translation_unavailable") : undefined}
-        data-tooltip={iconOnly ? label : undefined}
-        onClick={() => {
-          if (currentBackend === backend) return;
-          if (isLocalTranslationBackend(backend)) {
-            if (currentBackend === "api") {
-              apiBinding.current = {
-                backend: "api",
-                profile_id: value.profile_id,
-                model: value.model,
-              };
-            }
-            onChange(switchTranslationBackend(value, backend));
-          } else {
-            onChange({
-              ...value,
-              ...(apiBinding.current ?? {
-                backend: "api",
-                profile_id: compatible[0]?.id ?? null,
-                model: "",
-              }),
-              backend: "api",
-            });
-          }
-        }}>
-        {iconOnly ? <TranslationBackendIcon backend={backend} /> : label}
-      </button>;
-    })}
+    <button
+      type="button"
+      aria-pressed={!isLocal}
+      className={!isLocal ? "active" : ""}
+      disabled={disabled}
+      onClick={() => {
+        if (!isLocal) return;
+        onChange({
+          ...value,
+          ...(apiBinding.current ?? {
+            backend: "api",
+            profile_id: compatible[0]?.id ?? null,
+            model: "",
+          }),
+          backend: "api",
+        });
+      }}
+    >
+      {t("modTranslation.modeApi")}
+    </button>
+    <button
+      type="button"
+      aria-pressed={isLocal}
+      className={isLocal ? "active" : ""}
+      disabled={disabled}
+      onClick={() => {
+        if (isLocal) return;
+        const nextLocal = localBinding.current;
+        onChange({
+          ...switchTranslationBackend(value, nextLocal.backend ?? "opus_mt_local"),
+          model: nextLocal.model,
+        });
+      }}
+    >
+      {t("modTranslation.modeLocal")}
+    </button>
   </div>;
 }
 
@@ -215,7 +230,16 @@ export function ModelBindingEditor({
     <LocalTranslationModelCard
       capability={capability}
       backend={value.backend}
+      model={value.model}
+      disabled={disabled}
       localTranslationCapability={core?.inference.local_translation}
+      onSelectLocalModel={hideBinding ? undefined : (nextBackend, nextModel) => onChange({
+        ...value,
+        backend: nextBackend,
+        profile_id: null,
+        model: nextModel,
+        ...("thinking_enabled" in value ? { thinking_enabled: false, reasoning_control: null } : {}),
+      })}
     />
     {!local && !hideBinding && <div className="field">
       <span>{t("settings.translation.profile")}</span>

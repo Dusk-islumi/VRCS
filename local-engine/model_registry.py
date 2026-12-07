@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 import tarfile
 import threading
 from dataclasses import asdict, dataclass
@@ -38,21 +39,21 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         manual_language_required=False,
         folder_name="sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
         download_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
-        approx_bytes=165_000_000,
-        description="英/日/中/韩/粤自动免切，单次推理 ~66ms，纯 CPU 0 显存，支持滑窗实时草稿",
+        approx_bytes=240_500_000,
+        description="中/日/韩/粤/英自动免切，纯 CPU 极速低内存（实测峰值约 0.4 GB），支持滑窗草稿；干净语音表现均衡，嘈杂英语较弱",
     ),
     "funasr_nano": ModelSpec(
         id="funasr_nano",
         name="Fun-ASR-Nano-2512 (INT8)",
         family="sherpa",
         kind="asr",
-        languages=("auto", "en", "ja", "zh", "ko"),
+        languages=("auto", "en", "ja", "zh", "yue"),
         default_language="auto",
         manual_language_required=False,
         folder_name="sherpa-onnx-funasr-nano-int8-2025-12-30",
         download_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-funasr-nano-int8-2025-12-30.tar.bz2",
-        approx_bytes=842_000_000,
-        description="英/日/中/韩自动免切，2026 阿里新一代高精模型，标点与口语准确率极高",
+        approx_bytes=1_018_700_000,
+        description="中/英/日/粤自动免切（不含韩语），标点与口语准确率高；纯 CPU 推理偏慢、内存占用较高（峰值约 1.6 GB）",
     ),
     "parakeet_tdt_en": ModelSpec(
         id="parakeet_tdt_en",
@@ -64,21 +65,8 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         manual_language_required=False,
         folder_name="sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
         download_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
-        approx_bytes=482_000_000,
-        description="纯英语开源榜首，189ms 推理 / 零幻觉 / 标点大小写完美，支持实时滑窗草稿",
-    ),
-    "parakeet_tdt_v3_eu": ModelSpec(
-        id="parakeet_tdt_v3_eu",
-        name="NVIDIA Parakeet-TDT-0.6B-v3 (INT8 · 25欧洲语种)",
-        family="sherpa",
-        kind="asr",
-        languages=("auto", "en", "de", "fr", "es"),
-        default_language="auto",
-        manual_language_required=False,
-        folder_name="sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
-        download_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
-        approx_bytes=485_000_000,
-        description="英/德/俄/法/西等25种欧洲语言自动免切，专治《德军总部》英德混杂及俄语游戏，零幻觉",
+        approx_bytes=661_500_000,
+        description="纯英语本地高精度首选，嘈杂背景与快语速下抗噪出色、标点大小写自然，纯 CPU 运行（峰值约 1.0 GB）",
     ),
     "moonshine_v2_medium": ModelSpec(
         id="moonshine_v2_medium",
@@ -90,8 +78,8 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         manual_language_required=True,
         folder_name="moonshine:medium",
         download_url="moonshine://auto",
-        approx_bytes=250_000_000,
-        description="真流式低 CPU（英 Medium / 日 Small / 中 Tiny），需手动选择当前识别语种以提高准确率",
+        approx_bytes=423_500_000,
+        description="低负载真流式（英 Medium / 日 Small / 中 Tiny），需手动切换语种；日语与干净英语较准，中文为 Tiny 版偏基础且无标点",
     ),
     "moonshine_v2_small_en": ModelSpec(
         id="moonshine_v2_small_en",
@@ -103,8 +91,8 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         manual_language_required=False,
         folder_name="moonshine:small:en",
         download_url="moonshine://small/en",
-        approx_bytes=125_000_000,
-        description="纯英语真流式，整机 CPU 仅 ~4%，句末定稿 ~399ms，0 显存",
+        approx_bytes=142_500_000,
+        description="纯英语轻量真流式，纯 CPU 低占用（峰值约 0.34 GB）、出字快；抗噪与生僻词准确率低于 Parakeet",
     ),
     "moonshine_v2_small_ja": ModelSpec(
         id="moonshine_v2_small_ja",
@@ -116,8 +104,8 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         manual_language_required=False,
         folder_name="moonshine:small:ja",
         download_url="moonshine://small/ja",
-        approx_bytes=125_000_000,
-        description="纯日语真流式，整机 CPU <1%，日语准确度极高，0 显存",
+        approx_bytes=121_800_000,
+        description="纯日语轻量真流式，日语识别准确率高且内存占用小（峰值约 0.34 GB），输出不含句末标点",
     ),
     "opus_mt_en_zh": ModelSpec(
         id="opus_mt_en_zh",
@@ -129,12 +117,12 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         manual_language_required=False,
         folder_name="opus-mt-en-zh-ct2-int8",
         download_url="hf://Zoowr/opus-mt-en-zh-ct2-int8",
-        approx_bytes=82_000_000,
-        description="本地纯 CPU 0 显存仅 ~26ms 极速英译中，混合草稿模式下负责英语极速草稿",
+        approx_bytes=84_200_000,
+        description="极轻极快的纯 CPU 英译中模型（峰值约 160 MB），最适合句中极速草稿；专有名词易直译，不支持上下文",
     ),
     "nllb_200_600m_zh": ModelSpec(
         id="nllb_200_600m_zh",
-        name="NLLB-200-distilled-600M (CT2 INT8 · 多语零显存草稿)",
+        name="NLLB-200-distilled-600M (CT2 INT8)",
         family="nllb_ct2",
         kind="translation",
         languages=("auto", "ja", "ko", "de", "ru", "fr", "es", "en", "zh-Hans", "zh-Hant"),
@@ -142,25 +130,12 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         manual_language_required=False,
         folder_name="nllb-200-distilled-600M-ct2-int8",
         download_url="hf://mijuanlo/nllb-200-distilled-600M-ct2-int8",
-        approx_bytes=634_000_000,
-        description="纯 CPU 0 显存多语种极速翻译（日/韩/德/俄/法/西/英↔中，~60–120ms），混合模式下与 OPUS-MT 自动按语种分流",
-    ),
-    "hy_mt_1_8b": ModelSpec(
-        id="hy_mt_1_8b",
-        name="腾讯 HY-MT1.5-1.8B (GGUF Q4_K_M · 零显存高精多语)",
-        family="hy_mt_gguf",
-        kind="translation",
-        languages=("auto", "zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "ru", "fr", "es"),
-        default_language="auto",
-        manual_language_required=False,
-        folder_name="hy-mt1.5-1.8b-gguf",
-        download_url="https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q4_K_M.gguf",
-        approx_bytes=1_133_080_512,
-        description="腾讯混元 1.8B 专业翻译模型（33 语双向互译含日↔中/英↔中/中→英日，纯 CPU 0 显存，可选按需下载）",
+        approx_bytes=633_300_000,
+        description="免 llama 运行时的多语种纯 CPU 翻译（覆盖 20+ 语种），但口语自然度弱于 PLaMo 且偶现生词缺字，适合作为多语草稿备选",
     ),
     "speaker_campplus_zh_en": ModelSpec(
         id="speaker_campplus_zh_en",
-        name="3D-Speaker CAM++ 声纹识别 (192维 · 多语种)",
+        name="3D-Speaker CAM++ 声纹识别",
         family="speaker_id",
         kind="speaker",
         languages=("auto",),
@@ -169,7 +144,7 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         folder_name="3dspeaker-campplus-zh-en-16k",
         download_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
         approx_bytes=28_300_000,
-        description="阿里 3D-Speaker CAM++ 本地声纹模型（28MB / ~25ms CPU），自动聚类区分发言人并与 VRCX-0 好友绑定",
+        description="本地 192 维声纹特征提取模型，纯 CPU 极低开销（峰值约 130 MB），用于离线自动区分发言人并关联 VRCX 房间成员",
     ),
 }
 
@@ -210,7 +185,7 @@ def _is_sherpa_installed(folder: pathlib.Path, model_id: str) -> bool:
         return (folder / "model.int8.onnx").is_file() and (folder / "tokens.txt").is_file()
     if model_id == "funasr_nano":
         return (folder / "llm.int8.onnx").is_file() and (folder / "encoder_adaptor.int8.onnx").is_file()
-    if model_id in ("parakeet_tdt_en", "parakeet_tdt_v3_eu"):
+    if model_id == "parakeet_tdt_en":
         return (folder / "encoder.int8.onnx").is_file() and (folder / "joiner.int8.onnx").is_file()
     return False
 
@@ -375,6 +350,41 @@ class DownloadManager:
         )
         t.start()
         return {"status": "downloading", "model_id": model_id}
+
+    def delete_model(self, model_id: str) -> dict[str, Any]:
+        spec = MODEL_SPECS.get(model_id)
+        if not spec:
+            raise ValueError(f"Unknown model id: {model_id}")
+        with self._lock:
+            existing = self._jobs.get(model_id)
+            if existing and existing.get("status") in ("downloading", "verifying"):
+                raise RuntimeError("Model is currently downloading or verifying")
+            self._jobs.pop(model_id, None)
+
+        removed = False
+        if spec.family == "moonshine":
+            root = _moonshine_cache_root()
+            if root.exists():
+                names = {
+                    "moonshine_v2_small_en": ["small-streaming-en"],
+                    "moonshine_v2_small_ja": ["small-streaming-ja"],
+                    "moonshine_v2_medium": ["medium-streaming-en", "tiny-streaming-zh"],
+                }.get(model_id, [])
+                for name in names:
+                    sub = root / name
+                    if sub.exists():
+                        shutil.rmtree(sub)
+                        removed = True
+        else:
+            for base in candidate_model_dirs(self.target_root):
+                for sub in (base / spec.folder_name, base / "local_streaming" / spec.folder_name):
+                    if sub.is_dir():
+                        shutil.rmtree(sub)
+                        removed = True
+                archive = base / f"{spec.folder_name}.tar.bz2"
+                if archive.is_file():
+                    archive.unlink(missing_ok=True)
+        return {"status": "not_downloaded", "model_id": model_id, "removed": removed}
 
     def _update(self, model_id: str, **kwargs: Any) -> None:
         with self._lock:

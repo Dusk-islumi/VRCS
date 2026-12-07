@@ -120,6 +120,16 @@ pub(crate) fn maybe_trigger_opus_hybrid_draft(
     {
         return;
     }
+    let draft_engine = engine.draft_engine_pref();
+    if draft_engine == "opus_mt" {
+        let tgt_is_zh = target_language.to_ascii_lowercase().starts_with("zh");
+        let src_non_en = detected_src
+            .as_deref()
+            .is_some_and(|src| !src.eq_ignore_ascii_case("en") && !src.to_ascii_lowercase().starts_with("en-"));
+        if !tgt_is_zh || src_non_en {
+            return;
+        }
+    }
 
     let my_seq = {
         let mut drafts = hybrid_drafts.lock().expect("hybrid drafts lock");
@@ -167,7 +177,13 @@ pub(crate) fn maybe_trigger_opus_hybrid_draft(
     let target_for_req = target_language.clone();
     tokio::spawn(async move {
         let Ok((translated, _elapsed_ms, _model)) = engine
-            .translate_local_fast(&text_owned, lang_owned.as_deref(), &target_for_req, 1)
+            .translate_local_fast(
+                &text_owned,
+                lang_owned.as_deref(),
+                &target_for_req,
+                1,
+                &draft_engine,
+            )
             .await
         else {
             return;

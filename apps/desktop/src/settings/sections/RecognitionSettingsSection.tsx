@@ -8,19 +8,29 @@ import {
   liveTranslationServiceName,
   recognitionProfiles,
   recognitionServicesForProfile,
+  updateRecognitionServiceSettings,
 } from "../../providers/recognition-services";
 import type {
   ApiProfileView,
   ProviderDefinition,
 } from "../../providers/types";
 import type { Settings } from "../types";
+import { CloudAsrModelFields } from "../../mod/asr/CloudAsrModelFields";
+import {
+  LocalAsrModelFields,
+  LocalStreamingRuntimeRow,
+} from "../../mod/asr/LocalStreamingSettings";
 import {
   ModRecognitionPanels,
   modRecognitionSourceOptions,
 } from "../../mod/asr/ModAsrSettingsSlots";
-import { isLocalAsrBackend } from "../../mod/asr/recognition-services";
-import { CloudProviderSettings } from "../recognition/CloudProviderSettings";
-import { ManagedQwenSettings } from "../recognition/ManagedQwenSettings";
+import {
+  coerceLanguagesForLocalEngine,
+  isLocalAsrBackend,
+  LOCAL_MODEL_SERVICE_SOURCE,
+  LOCAL_STREAMING_RECOGNITION_SOURCE,
+  localAsrSupportedLanguages,
+} from "../../mod/asr/recognition-services";
 import { RecognitionLanguagesGroup } from "../recognition/RecognitionLanguageSelect";
 import { VadSettings } from "../recognition/VadSettings";
 import { recognitionSourceValue } from "../settings-derived";
@@ -28,13 +38,10 @@ import type { RecognitionActions, RecognitionModels } from "../settings-types";
 import { Select } from "../SettingsControls";
 import { CapabilityNotice, usePlatformCapabilities } from "../../core-client/capabilities";
 
-const KNOWN_RUNTIME_STATUSES = new Set(["not_loaded", "loading", "ready", "error", "unknown"]);
-
 export function RecognitionSettingsSection({
   draft,
   apiProfiles,
   providerDefinitions,
-  modelStatus,
   models,
   actions,
   onManageLocalModels,
@@ -51,14 +58,9 @@ export function RecognitionSettingsSection({
   const { core } = usePlatformCapabilities();
   const usesManagedQwen = draft.asr.backend === "qwen_local_managed";
   const usesLocalAsr = isLocalAsrBackend(draft.asr.backend);
-  const localizedModelStatus = KNOWN_RUNTIME_STATUSES.has(modelStatus)
-    ? t(`settings.recognition.runtimeStatus.${modelStatus}`)
-    : modelStatus;
-  const recognitionSource = recognitionSourceValue(draft.asr);
+  const recognitionSource = usesLocalAsr ? LOCAL_MODEL_SERVICE_SOURCE : recognitionSourceValue(draft.asr);
   const sourceOptions = [
     ...modRecognitionSourceOptions(t),
-    { value: MANAGED_QWEN_RECOGNITION_SOURCE, label: t("settings.recognition.managedQwenSource"),
-      disabled: !core?.inference.qwen_cpu.supported, description: !core?.inference.qwen_cpu.supported ? t("platform.qwen_unavailable") : undefined },
     ...recognitionProfiles(apiProfiles)
       .map((profile) => {
         const providerLabel = profile.provider_display_name;
@@ -84,27 +86,51 @@ export function RecognitionSettingsSection({
   const languageModel = usesLocalAsr
     ? undefined
     : (service ? (draft.asr.service_settings[service.id]?.model ?? service.models[0] ?? "") : "");
-  const supportedLanguages = usesLocalAsr ? undefined : service?.recognition_languages;
+  const supportedLanguages = usesLocalAsr
+    ? localAsrSupportedLanguages(draft.asr)
+    : service?.recognition_languages;
+
+  const handleSelectLocalService = (nextService: "local_streaming_asr" | "qwen_local_managed") => {
+    actions.updateRecognitionSource(
+      nextService === "qwen_local_managed"
+        ? MANAGED_QWEN_RECOGNITION_SOURCE
+        : LOCAL_STREAMING_RECOGNITION_SOURCE,
+    );
+  };
+
+  const handleSelectStreamingEngine = (engine: string) => {
+    const threads = draft.asr.local_streaming?.threads ?? 6;
+    actions.updateAsr("local_streaming", { engine, threads });
+    const nextSpeakerLangs = coerceLanguagesForLocalEngine(engine, draft.asr.speaker_languages);
+    if (JSON.stringify(nextSpeakerLangs) !== JSON.stringify(draft.asr.speaker_languages)) {
+      actions.updateAsr("speaker_languages", nextSpeakerLangs);
+    }
+  };
 
   return (
     <div className="settings-section settings-section-active recognition-section" id="settings-panel-recognition" role="tabpanel" aria-labelledby="settings-tab-recognition">
       <div className="section-heading">
-        <div><AudioLines size={18} /><h2>{t("settings.recognition.title")}</h2>{usesManagedQwen && <span className="status-chip">{t("settings.recognition.status", { status: localizedModelStatus })}</span>}</div>
-        {usesLocalAsr && onManageLocalModels && <button className="secondary-button" type="button"
-          onClick={onManageLocalModels}>
-          <HardDrive size={15} />{t("settings.modelAssignments.manageLocalModels")}
-        </button>}
+        <div>
+          <AudioLines size={18} />
+          <h2>{t("settings.recognition.title")}</h2>
+        </div>
+        {usesLocalAsr && onManageLocalModels && (
+          <button className="secondary-button" type="button" onClick={onManageLocalModels}>
+            <HardDrive size={15} />
+            {t("settings.modelAssignments.manageLocalModels")}
+          </button>
+        )}
       </div>
       {usesManagedQwen && <CapabilityNotice capability={core?.inference.qwen_cpu} />}
       <div className="recognition-config">
         <div className="recognition-config-row recognition-source-row">
           <div className="recognition-config-title">
             <Languages size={17} />
-            <span><strong>{t("settings.recognition.source")}</strong></span>
+            <span><strong>{t("modAsr.providerLabel")}</strong></span>
           </div>
           <div className="recognition-config-fields">
             <Select
-              label={t("settings.recognition.source")}
+              label={t("modAsr.providerLabel")}
               hideLabel
               value={recognitionSource}
               options={sourceOptions}
@@ -113,25 +139,55 @@ export function RecognitionSettingsSection({
             />
           </div>
         </div>
-        {!usesLocalAsr && (
-          <CloudProviderSettings
-            draft={draft}
-            apiProfiles={apiProfiles}
-            providerDefinitions={providerDefinitions}
-            disabled={false}
-            onUpdateAsr={actions.updateAsr}
-            onSelectService={actions.updateRecognitionService}
+
+        <div className="recognition-config-row">
+          <div className="recognition-config-title">
+            <HardDrive size={17} />
+            <span><strong>{t("modAsr.recognitionModelSection")}</strong></span>
+          </div>
+          <div className="recognition-config-fields">
+            {usesLocalAsr ? (
+              <LocalAsrModelFields
+                asr={draft.asr}
+                qwenModels={models.qwen}
+                qwenReady={models.qwenReady}
+                qwenRuntime={models.qwenRuntime}
+                disabled={false}
+                onSelectLocalService={handleSelectLocalService}
+                onSelectStreamingEngine={handleSelectStreamingEngine}
+                onUpdateManagedQwen={actions.updateManagedQwen}
+                onDownloadQwenRuntime={actions.downloadQwenRuntime}
+                onCancelQwenRuntimeDownload={actions.cancelQwenRuntimeDownload}
+              />
+            ) : (
+              <CloudAsrModelFields
+                asr={draft.asr}
+                apiProfiles={apiProfiles}
+                providerDefinitions={providerDefinitions}
+                disabled={false}
+                onSelectService={actions.updateRecognitionService}
+                onUpdateServiceSettings={(serviceId, patch) => {
+                  const next = updateRecognitionServiceSettings(draft.asr, serviceId, patch);
+                  actions.updateAsr("service_settings", next.service_settings);
+                }}
+              />
+            )}
+          </div>
+        </div>
+
+        {usesLocalAsr && (
+          <LocalStreamingRuntimeRow
+            asr={draft.asr}
+            qwenRuntime={models.qwenRuntime}
+            disabled={usesManagedQwen ? !core?.inference.qwen_cpu.supported : false}
+            onUpdateThreads={(threads) => actions.updateAsr("local_streaming", {
+              engine: draft.asr.local_streaming?.engine ?? "sensevoice_small",
+              threads,
+            })}
+            onUpdateQwenDevice={(device) => actions.updateManagedQwen("device", device)}
           />
         )}
-        {usesManagedQwen && <ManagedQwenSettings
-          draft={draft}
-          models={models.qwen}
-          ready={models.qwenReady}
-          runtime={models.qwenRuntime}
-          disabled={!core?.inference.qwen_cpu.supported}
-          onUpdateQwen={actions.updateManagedQwen}
-        />}
-        <ModRecognitionPanels draft={draft} onUpdateAsr={actions.updateAsr} />
+
         <div className="recognition-config-row">
           <div className="recognition-config-title">
             <Languages size={17} />
@@ -150,7 +206,22 @@ export function RecognitionSettingsSection({
             />
           </div>
         </div>
-        <VadSettings vad={draft.vad} backend={draft.asr.backend} service={service} disabled={false} onUpdate={actions.updateVad} />
+
+        <ModRecognitionPanels
+          draft={draft}
+          apiProfiles={apiProfiles}
+          providerDefinitions={providerDefinitions}
+          models={models}
+          actions={actions}
+        />
+
+        <VadSettings
+          vad={draft.vad}
+          backend={draft.asr.backend}
+          service={service}
+          disabled={false}
+          onUpdate={actions.updateVad}
+        />
       </div>
     </div>
   );

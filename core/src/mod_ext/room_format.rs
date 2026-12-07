@@ -10,6 +10,8 @@ pub(crate) const MAX_WORLD_SESSION_TITLE_CHARS: usize = 64;
 pub(crate) struct ParsedVrchatLocation {
     pub(crate) instance_key: Option<String>,
     pub(crate) room_type: Option<&'static str>,
+    pub(crate) region: Option<String>,
+    pub(crate) room_number: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +20,8 @@ pub(crate) struct DetectedVrchatRoom {
     pub(crate) location: Option<String>,
     pub(crate) instance_key: Option<String>,
     pub(crate) room_type: Option<&'static str>,
+    pub(crate) region: Option<String>,
+    pub(crate) room_number: Option<String>,
     pub(crate) effective_instance_key: String,
     pub(crate) formatted_title: Option<String>,
 }
@@ -50,6 +54,7 @@ pub(crate) fn parse_vrchat_location(raw: &str) -> ParsedVrchatLocation {
     let mut has_can_request_invite = false;
     let mut has_hidden = false;
     let mut has_friends = false;
+    let mut region: Option<String> = None;
 
     for tag in inst_part.split('~').skip(1) {
         let lower = tag.trim().to_ascii_lowercase();
@@ -67,8 +72,21 @@ pub(crate) fn parse_vrchat_location(raw: &str) -> ParsedVrchatLocation {
             has_hidden = true;
         } else if lower.starts_with("friends(") {
             has_friends = true;
+        } else if let Some(rest) = lower.strip_prefix("region(") {
+            region = rest
+                .strip_suffix(')')
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(|value| value.to_ascii_uppercase());
         }
     }
+
+    let room_number = inst_part
+        .split('~')
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 16 && value.chars().all(|ch| ch.is_ascii_alphanumeric()))
+        .map(str::to_owned);
 
     let room_type = if has_group {
         match group_access_type.as_deref() {
@@ -91,7 +109,119 @@ pub(crate) fn parse_vrchat_location(raw: &str) -> ParsedVrchatLocation {
     ParsedVrchatLocation {
         instance_key: Some(trimmed.to_owned()),
         room_type,
+        region,
+        room_number,
     }
+}
+
+/// Formats a VRChat world display string from user-configured ordered parts
+/// (`world`, `room_type`, `region`, `room_number`).
+/// When `parts == ["world", "room_type"]`, preserves `"{world} - {room_type}"`.
+pub(crate) fn format_world_title_parts(
+    world_name: Option<&str>,
+    room_type: Option<&str>,
+    region: Option<&str>,
+    room_number: Option<&str>,
+    parts: &[String],
+) -> String {
+    let clean_world = world_name
+        .map(|w| w.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|w| !w.is_empty());
+    if parts.len() == 2 && parts[0] == "world" && parts[1] == "room_type" {
+        return clean_world
+            .as_deref()
+            .map(|w| format_world_session_title(w, room_type))
+            .unwrap_or_default();
+    }
+
+    let clean_rt = room_type.map(str::trim).filter(|s| !s.is_empty());
+    let clean_region = region
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase());
+    let clean_num = room_number
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.starts_with('#') {
+                s.to_owned()
+            } else {
+                format!("#{s}")
+            }
+        });
+
+    let mut non_world_len = 0usize;
+    let mut active_count = 0usize;
+    let mut has_world = false;
+    for part in parts {
+        match part.as_str() {
+            "world" if clean_world.is_some() => {
+                has_world = true;
+                active_count += 1;
+            }
+            "room_type" if clean_rt.is_some() => {
+                non_world_len += clean_rt.unwrap_or_default().chars().count();
+                active_count += 1;
+            }
+            "region" if clean_region.is_some() => {
+                non_world_len += clean_region.as_deref().unwrap_or_default().chars().count();
+                active_count += 1;
+            }
+            "room_number" if clean_num.is_some() => {
+                non_world_len += clean_num.as_deref().unwrap_or_default().chars().count();
+                active_count += 1;
+            }
+            _ => {}
+        }
+    }
+    if active_count == 0 {
+        return clean_world
+            .unwrap_or_default()
+            .chars()
+            .take(MAX_WORLD_SESSION_TITLE_CHARS)
+            .collect::<String>()
+            .trim_end()
+            .to_owned();
+    }
+
+    let sep_len = active_count.saturating_sub(1) * 3; // " - "
+    let world_budget = if has_world {
+        MAX_WORLD_SESSION_TITLE_CHARS.saturating_sub(non_world_len + sep_len).max(8)
+    } else {
+        0
+    };
+    let truncated_world = clean_world.map(|w| {
+        if w.chars().count() <= world_budget {
+            w
+        } else {
+            w.chars()
+                .take(world_budget)
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        }
+    });
+
+    let mut pieces: Vec<String> = Vec::new();
+    for part in parts {
+        let item = match part.as_str() {
+            "world" => truncated_world.clone(),
+            "room_type" => clean_rt.map(str::to_owned),
+            "region" => clean_region.clone(),
+            "room_number" => clean_num.clone(),
+            _ => None,
+        };
+        if let Some(val) = item.filter(|s| !s.is_empty()) && !pieces.contains(&val) {
+            pieces.push(val);
+        }
+    }
+    pieces
+        .join(" - ")
+        .chars()
+        .take(MAX_WORLD_SESSION_TITLE_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
 }
 
 /// Formats a VRChat world session title (`"{world} - {room_type}"` or cleaned `world`),
@@ -238,6 +368,8 @@ pub(crate) fn resolve_vrchat_room(
         location: raw_location,
         instance_key: parsed.instance_key,
         room_type: parsed.room_type,
+        region: parsed.region,
+        room_number: parsed.room_number,
         effective_instance_key,
         formatted_title,
     })
@@ -381,6 +513,8 @@ pub(crate) fn room_has_richer_metadata(
         || (curr.world_name.is_some()
             && !same_world_name(prev.world_name.as_deref(), curr.world_name.as_deref()))
         || (prev.room_type.is_none() && curr.room_type.is_some())
+        || (prev.region.is_none() && curr.region.is_some())
+        || (prev.room_number.is_none() && curr.room_number.is_some())
 }
 
 /// Merges two snapshots of the same VRChat room, keeping the stronger canonical key, room type,
@@ -401,6 +535,11 @@ pub(crate) fn merge_same_detected_room(
         .or_else(|| previous.instance_key.clone());
     let location = next.location.clone().or_else(|| previous.location.clone());
     let room_type = next.room_type.or(previous.room_type);
+    let region = next.region.clone().or_else(|| previous.region.clone());
+    let room_number = next
+        .room_number
+        .clone()
+        .or_else(|| previous.room_number.clone());
     let effective_instance_key = if keep_prev_key {
         previous.effective_instance_key.clone()
     } else {
@@ -415,6 +554,8 @@ pub(crate) fn merge_same_detected_room(
         location,
         instance_key,
         room_type,
+        region,
+        room_number,
         effective_instance_key,
         formatted_title,
     }

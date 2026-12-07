@@ -4,4 +4,4 @@ export type ModPage = "speakers" | "glossary";
 
 export type ModSubtitleSource = "game_ocr";
 
-export type ModTranslationBackend = "opus_mt_local" | "hy_mt_local";
+export type ModTranslationBackend = "opus_mt_local";

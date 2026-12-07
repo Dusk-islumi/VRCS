@@ -1,5 +1,6 @@
 //! VRCS-mod HTTP routes and health endpoint enrichments extracted from `core/src/server/`.
 
+mod asr_preview;
 mod conversations;
 mod game_ocr;
 mod local_engine;
@@ -12,7 +13,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 
 use crate::mod_ext::config::LOCAL_STREAMING_BACKEND;
 use crate::models::SpeakerIdentity;
@@ -30,6 +31,14 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .route(
             "/api/local-engine/models/{id}/download",
             post(local_engine::download_model),
+        )
+        .route(
+            "/api/local-engine/models/{id}",
+            delete(local_engine::delete_model),
+        )
+        .route(
+            "/api/mod/asr/context-preview",
+            post(asr_preview::preview),
         )
         .route(
             "/api/speakers",
@@ -103,8 +112,29 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
             get(conversations::conversations_meta),
         )
         .route(
+            "/api/mod/conversations/settings",
+            get(conversations::get_conversation_settings)
+                .put(conversations::update_conversation_settings),
+        )
+        .route(
+            "/api/mod/conversations/new",
+            post(conversations::create_manual_conversation),
+        )
+        .route(
             "/api/mod/conversations/prepare-capture-start",
             post(conversations::prepare_capture_start),
+        )
+        .route(
+            "/api/mod/conversations/{id}/pin",
+            put(conversations::set_conversation_pin),
+        )
+        .route(
+            "/api/mod/conversations/{id}/timeline",
+            get(conversations::conversation_timeline),
+        )
+        .route(
+            "/api/mod/conversations/{id}/segments/generate",
+            post(conversations::generate_segments),
         )
         .route(
             "/api/mod/conversations/{id}/summary",

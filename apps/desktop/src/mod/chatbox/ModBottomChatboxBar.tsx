@@ -1,7 +1,4 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-// 底栏复用了上游 chatbox-* 类名，必须自带这份样式：
-// 上游只有 ChatboxComposer 引入它，而普通窗口已经不再渲染那个组件。
-import "../../styles/chatbox.css";
 import { useTranslation } from "react-i18next";
 import {
   ChevronDown,

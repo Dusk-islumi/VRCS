@@ -178,6 +178,26 @@ impl Database {
             "UPDATE subtitles SET world_name = ?1, room_members = ?2 WHERE id = ?3",
             params![world_name, room_members_json, subtitle_id],
         )?;
+        // Once a conversation receives a real subtitle in its world, clear any temporary
+        // empty-world merge lineage so this conversation permanently stands on its own.
+        if world_name.is_some() {
+            let conv_row: Option<(String, String)> = self
+                .conn()
+                .query_row(
+                    "SELECT conversation_id, source FROM subtitles WHERE id = ?1",
+                    params![subtitle_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((conversation_id, source)) = conv_row && source != "world" {
+                let _ = self.conn().execute(
+                    "UPDATE mod_conversation_meta
+                     SET merged_from_conversation_id = NULL
+                     WHERE conversation_id = ?1 AND merged_from_conversation_id IS NOT NULL",
+                    params![&conversation_id],
+                );
+            }
+        }
         Ok(())
     }
 
@@ -307,17 +327,29 @@ impl Database {
         retention_days: i64,
     ) -> AppResult<ExpiredAudioClearPlan> {
         let cutoff = Utc::now() - Duration::days(retention_days.max(1));
+        let retain_pinned_audio = self.mod_conversation_settings()?.retain_pinned_audio;
 
         let transaction = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut stmt = transaction.prepare(
+        let query = if retain_pinned_audio {
             "SELECT id, audio_path, created_at
              FROM subtitles
              WHERE audio_path IS NOT NULL
                AND trim(audio_path) <> ''
-               AND COALESCE(audio_kept, 0) = 0",
-        )?;
+               AND COALESCE(audio_kept, 0) = 0
+               AND conversation_id NOT IN (
+                   SELECT conversation_id FROM mod_conversation_meta
+                   WHERE pinned_at IS NOT NULL
+               )"
+        } else {
+            "SELECT id, audio_path, created_at
+             FROM subtitles
+             WHERE audio_path IS NOT NULL
+               AND trim(audio_path) <> ''
+               AND COALESCE(audio_kept, 0) = 0"
+        };
+        let mut stmt = transaction.prepare(query)?;
         let candidates = stmt
             .query_map([], |row| {
                 Ok((

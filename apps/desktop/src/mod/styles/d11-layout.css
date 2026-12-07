@@ -21,6 +21,20 @@
 .app-shell .live-scroll-to-bottom {
   bottom: calc(var(--mod-chatbox-footer-height, 24px) + 14px);
 }
+.app-shell .live-scroll-to-bottom.mod-scroll-to-bottom-pill {
+  display: inline-flex;
+  width: auto;
+  min-width: 108px;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 14px 0 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 @media (max-width: 680px) {
   .app-shell.sidebar-open {
     --dock-sidebar-offset: 0px;
@@ -127,13 +141,19 @@
   cursor: not-allowed;
 }
 
-/* Sidebar primary navigation + collapsible History parent + pinned Settings footer */
+/* Sidebar primary navigation + compact divider + pinned Settings footer */
 .mod-sidebar-nav {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-top: 8px;
+  margin-top: 6px;
   flex: 0 0 auto;
+}
+.mod-sidebar-section-divider {
+  height: 1px;
+  flex: 0 0 1px;
+  margin: 4px 8px 2px;
+  background: var(--border);
 }
 .mod-sidebar-nav-item {
   position: relative;
@@ -220,16 +240,16 @@
 /* Keep sidebar list flex: 1 so bottom footer always pins to bottom */
 .conversation-sidebar > .conversation-sidebar-list {
   flex: 1 1 auto;
-  margin-top: 10px;
+  margin-top: 2px;
 }
 
 .mod-sidebar-footer {
   flex: 0 0 auto;
-  margin-top: 8px;
+  margin-top: 6px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
 }
-.mod-sidebar-settings-button {
+.mod-sidebar-nav-item.mod-sidebar-settings-button {
   justify-content: flex-start;
 }
 .mod-sidebar-update-dot {
@@ -264,9 +284,13 @@
   flex: 0 0 auto;
   flex-direction: column;
   align-items: center;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
+  margin-top: auto;
+  padding-top: 4px;
+  border-top: 0;
+}
+.mod-collapsed-sidebar-footer .mod-sidebar-settings-button {
+  justify-content: center;
+  place-items: center;
 }
 .mod-collapsed-sidebar-footer .mod-sidebar-update-dot {
   position: absolute;
@@ -275,6 +299,166 @@
   margin-left: 0;
   border: 1px solid var(--surface-elevated);
   box-shadow: none;
+}
+
+/* Collapsed sidebar click-to-open History Popover (responsive height + easy-to-drag scrollbar) */
+.mod-collapsed-history-popover {
+  position: fixed;
+  z-index: 260;
+  display: flex;
+  width: 284px;
+  max-width: calc(100vw - 28px);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  color: var(--text);
+  background: var(--surface-elevated, var(--surface));
+  box-shadow: var(--overlay-shadow, 0 16px 42px rgba(15, 23, 42, 0.22));
+  animation: vrcs-menu-pop-in 120ms ease-out;
+}
+.mod-collapsed-history-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.mod-collapsed-history-header strong {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+.mod-collapsed-history-header span {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text-quiet);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.mod-collapsed-history-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 6px 6px 10px 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: auto;
+}
+.mod-collapsed-history-list::-webkit-scrollbar {
+  width: 9px;
+}
+.mod-collapsed-history-list::-webkit-scrollbar-track {
+  margin: 6px 0;
+  background: transparent;
+}
+.mod-collapsed-history-list::-webkit-scrollbar-thumb {
+  min-height: 56px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--text-quiet) 44%, transparent);
+  background-clip: padding-box;
+}
+.mod-collapsed-history-list::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--text-secondary) 68%, transparent);
+}
+.mod-collapsed-history-group + .mod-collapsed-history-group {
+  margin-top: 8px;
+}
+.mod-collapsed-history-group-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 4px 4px;
+  padding: 2px 4px;
+  color: var(--text-quiet);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+}
+.mod-collapsed-history-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mod-collapsed-history-item {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out;
+}
+.mod-collapsed-history-item:hover {
+  color: var(--text);
+  background: var(--surface-hover, var(--surface-subtle));
+}
+.mod-collapsed-history-item.selected {
+  color: var(--primary-ink);
+  border-color: color-mix(in srgb, var(--primary) 30%, transparent);
+  background: var(--primary-softer);
+}
+.mod-collapsed-history-item-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+}
+.mod-collapsed-history-item-title > svg {
+  flex: 0 0 auto;
+  color: var(--text-quiet);
+}
+.mod-collapsed-history-item.selected .mod-collapsed-history-item-title > svg {
+  color: var(--primary-ink);
+}
+.mod-collapsed-history-item-title strong {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.mod-collapsed-history-item.selected .mod-collapsed-history-item-title strong {
+  color: var(--primary-ink);
+}
+.mod-collapsed-history-live-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-softer);
+}
+.mod-collapsed-history-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 22px;
+  color: var(--text-quiet);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.mod-collapsed-history-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--text-quiet);
+  font-size: 12px;
 }
 
 /* Fixed non-floating collapsible Chatbox footer bar */

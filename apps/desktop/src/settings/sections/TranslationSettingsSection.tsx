@@ -2,7 +2,6 @@ import { Languages, Workflow } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import {
-  HybridDraftSettingsRow,
   ModTranslationRouteHint,
 } from "../../mod/translation/HybridDraftSettingsRow";
 import {
@@ -121,11 +120,6 @@ export function TranslationSettingsSection({ draft, apiProfiles, applySettings, 
           </div>
         </div>
 
-        <HybridDraftSettingsRow
-          checked={Boolean(draft.translation.opus_hybrid_draft)}
-          onChange={(opus_hybrid_draft) => updateTranslation({ ...draft.translation, opus_hybrid_draft })}
-        />
-
         <div className="translation-config-row translation-routes-row">
           <div className="translation-config-title">
             <Languages size={17} />
@@ -140,7 +134,10 @@ export function TranslationSettingsSection({ draft, apiProfiles, applySettings, 
                 <small>{t("settings.translation.liveTranslateFirstTargetHint")}</small>
               </div>
             )}
-            <ModTranslationRouteHint backend={translationModelSelection(draft).backend} />
+            <ModTranslationRouteHint
+              backend={translationModelSelection(draft).backend}
+              model={translationModelSelection(draft).model}
+            />
             <TranslationRouteList
               modelSelection={translationModelSelection(draft)}
               title={t("settings.translation.targetLanguageForSelf")}

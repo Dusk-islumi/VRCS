@@ -122,7 +122,7 @@ fn fresh_database_sets_upstream_v11_and_latest_mod_schema_version() {
     let db = Database::open(&path).unwrap();
 
     assert_eq!(read_user_version(db.conn()), 11);
-    assert_eq!(LATEST_MOD_SCHEMA_VERSION, 6);
+    assert_eq!(LATEST_MOD_SCHEMA_VERSION, 9);
     assert_eq!(
         current_mod_schema_version(db.conn()).unwrap(),
         Some(LATEST_MOD_SCHEMA_VERSION)
@@ -619,7 +619,10 @@ fn mod_v5_database_upgrades_to_v6_idempotently_without_touching_user_version() {
     for _ in 0..2 {
         let db = Database::open(&path).unwrap();
         assert_eq!(read_user_version(db.conn()), 11);
-        assert_eq!(current_mod_schema_version(db.conn()).unwrap(), Some(6));
+        assert_eq!(
+            current_mod_schema_version(db.conn()).unwrap(),
+            Some(LATEST_MOD_SCHEMA_VERSION)
+        );
         assert!(table_exists(db.conn(), "mod_conversation_meta"));
         assert!(column_exists(db.conn(), "subtitles", "audio_kept"));
         assert!(column_exists(
@@ -1383,4 +1386,251 @@ fn new_conversation_rotates_stale_empty_active_conversation() {
         )
         .unwrap();
     assert!(should_archive_empty_active(db.conn(), &new_id).unwrap());
+}
+
+#[test]
+fn mod_v8_database_upgrades_to_v9_and_adds_missing_region_room_and_merge_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mod_v8_to_v9.db");
+    {
+        let db = Database::open(&path).unwrap();
+        db.add_subtitle(&make_subtitle("Persisted v8 text")).unwrap();
+    }
+    // Simulate a database created under yesterday's mod v8 before v9 columns existed.
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE mod_conversation_worlds DROP COLUMN region;
+             ALTER TABLE mod_conversation_worlds DROP COLUMN room_number;
+             ALTER TABLE mod_conversation_meta DROP COLUMN vrchat_region;
+             ALTER TABLE mod_conversation_meta DROP COLUMN vrchat_room_number;
+             ALTER TABLE mod_conversation_meta DROP COLUMN merged_from_conversation_id;
+             UPDATE mod_schema_version SET version = 8 WHERE singleton = 1;",
+        )
+        .unwrap();
+        assert_eq!(current_mod_schema_version(&conn).unwrap(), Some(8));
+        assert!(!column_exists(&conn, "mod_conversation_worlds", "region"));
+        assert!(!column_exists(
+            &conn,
+            "mod_conversation_meta",
+            "merged_from_conversation_id"
+        ));
+    }
+
+    for _ in 0..2 {
+        let db = Database::open(&path).unwrap();
+        assert_eq!(read_user_version(db.conn()), 11);
+        assert_eq!(current_mod_schema_version(db.conn()).unwrap(), Some(9));
+        assert!(column_exists(db.conn(), "mod_conversation_worlds", "region"));
+        assert!(column_exists(
+            db.conn(),
+            "mod_conversation_worlds",
+            "room_number"
+        ));
+        assert!(column_exists(
+            db.conn(),
+            "mod_conversation_meta",
+            "vrchat_region"
+        ));
+        assert!(column_exists(
+            db.conn(),
+            "mod_conversation_meta",
+            "vrchat_room_number"
+        ));
+        assert!(column_exists(
+            db.conn(),
+            "mod_conversation_meta",
+            "merged_from_conversation_id"
+        ));
+    }
+}
+
+#[test]
+fn empty_world_merge_world_title_format_manual_new_and_pin_audio_retention() {
+    use crate::mod_ext::db::conversation_settings::ModConversationSettings;
+    use crate::mod_ext::db::conversations::{SegmentsPrepareOutcome, VrchatRoomSyncOutcome};
+    use crate::mod_ext::room_format::resolve_vrchat_room;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world_merge.db");
+    let rec_dir = dir.path().join("recordings");
+    let mut db = Database::open(&path).unwrap();
+
+    // Configure full world title format: world + room_type + region + room_number, plus retain_pinned_audio
+    db.save_mod_conversation_settings(ModConversationSettings {
+        title_display_mode: "world".into(),
+        world_title_parts: vec![
+            "world".into(),
+            "room_type".into(),
+            "region".into(),
+            "room_number".into(),
+        ],
+        retain_pinned_audio: true,
+        local_draft_engine: "opus_mt".into(),
+        ..ModConversationSettings::default()
+    })
+    .unwrap();
+
+    let room_a = resolve_vrchat_room(
+        Some("World Alpha".into()),
+        Some("wrld_alpha:12345~hidden(usr_1)~region(jp)".into()),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let room_b = resolve_vrchat_room(
+        Some("World Beta Empty".into()),
+        Some("wrld_beta:67890~region(us)".into()),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let room_c = resolve_vrchat_room(
+        Some("World Gamma".into()),
+        Some("wrld_gamma:55555~friends(usr_1)~region(jp)".into()),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let room_d = resolve_vrchat_room(
+        Some("World Delta Trailing".into()),
+        Some("wrld_delta:99999~region(eu)".into()),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+
+    // 1) Enter World A and speak
+    assert!(matches!(
+        db.sync_active_conversation_for_vrchat_room(&room_a, false)
+            .unwrap(),
+        VrchatRoomSyncOutcome::Stamped { .. }
+    ));
+    let conv_a = db.active_conversation_id().unwrap();
+    let mut sub_a = make_subtitle("Hello inside Alpha");
+    sub_a.conversation_id = Some(conv_a.clone());
+    let saved_a = db.add_subtitle(&sub_a).unwrap();
+    db.set_subtitle_scene_context(saved_a.id.unwrap(), Some("World Alpha"), None)
+        .unwrap();
+    let wav_a = crate::mod_ext::db::speakers::save_utterance_wav(
+        &rec_dir,
+        &conv_a,
+        saved_a.id.unwrap(),
+        &[0.1; 160],
+        16_000,
+    )
+    .unwrap();
+    db.set_subtitle_audio_path(saved_a.id.unwrap(), &wav_a)
+        .unwrap();
+
+    let title_a: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT automatic_title FROM conversations WHERE id = ?1",
+            [&conv_a],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(title_a.as_deref(), Some("World Alpha - 好友+ - JP - #12345"));
+
+    // 2) Switch to World B (0 subtitles) -> rotates to conv_b temporarily
+    assert!(matches!(
+        db.sync_active_conversation_for_vrchat_room(&room_b, false)
+            .unwrap(),
+        VrchatRoomSyncOutcome::Rotated { .. }
+    ));
+    let conv_b = db.active_conversation_id().unwrap();
+    assert_ne!(conv_b, conv_a);
+
+    // 3) Switch to World C without speaking in B -> B merges into A as 0-subtitle world, C becomes active!
+    let outcome_c = db
+        .sync_active_conversation_for_vrchat_room(&room_c, false)
+        .unwrap();
+    assert!(matches!(outcome_c, VrchatRoomSyncOutcome::Stamped { .. }));
+    let conv_c = db.active_conversation_id().unwrap();
+    // Only conv_a and conv_c exist; conv_b was reused/merged cleanly without leaving an empty ghost session!
+    let catalog = db.conversation_catalog().unwrap();
+    assert_eq!(catalog.conversations.len(), 2);
+
+    // Speak in C
+    let mut sub_c = make_subtitle("Speaking in Gamma");
+    sub_c.conversation_id = Some(conv_c.clone());
+    let saved_c = db.add_subtitle(&sub_c).unwrap();
+    db.set_subtitle_scene_context(saved_c.id.unwrap(), Some("World Gamma"), None)
+        .unwrap();
+
+    // Verify conv_a kept its own title AND has World Beta Empty in its world trail with subtitle_count == 0
+    let title_a_after: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT automatic_title FROM conversations WHERE id = ?1",
+            [&conv_a],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        title_a_after.as_deref(),
+        Some("World Alpha - 好友+ - JP - #12345")
+    );
+    let meta = db.all_conversations_mod_meta().unwrap();
+    let meta_a = meta.get(&conv_a).unwrap();
+    assert_eq!(meta_a.worlds.len(), 2);
+    assert_eq!(meta_a.worlds[0].world_name, "World Alpha");
+    assert_eq!(meta_a.worlds[0].subtitle_count, 1);
+    assert_eq!(meta_a.worlds[1].world_name, "World Beta Empty");
+    assert_eq!(meta_a.worlds[1].subtitle_count, 0);
+    assert_eq!(
+        meta_a.worlds[1].display_label,
+        "World Beta Empty - 公开 - US - #67890"
+    );
+
+    // 4) Switch to World D (0 subtitles) then stop capture -> collapse_trailing_empty_world_active merges D into C!
+    assert!(matches!(
+        db.sync_active_conversation_for_vrchat_room(&room_d, false)
+            .unwrap(),
+        VrchatRoomSyncOutcome::Rotated { .. }
+    ));
+    assert_eq!(db.conversation_catalog().unwrap().conversations.len(), 3);
+    let collapsed = db.collapse_trailing_empty_world_active().unwrap();
+    assert!(collapsed.is_some());
+    assert_eq!(db.conversation_catalog().unwrap().conversations.len(), 2);
+    assert_eq!(db.active_conversation_id().unwrap(), conv_c);
+    let meta_c = db.all_conversations_mod_meta().unwrap();
+    let worlds_c = &meta_c.get(&conv_c).unwrap().worlds;
+    assert_eq!(worlds_c.len(), 2);
+    assert_eq!(worlds_c[0].world_name, "World Gamma");
+    assert_eq!(worlds_c[0].subtitle_count, 1);
+    assert_eq!(worlds_c[1].world_name, "World Delta Trailing");
+    assert_eq!(worlds_c[1].subtitle_count, 0);
+
+    // 5) Manual `+` in World D stamps World D's formatted title immediately
+    let manual = db
+        .create_manual_mod_conversation(Some(&room_d), false)
+        .unwrap();
+    assert_eq!(manual.archived_conversation_id.as_deref(), Some(conv_c.as_str()));
+    let active_manual = manual
+        .catalog
+        .conversations
+        .iter()
+        .find(|c| c.active)
+        .unwrap();
+    assert_eq!(
+        active_manual.automatic_title.as_deref(),
+        Some("World Delta Trailing - 公开 - EU - #99999")
+    );
+
+    // 6) Pinning conv_a marks its audio clips as kept when retain_pinned_audio == true
+    assert!(db.set_conversation_pinned(&conv_a, true).unwrap());
+    let retention = db.conversation_audio_retention(&conv_a).unwrap().unwrap();
+    assert!(retention.get(&saved_a.id.unwrap()).unwrap().kept);
+
+    // 7) Segments lifecycle on conv_a
+    let seg_prep = db.prepare_segments_generation(&conv_a, false).unwrap();
+    assert!(matches!(seg_prep, SegmentsPrepareOutcome::Queued));
+    assert!(db.mark_segments_running(&conv_a).unwrap());
+    assert_eq!(db.recover_interrupted_mod_segments().unwrap(), 1);
 }

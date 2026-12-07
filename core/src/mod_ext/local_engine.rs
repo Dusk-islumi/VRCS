@@ -27,6 +27,7 @@ struct RunningEngine {
 
 pub(crate) struct LocalEngineRuntime {
     models_dir: RwLock<PathBuf>,
+    draft_engine_pref: RwLock<String>,
     http: reqwest::Client,
     running: AsyncMutex<Option<RunningEngine>>,
 }
@@ -40,9 +41,29 @@ impl LocalEngineRuntime {
             .expect("local engine HTTP client");
         Arc::new(Self {
             models_dir: RwLock::new(models_dir),
+            draft_engine_pref: RwLock::new("auto".into()),
             http,
             running: AsyncMutex::new(None),
         })
+    }
+
+    pub(crate) fn set_draft_engine_pref(&self, pref: &str) {
+        let normalized = match pref.trim() {
+            "opus_mt" => "opus_mt",
+            "nllb" => "nllb",
+            _ => "auto",
+        };
+        *self
+            .draft_engine_pref
+            .write()
+            .expect("draft_engine_pref lock") = normalized.into();
+    }
+
+    pub(crate) fn draft_engine_pref(&self) -> String {
+        self.draft_engine_pref
+            .read()
+            .expect("draft_engine_pref lock")
+            .clone()
     }
 
     pub(crate) fn set_models_dir(&self, dir: PathBuf) {
@@ -307,6 +328,31 @@ impl LocalEngineRuntime {
         Ok(value)
     }
 
+    pub(crate) async fn delete_model(&self, model_id: &str) -> Result<Value, String> {
+        let ep = self.ensure_started().await?;
+        let resp = self
+            .http
+            .delete(format!("{}/v1/models/{model_id}", ep.base_url))
+            .bearer_auth(&ep.token)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|error| format!("Failed to delete local model: {error}"))?;
+        let status = resp.status();
+        let value = resp
+            .json::<Value>()
+            .await
+            .unwrap_or_else(|_| json!({ "error": "Invalid response" }));
+        if !status.is_success() {
+            let detail = value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Local model deletion failed");
+            return Err(detail.to_string());
+        }
+        Ok(value)
+    }
+
     #[allow(dead_code)]
     pub(crate) async fn translate_opus_mt(
         &self,
@@ -314,7 +360,7 @@ impl LocalEngineRuntime {
         beam_size: u8,
     ) -> Result<(String, f64), TranslationError> {
         let (translated, elapsed_ms, _) = self
-            .translate_local_fast(text, Some("en"), "zh-Hans", beam_size)
+            .translate_local_fast(text, Some("en"), "zh-Hans", beam_size, "opus_mt")
             .await?;
         Ok((translated, elapsed_ms))
     }
@@ -328,6 +374,7 @@ impl LocalEngineRuntime {
         source_language: Option<&str>,
         target_language: &str,
         beam_size: u8,
+        engine_pref: &str,
     ) -> Result<(String, f64, Option<String>), TranslationError> {
         let ep = self
             .ensure_started()
@@ -347,7 +394,7 @@ impl LocalEngineRuntime {
                 "source_language": source_language,
                 "target_language": target_language,
                 "beam_size": beam_size,
-                "engine": "auto",
+                "engine": engine_pref,
             }))
             .timeout(Duration::from_secs(8))
             .send()
@@ -367,13 +414,12 @@ impl LocalEngineRuntime {
         })?;
         if !status.is_success() {
             let err_code = value.get("code").and_then(Value::as_str);
-            let code = if matches!(
-                err_code,
-                Some("opus_mt.not_installed" | "nllb_200.not_installed")
-            ) {
-                "translation.local_model_missing"
-            } else {
-                "translation.local_runtime_unavailable"
+            let code = match err_code {
+                Some("opus_mt.not_installed" | "nllb_200.not_installed") => {
+                    "translation.local_model_missing"
+                }
+                Some("opus_mt.unsupported_language") => "translation.invalid_target_language",
+                _ => "translation.local_runtime_unavailable",
             };
             let detail = value
                 .get("error")

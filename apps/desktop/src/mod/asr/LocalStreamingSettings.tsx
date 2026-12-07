@@ -1,109 +1,69 @@
 import { useCallback, useEffect, useState } from "react";
-import { Cpu, Download, HardDrive, Languages, RefreshCw } from "lucide-react";
+import { Cpu, HardDrive } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { localEngineApi, type LocalEngineModel } from "../local-engine-api";
-import { formatBytes } from "../../settings/settings-derived";
+import { usePlatformCapabilities } from "../../core-client/capabilities";
+import { managedQwenModelLabel } from "../../providers/recognition-services";
+import type { AsrSettings, QwenModelRecord, QwenRuntimeStatus } from "../../providers/types";
+import { InlineAlert } from "../../shared/ui/InlineAlert";
+import { QwenRuntimePanel } from "../../settings/recognition/ManagedQwenSettings";
 import { Select } from "../../settings/SettingsControls";
-import type { Settings } from "../../settings/types";
+import { localEngineApi, type LocalEngineModel } from "../local-engine-api";
+import {
+  LOCAL_ASR_CATALOG,
+  LOCAL_STREAMING_RECOGNITION_SOURCE,
+} from "./recognition-services";
 
-const FALLBACK_ASR_MODELS: Pick<
-  LocalEngineModel,
-  "id" | "name" | "languages" | "default_language" | "manual_language_required" | "description"
->[] = [
-  {
-    id: "sensevoice_small",
-    name: "SenseVoice-Small (INT8)",
-    languages: ["auto", "en", "ja", "zh", "ko"],
-    default_language: "auto",
-    manual_language_required: false,
-    description: "英/日/中/韩自动免切，单次推理 ~66ms，纯 CPU 0 显存，支持实时滑窗草稿",
-  },
-  {
-    id: "funasr_nano",
-    name: "Fun-ASR-Nano-2512 (INT8)",
-    languages: ["auto", "en", "ja", "zh", "ko"],
-    default_language: "auto",
-    manual_language_required: false,
-    description: "英/日/中/韩自动免切，2026 阿里新一代高精模型，标点与口语准确率极高",
-  },
-  {
-    id: "parakeet_tdt_en",
-    name: "NVIDIA Parakeet-TDT-0.6B-v2 (INT8)",
-    languages: ["en"],
-    default_language: "en",
-    manual_language_required: false,
-    description: "纯英语开源榜首，189ms 推理 / 零幻觉 / 标点大小写完美",
-  },
-  {
-    id: "parakeet_tdt_v3_eu",
-    name: "NVIDIA Parakeet-TDT-0.6B-v3 (INT8 · 25欧洲语种)",
-    languages: ["auto", "en", "de", "fr", "es"],
-    default_language: "auto",
-    manual_language_required: false,
-    description: "英/德/俄/法/西等25种欧洲语言自动免切，专治《德军总部》英德混杂及俄语，零幻觉",
-  },
-  {
-    id: "moonshine_v2_medium",
-    name: "Moonshine v2 Medium Streaming (中/英/日手动切换)",
-    languages: ["en", "ja", "zh"],
-    default_language: "en",
-    manual_language_required: true,
-    description: "真流式低 CPU（英 Medium / 日 Small / 中 Tiny），需手动选择当前识别语种以提高准确率",
-  },
-  {
-    id: "moonshine_v2_small_en",
-    name: "Moonshine v2 Small (EN)",
-    languages: ["en"],
-    default_language: "en",
-    manual_language_required: false,
-    description: "纯英语真流式，整机 CPU 仅 ~4%，句末定稿 ~399ms，0 显存",
-  },
-  {
-    id: "moonshine_v2_small_ja",
-    name: "Moonshine v2 Small (JA)",
-    languages: ["ja"],
-    default_language: "ja",
-    manual_language_required: false,
-    description: "纯日语真流式，整机 CPU <1%，日语准确度极高，0 显存",
-  },
-];
-
-export function LocalStreamingSettings({
-  draft,
+export function LocalAsrModelFields({
+  asr,
+  qwenModels,
+  qwenReady,
+  qwenRuntime,
   disabled,
-  onUpdateAsr,
+  onSelectLocalService,
+  onSelectStreamingEngine,
+  onUpdateManagedQwen,
+  onDownloadQwenRuntime,
+  onCancelQwenRuntimeDownload,
 }: {
-  draft: Settings;
+  asr: Pick<AsrSettings, "backend" | "local_streaming" | "managed_qwen" | "speaker_languages">;
+  qwenModels: QwenModelRecord[];
+  qwenReady: boolean;
+  qwenRuntime: QwenRuntimeStatus | null;
   disabled: boolean;
-  onUpdateAsr: <K extends keyof Settings["asr"]>(key: K, value: Settings["asr"][K]) => void;
+  onSelectLocalService: (service: "local_streaming_asr" | "qwen_local_managed") => void;
+  onSelectStreamingEngine: (engine: string) => void;
+  onUpdateManagedQwen: <K extends keyof AsrSettings["managed_qwen"]>(
+    key: K,
+    value: AsrSettings["managed_qwen"][K],
+  ) => void;
+  onDownloadQwenRuntime?: () => Promise<void>;
+  onCancelQwenRuntimeDownload?: () => Promise<void>;
 }) {
-  const { t, i18n } = useTranslation();
-  const locale = i18n.resolvedLanguage ?? "zh-CN";
+  const { t } = useTranslation();
+  const { core } = usePlatformCapabilities();
   const [models, setModels] = useState<LocalEngineModel[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
+  const isQwen = asr.backend === "qwen_local_managed";
+  const qwenSupported = core?.inference.qwen_cpu.supported ?? true;
 
   const loadModels = useCallback(async () => {
     try {
       const resp = await localEngineApi.models();
       setModels(resp.models.filter((item) => item.kind === "asr"));
-      setError("");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setLoading(false);
+    } catch {
+      // Keep catalog defaults if local engine is still starting
     }
   }, []);
 
   const anyBusy = models.some((m) => m.status === "downloading" || m.status === "verifying");
 
   useEffect(() => {
+    if (isQwen) return;
     let cancelled = false;
     void loadModels();
     const timer = window.setInterval(() => {
-      if (!cancelled && (anyBusy || downloadingId !== null)) {
+      if (!cancelled && anyBusy) {
         void loadModels();
       }
     }, 1000);
@@ -111,21 +71,10 @@ export function LocalStreamingSettings({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [anyBusy, downloadingId, loadModels]);
+  }, [anyBusy, isQwen, loadModels]);
 
-  const currentConfig = draft.asr.local_streaming ?? { engine: "sensevoice_small", threads: 6 };
-  const updateLocalStreaming = (patch: Partial<{ engine: string; threads: number }>) => {
-    onUpdateAsr("local_streaming", {
-      engine: currentConfig.engine ?? "sensevoice_small",
-      threads: currentConfig.threads ?? 6,
-      ...patch,
-    });
-  };
-  const selectedEngine = currentConfig.engine || "sensevoice_small";
-  const activeMeta = models.find((m) => m.id === selectedEngine)
-    ?? FALLBACK_ASR_MODELS.find((m) => m.id === selectedEngine)
-    ?? FALLBACK_ASR_MODELS[0];
-  const liveRecord = models.find((m) => m.id === selectedEngine);
+  const currentStreaming = asr.local_streaming ?? { engine: "sensevoice_small", threads: 6 };
+  const selectedEngine = currentStreaming.engine || "sensevoice_small";
 
   const statusLabel = (status?: LocalEngineModel["status"]) => {
     if (!status) return "";
@@ -136,143 +85,203 @@ export function LocalStreamingSettings({
     return t("settings.recognition.qwenStatus.not_downloaded");
   };
 
-  const options = (models.length ? models : FALLBACK_ASR_MODELS).map((item) => {
+  const serviceOptions = [
+    {
+      value: LOCAL_STREAMING_RECOGNITION_SOURCE,
+      label: t("modAsr.localStreamingService"),
+    },
+    {
+      value: "qwen_local_managed",
+      label: t("modAsr.managedQwenService"),
+      disabled: !qwenSupported,
+      description: !qwenSupported ? t("platform.qwen_unavailable") : undefined,
+    },
+  ];
+
+  const streamingOptions = LOCAL_ASR_CATALOG.map((item) => {
     const rec = models.find((m) => m.id === item.id);
     const suffix = rec ? ` · ${statusLabel(rec.status)}` : "";
-    return { value: item.id, label: `${item.name}${suffix}` };
+    return { value: item.id, label: `${rec?.name ?? item.name}${suffix}` };
   });
 
-  const primarySpeakerLang = draft.asr.speaker_languages[0] ?? "auto";
+  const qwenInstallation = qwenRuntime?.installation;
+  const qwenInstalling = qwenInstallation?.status === "downloading" || qwenInstallation?.status === "verifying";
 
-  const handleEngineChange = (nextEngine: string) => {
-    updateLocalStreaming({ engine: nextEngine });
-    const meta = models.find((m) => m.id === nextEngine)
-      ?? FALLBACK_ASR_MODELS.find((m) => m.id === nextEngine);
-    if (!meta) return;
-    if (meta.languages.length === 1) {
-      onUpdateAsr("speaker_languages", [meta.languages[0]]);
-    } else if (meta.manual_language_required && !meta.languages.includes(primarySpeakerLang)) {
-      onUpdateAsr("speaker_languages", [meta.default_language]);
-    } else if (!meta.manual_language_required && primarySpeakerLang !== "auto" && !meta.languages.includes(primarySpeakerLang)) {
-      onUpdateAsr("speaker_languages", []);
-    }
-  };
+  return (
+    <>
+      <Select
+        label={t("modAsr.recognitionService")}
+        value={isQwen ? "qwen_local_managed" : LOCAL_STREAMING_RECOGNITION_SOURCE}
+        options={serviceOptions}
+        disabled={disabled}
+        onChange={(value) => {
+          if (value === "qwen_local_managed" || value === LOCAL_STREAMING_RECOGNITION_SOURCE) {
+            onSelectLocalService(value);
+          }
+        }}
+      />
 
-  const handleDownload = async () => {
-    if (!liveRecord) return;
-    setDownloadingId(liveRecord.id);
-    try {
-      await localEngineApi.download(
-        liveRecord.id,
-        liveRecord.manual_language_required ? (draft.asr.speaker_languages[0] ?? activeMeta.default_language) : undefined,
-      );
-      await loadModels();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setDownloadingId(null);
-    }
-  };
-
-  const supportedLangs = activeMeta.languages.filter((l) =>
-    ["auto", "en", "ja", "zh", "ko", "es", "fr", "de"].includes(l),
+      {isQwen ? (
+        <>
+          {qwenRuntime && !qwenRuntime.available && qwenInstallation && (
+            onDownloadQwenRuntime && onCancelQwenRuntimeDownload ? (
+              <QwenRuntimePanel
+                runtime={qwenRuntime}
+                disabled={disabled || !qwenSupported}
+                onDownload={onDownloadQwenRuntime}
+                onCancelDownload={onCancelQwenRuntimeDownload}
+              />
+            ) : (
+              <p className="settings-field-note local-model-runtime-note" role="status">
+                {qwenInstalling
+                  ? t(`settings.recognition.qwenStatus.${qwenInstallation.status}`)
+                  : t("settings.recognition.qwenRuntimeMissing")}
+              </p>
+            )
+          )}
+          <Select
+            label={t("settings.recognition.model")}
+            value={asr.managed_qwen.package_id}
+            options={[
+              ...(!asr.managed_qwen.package_id
+                ? [{ value: "", label: t("settings.recognition.modelStatus.notSelected") }]
+                : []),
+              ...(qwenModels.length
+                ? qwenModels.map((model) => ({
+                    value: model.id,
+                    label: `${managedQwenModelLabel(model.id)} · ${t(`settings.recognition.qwenStatus.${model.status}`)}`,
+                  }))
+                : asr.managed_qwen.package_id
+                  ? [{ value: asr.managed_qwen.package_id, label: managedQwenModelLabel(asr.managed_qwen.package_id) }]
+                  : []),
+            ]}
+            disabled={disabled || !qwenSupported || !qwenReady}
+            onChange={(value) => onUpdateManagedQwen("package_id", value)}
+          />
+          <p className="settings-field-note mod-asr-context-unsupported">
+            {t("modAsr.contextUnsupportedNote")}
+          </p>
+        </>
+      ) : (
+        <>
+          <Select
+            label={t("settings.recognition.model")}
+            value={selectedEngine}
+            options={streamingOptions}
+            disabled={disabled}
+            onChange={onSelectStreamingEngine}
+          />
+          <p className="settings-field-note mod-asr-context-unsupported">
+            {t("modAsr.contextUnsupportedNote")}
+          </p>
+        </>
+      )}
+    </>
   );
-  const isDownloading = liveRecord?.status === "downloading" || liveRecord?.status === "verifying";
+}
 
-  return <>
+export function LocalAsrRuntimeFields({
+  asr,
+  qwenRuntime,
+  disabled,
+  onUpdateThreads,
+  onUpdateQwenDevice,
+}: {
+  asr: Pick<AsrSettings, "backend" | "local_streaming" | "managed_qwen">;
+  qwenRuntime: QwenRuntimeStatus | null;
+  disabled: boolean;
+  onUpdateThreads: (threads: number) => void;
+  onUpdateQwenDevice: (device: "auto" | "cpu" | "gpu") => void;
+}) {
+  const { t } = useTranslation();
+  const isQwen = asr.backend === "qwen_local_managed";
+  const threads = asr.local_streaming?.threads || 6;
+
+  if (isQwen) {
+    return (
+      <>
+        <Select
+          label={t("settings.recognition.device")}
+          value={asr.managed_qwen.device}
+          options={[
+            { value: "auto", label: t("common.autoSelect") },
+            { value: "cpu", label: "CPU" },
+            ...(qwenRuntime?.gpu_devices.length ? [{ value: "gpu", label: "GPU (Vulkan)" }] : []),
+            ...(asr.managed_qwen.device === "gpu" && !qwenRuntime?.gpu_devices.length
+              ? [{ value: "gpu", label: `GPU (Vulkan) · ${t("common.unavailable")}` }]
+              : []),
+          ]}
+          disabled={disabled}
+          onChange={(value) => onUpdateQwenDevice(value as "auto" | "cpu" | "gpu")}
+        />
+        {qwenRuntime?.fallback && (
+          <p className="model-manager-feedback" role="status">
+            {t("settings.recognition.qwenCpuFallback")}
+          </p>
+        )}
+        {qwenRuntime?.error && (
+          <InlineAlert tone="error" compact className="model-error">
+            {qwenRuntime.error}
+          </InlineAlert>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div className="field">
+        <span>{t("settings.recognition.device")}</span>
+        <div className="mod-asr-device-readonly">
+          <Cpu size={14} aria-hidden="true" />
+          <span>{t("modAsr.localStreamingDeviceCpu")}</span>
+        </div>
+      </div>
+      <Select
+        label={t("settings.recognition.localStreamingThreads")}
+        value={String(threads)}
+        options={[
+          { value: "4", label: t("modAsr.threadsOption4") },
+          { value: "6", label: t("modAsr.threadsOption6") },
+          { value: "8", label: t("modAsr.threadsOption8") },
+          { value: "12", label: t("modAsr.threadsOption12") },
+        ]}
+        disabled={disabled}
+        onChange={(value) => onUpdateThreads(Number(value) || 6)}
+      />
+    </>
+  );
+}
+
+export function LocalStreamingRuntimeRow({
+  asr,
+  qwenRuntime,
+  disabled,
+  onUpdateThreads,
+  onUpdateQwenDevice,
+}: {
+  asr: Pick<AsrSettings, "backend" | "local_streaming" | "managed_qwen">;
+  qwenRuntime: QwenRuntimeStatus | null;
+  disabled: boolean;
+  onUpdateThreads: (threads: number) => void;
+  onUpdateQwenDevice: (device: "auto" | "cpu" | "gpu") => void;
+}) {
+  const { t } = useTranslation();
+  return (
     <div className="recognition-config-row">
       <div className="recognition-config-title">
         <HardDrive size={17} />
-        <span><strong>{t("settings.recognition.localStreamingModel")}</strong></span>
+        <span><strong>{t("settings.recognition.execution")}</strong></span>
       </div>
       <div className="recognition-config-fields">
-        <Select
-          label={t("settings.recognition.model")}
-          value={selectedEngine}
-          options={options}
+        <LocalAsrRuntimeFields
+          asr={asr}
+          qwenRuntime={qwenRuntime}
           disabled={disabled}
-          onChange={handleEngineChange}
+          onUpdateThreads={onUpdateThreads}
+          onUpdateQwenDevice={onUpdateQwenDevice}
         />
       </div>
     </div>
-
-    <div className="recognition-config-row">
-      <div className="recognition-config-title">
-        <Languages size={17} />
-        <span><strong>{t("settings.recognition.localStreamingStatusTitle")}</strong></span>
-      </div>
-      <div className="recognition-config-fields">
-        <article className={`model-row model-status-${liveRecord?.status ?? "not_downloaded"}`}>
-          <div className="model-row-body">
-            <div className="model-row-title">
-              <strong>{activeMeta.name}</strong>
-              {liveRecord && <span className="model-size">{formatBytes(liveRecord.total_bytes, locale)}</span>}
-              {liveRecord?.status === "installed" && (
-                <span className="model-active-chip">{statusLabel("installed")}</span>
-              )}
-            </div>
-            <p>{activeMeta.description}</p>
-            {activeMeta.manual_language_required && (
-              <p className="settings-field-note">
-                {t("settings.recognition.moonshineManualLanguageHint")}
-              </p>
-            )}
-            {!activeMeta.manual_language_required && supportedLangs.includes("auto") && (
-              <p className="settings-field-note">
-                {t("settings.recognition.autoLanguageHint")}
-              </p>
-            )}
-            {isDownloading && liveRecord && (
-              <div className="model-progress-wrap">
-                <div className="model-progress-track" role="progressbar"
-                  aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(liveRecord.progress * 100)}>
-                  <span style={{ width: `${Math.max(0.02, liveRecord.progress) * 100}%` }} />
-                </div>
-                <span>{Math.round(liveRecord.progress * 100)}%</span>
-              </div>
-            )}
-            {(liveRecord?.error || error) && (
-              <p className="model-error" role="alert">{liveRecord?.error || error}</p>
-            )}
-          </div>
-          <div className="model-row-action">
-            {loading ? (
-              <RefreshCw size={15} className="spin" />
-            ) : liveRecord && liveRecord.status !== "installed" && !isDownloading ? (
-              <button
-                className="model-download-button"
-                type="button"
-                disabled={disabled || downloadingId !== null}
-                onClick={() => void handleDownload()}
-              >
-                <Download size={15} />
-                {t(liveRecord.status === "error" ? "common.retry" : "common.download")}
-              </button>
-            ) : null}
-          </div>
-        </article>
-      </div>
-    </div>
-
-    <div className="recognition-config-row">
-      <div className="recognition-config-title">
-        <Cpu size={17} />
-        <span><strong>{t("settings.recognition.localStreamingThreads")}</strong></span>
-      </div>
-      <div className="recognition-config-fields">
-        <Select
-          label={t("settings.recognition.localStreamingThreads")}
-          value={String(currentConfig.threads || 6)}
-          options={[
-            { value: "4", label: "4 Threads (省 CPU)" },
-            { value: "6", label: "6 Threads (推荐 / 默认)" },
-            { value: "8", label: "8 Threads (高速)" },
-            { value: "12", label: "12 Threads (极速)" },
-          ]}
-          disabled={disabled}
-          onChange={(value) => updateLocalStreaming({ threads: Number(value) || 6 })}
-        />
-      </div>
-    </div>
-  </>;
+  );
 }

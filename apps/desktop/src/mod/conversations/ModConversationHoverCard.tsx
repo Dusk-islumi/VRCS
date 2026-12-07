@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { LoaderCircle, Sparkles, Users } from "lucide-react";
+import { Globe2, LoaderCircle, Sparkles, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { ModConversationMetaItem } from "./api";
@@ -19,9 +19,17 @@ export interface HoverCardPosition {
 
 const HOVER_CARD_WIDTH = 300;
 const HOVER_CARD_ESTIMATED_HEIGHT = 188;
-const HOVER_CARD_MAX_HEIGHT = 320;
+const HOVER_CARD_MAX_HEIGHT = 340;
 const VIEWPORT_MARGIN = 12;
 const HORIZONTAL_GAP = 10;
+
+export function splitFirstSentence(text: string): { lead: string; rest: string } {
+  const trimmed = text.trim();
+  if (!trimmed) return { lead: "", rest: "" };
+  const match = /^(.+?(?:[。！？!?]|(?:\.(?=\s|$))|\n))([\s\S]*)$/.exec(trimmed);
+  if (!match) return { lead: trimmed, rest: "" };
+  return { lead: match[1].trimEnd(), rest: match[2] ?? "" };
+}
 
 export function computeHoverCardPosition(
   anchorRect: HoverAnchorRect,
@@ -82,12 +90,21 @@ export function ModConversationHoverCardContent({
     setMeasuredPosition((prev) =>
       prev.top === clamped.top && prev.left === clamped.left ? prev : clamped,
     );
-  }, [anchorRect, initialPosition, meta?.summary_text, meta?.speakers?.length, meta?.summary_status]);
+  }, [
+    anchorRect,
+    initialPosition,
+    meta?.summary_text,
+    meta?.speakers?.length,
+    meta?.worlds?.length,
+    meta?.summary_status,
+  ]);
 
   const summaryText = meta?.summary_text?.trim() || "";
+  const summaryParts = splitFirstSentence(summaryText);
   const summaryGenerating =
     meta?.summary_status === "pending" || meta?.summary_status === "running";
   const speakers = meta?.speakers ?? [];
+  const worlds = meta?.worlds ?? [];
 
   return (
     <div
@@ -110,11 +127,38 @@ export function ModConversationHoverCardContent({
             <span>{t("modConversations.summary.generating")}</span>
           </p>
         ) : summaryText ? (
-          <p className="mod-hover-summary">{summaryText}</p>
+          <p className="mod-hover-summary">
+            <strong className="mod-hover-summary-lead">{summaryParts.lead}</strong>
+            {summaryParts.rest}
+          </p>
         ) : (
           <p className="mod-hover-summary muted">{t("modConversations.hover.noSummary")}</p>
         )}
       </div>
+
+      {worlds.length > 0 && (
+        <div className="mod-hover-section">
+          <div className="mod-hover-heading">
+            <Globe2 size={13} aria-hidden="true" />
+            <span>{t("modConversations.hover.worldsLabel")}</span>
+          </div>
+          <ul className="mod-hover-worlds">
+            {worlds.map((world) => (
+              <li
+                key={`${world.world_name}-${world.first_seen_at}`}
+                className={`mod-hover-world-chip${world.subtitle_count === 0 ? " is-empty" : ""}`}
+                title={
+                  world.subtitle_count === 0
+                    ? t("modConversations.hover.emptyWorldTooltip")
+                    : undefined
+                }
+              >
+                {world.display_label || world.world_name}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="mod-hover-section">
         <div className="mod-hover-heading">

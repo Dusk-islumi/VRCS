@@ -177,20 +177,28 @@ pub(super) async fn update_settings(
     State(state): State<CaptureContext>,
     Json(payload): Json<SpeakerSettings>,
 ) -> ApiResult<Json<Value>> {
-    let (prev_mic, updated) = db_call(Arc::clone(&state.content.db), move |db| {
+    let (mic_changed, mut updated) = db_call(Arc::clone(&state.content.db), move |db| {
         let prev = db.speaker_settings()?;
         let next = db.update_speaker_settings(payload)?;
-        Ok((prev.microphone_asr_engine, next))
+        let changed = prev.microphone_asr_engine != next.microphone_asr_engine
+            || prev.microphone_asr != next.microphone_asr;
+        Ok((changed, next))
     })
     .await
     .map_err(|error| api_domain_error(error, "speakers.settings_update_failed"))?;
-    if prev_mic != updated.microphone_asr_engine
-        && let Err((_, body)) = crate::mod_ext::capture::reload_microphone_pipeline(&state).await
+    if mic_changed
+        && let Err((_, Json(body))) = crate::mod_ext::capture::reload_microphone_pipeline(&state).await
     {
+        let detail = body
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or("Failed to apply microphone recognition settings")
+            .to_owned();
         tracing::warn!(
-            ?body,
-            "Hot-reloading microphone pipeline after ASR engine change failed"
+            %detail,
+            "Hot-reloading microphone pipeline after ASR settings change failed"
         );
+        updated.microphone_asr_apply_error = Some(detail);
     }
     Ok(Json(json!(updated)))
 }

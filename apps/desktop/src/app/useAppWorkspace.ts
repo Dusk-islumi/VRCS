@@ -218,8 +218,8 @@ export function useAppWorkspace({
     setInterfaceScale,
   }), [interfaceScale, setInterfaceScale, settings]);
   const translationLanguageCodes = useMemo(
-    () => translationLanguageCodesForProfile(translationProfile, chatboxRoute?.backend),
-    [chatboxRoute?.backend, translationProfile],
+    () => translationLanguageCodesForProfile(translationProfile, chatboxRoute?.backend, chatboxRoute?.model),
+    [chatboxRoute?.backend, chatboxRoute?.model, translationProfile],
   );
   const allowCustomTranslationLanguage = supportsCustomTranslationLanguage(translationProfile);
   const providers = useMemo(() => ({

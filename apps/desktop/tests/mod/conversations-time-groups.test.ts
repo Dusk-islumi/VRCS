@@ -37,4 +37,15 @@ test("groupConversationsByTime splits conversations into today, 7 days, 30 days,
       { key: "older", ids: ["older"] },
     ],
   );
+
+  const pinnedGroups = groupConversationsByTime(summaries, "active-now", now, new Set(["older", "today-past"]));
+  assert.deepEqual(
+    pinnedGroups.map((g) => ({ key: g.key, ids: g.items.map((i) => i.id) })),
+    [
+      { key: "pinned", ids: ["older", "today-past"] },
+      { key: "today", ids: ["active-now"] },
+      { key: "last7Days", ids: ["within7"] },
+      { key: "last30Days", ids: ["within30"] },
+    ],
+  );
 });

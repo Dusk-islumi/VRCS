@@ -10,15 +10,31 @@ use crate::osc::OscChatboxDispatcher;
 
 pub(crate) fn on_database_opened(database: &mut Database) {
     // D10: Do not blindly rotate conversations on startup (avoids splitting an ongoing VRChat
-    // room session when VRCS restarts). Only clean up interrupted mod summary jobs.
+    // room session when VRCS restarts). Only clean up interrupted mod summary & segment jobs.
     if let Err(error) = database.recover_interrupted_mod_summaries() {
         tracing::warn!(%error, "Could not recover interrupted mod conversation summaries");
+    }
+    if let Err(error) = database.recover_interrupted_mod_segments() {
+        tracing::warn!(%error, "Could not recover interrupted mod conversation segments");
     }
 }
 
 pub(crate) fn load_osc_relay(db: &Mutex<Database>, osc: &OscChatboxDispatcher) {
     if let Ok(relay) = db.lock().expect("database lock").osc_relay_settings() {
         osc.update_relay(relay);
+    }
+}
+
+pub(crate) fn sync_local_engine_settings(
+    db: &Mutex<Database>,
+    local_engine: &LocalEngineRuntime,
+) {
+    if let Ok(settings) = db
+        .lock()
+        .expect("database lock")
+        .mod_conversation_settings()
+    {
+        local_engine.set_draft_engine_pref(&settings.local_draft_engine);
     }
 }
 

@@ -1,12 +1,16 @@
 //! 本地声纹说话人档案 + VRChat/VRCX-0 场景记忆仓储。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::config::{ManagedQwenConfig, RecognitionServiceSettings};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
+use crate::mod_ext::config::{
+    LOCAL_STREAMING_BACKEND, LocalStreamingAsrConfig, is_supported_local_streaming_engine,
+};
 use crate::models::{SpeakerIdentity, SubtitleTranslation, now_iso8601};
 
 const SPEAKER_COLORS: [&str; 8] = [
@@ -41,6 +45,32 @@ pub struct SceneMember {
     pub is_self: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MicrophoneAsrOverride {
+    pub backend: String,
+    #[serde(default)]
+    pub active_profile_id: Option<String>,
+    #[serde(default)]
+    pub service_settings: BTreeMap<String, RecognitionServiceSettings>,
+    #[serde(default)]
+    pub managed_qwen: ManagedQwenConfig,
+    #[serde(default)]
+    pub local_streaming: LocalStreamingAsrConfig,
+}
+
+impl MicrophoneAsrOverride {
+    pub(crate) fn sanitized(mut self) -> Self {
+        if self.backend == LOCAL_STREAMING_BACKEND
+            && (!is_supported_local_streaming_engine(&self.local_streaming.engine)
+                || self.local_streaming.engine == "parakeet_tdt_v3_eu")
+        {
+            self.local_streaming.engine = "sensevoice_small".into();
+        }
+        self.local_streaming.threads = self.local_streaming.threads.clamp(1, 32);
+        self
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -70,6 +100,10 @@ pub struct SpeakerSettings {
     pub auto_new_conversation: bool,
     #[serde(default = "default_mic_asr_engine")]
     pub microphone_asr_engine: String,
+    #[serde(default)]
+    pub microphone_asr: Option<MicrophoneAsrOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphone_asr_apply_error: Option<String>,
     #[serde(default = "default_true")]
     pub auto_generate_summary: bool,
 }
@@ -82,6 +116,8 @@ impl Default for SpeakerSettings {
             save_audio_recordings: true,
             auto_new_conversation: true,
             microphone_asr_engine: default_mic_asr_engine(),
+            microphone_asr: None,
+            microphone_asr_apply_error: None,
             auto_generate_summary: true,
         }
     }
@@ -580,11 +616,12 @@ impl Database {
             .conn()
             .query_row(
                 "SELECT enabled, match_threshold, save_audio_recordings, auto_new_conversation,
-                        microphone_asr_engine, auto_generate_summary
+                        microphone_asr_engine, auto_generate_summary, microphone_asr_json
                  FROM speaker_settings WHERE singleton = 1",
                 [],
                 |row| {
                     let raw_mic: String = row.get(4)?;
+                    let raw_override: Option<String> = row.get(6)?;
                     Ok(SpeakerSettings {
                         enabled: row.get::<_, i64>(0)? != 0,
                         match_threshold: (row.get::<_, f64>(1)? as f32)
@@ -592,6 +629,10 @@ impl Database {
                         save_audio_recordings: row.get::<_, i64>(2)? != 0,
                         auto_new_conversation: row.get::<_, i64>(3)? != 0,
                         microphone_asr_engine: sanitize_mic_asr_engine(&raw_mic),
+                        microphone_asr: raw_override
+                            .and_then(|json| serde_json::from_str::<MicrophoneAsrOverride>(&json).ok())
+                            .map(MicrophoneAsrOverride::sanitized),
+                        microphone_asr_apply_error: None,
                         auto_generate_summary: row.get::<_, i64>(5)? != 0,
                     })
                 },
@@ -609,18 +650,27 @@ impl Database {
             save_audio_recordings: settings.save_audio_recordings,
             auto_new_conversation: settings.auto_new_conversation,
             microphone_asr_engine: sanitize_mic_asr_engine(&settings.microphone_asr_engine),
+            microphone_asr: settings.microphone_asr.map(MicrophoneAsrOverride::sanitized),
+            microphone_asr_apply_error: None,
             auto_generate_summary: settings.auto_generate_summary,
         };
+        let override_json = clamped
+            .microphone_asr
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|err| AppError::internal(format!("Could not serialize microphone ASR override: {err}")))?;
         self.conn().execute(
-            "INSERT INTO speaker_settings(singleton, enabled, match_threshold, save_audio_recordings, auto_new_conversation, microphone_asr_engine, auto_generate_summary)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO speaker_settings(singleton, enabled, match_threshold, save_audio_recordings, auto_new_conversation, microphone_asr_engine, auto_generate_summary, microphone_asr_json)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(singleton) DO UPDATE SET
                  enabled = excluded.enabled,
                  match_threshold = excluded.match_threshold,
                  save_audio_recordings = excluded.save_audio_recordings,
                  auto_new_conversation = excluded.auto_new_conversation,
                  microphone_asr_engine = excluded.microphone_asr_engine,
-                 auto_generate_summary = excluded.auto_generate_summary",
+                 auto_generate_summary = excluded.auto_generate_summary,
+                 microphone_asr_json = excluded.microphone_asr_json",
             params![
                 i64::from(clamped.enabled),
                 clamped.match_threshold as f64,
@@ -628,6 +678,7 @@ impl Database {
                 i64::from(clamped.auto_new_conversation),
                 clamped.microphone_asr_engine,
                 i64::from(clamped.auto_generate_summary),
+                override_json,
             ],
         )?;
         Ok(clamped)

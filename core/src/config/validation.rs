@@ -1194,9 +1194,11 @@ fn validate_translation_selection(
     if selection.use_default_model || selection.backend == TranslationBackend::Api {
         return Ok(());
     }
-    let expected_model =
-        crate::mod_ext::config_validation::expected_mod_local_model(selection.backend)
-            .unwrap_or(crate::translation::MODEL_ID);
+    let expected_model = crate::mod_ext::config_validation::expected_mod_local_model(
+        selection.backend,
+        &selection.model,
+    )
+    .unwrap_or(crate::translation::MODEL_ID);
     if selection.profile_id.is_some() {
         return Err(format!(
             "{name} cannot select an API profile for local translation"

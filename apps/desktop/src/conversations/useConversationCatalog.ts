@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { subscribeCoreStreamResync } from "../core-client/useCoreEventStream";
+import { modConversationsApi } from "../mod/conversations/api";
 import { conversationsApi } from "./api";
 import {
   activeConversationId,
@@ -132,7 +133,12 @@ export function useConversationCatalog({
   const createConversation = useCallback(async (): Promise<boolean> => {
     const requestStartSequence = latestCatalogEventRef.current?.sequence ?? 0;
     try {
-      const response = await conversationsApi.createConversation();
+      let response: ConversationCatalog;
+      try {
+        response = await modConversationsApi.createManualConversation();
+      } catch {
+        response = await conversationsApi.createConversation();
+      }
       await applyCatalog(
         authoritativeResponse(response, requestStartSequence),
         "active",

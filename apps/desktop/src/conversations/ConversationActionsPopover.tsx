@@ -2,8 +2,11 @@ import { useEffect, useRef } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
+  ListTree,
   MessageSquareText,
   Pencil,
+  Pin,
+  PinOff,
   RotateCcw,
   Shapes,
   Sparkles,
@@ -30,7 +33,7 @@ export function conversationActionsPosition(
   clientY: number,
 ): ConversationActionsPosition {
   const width = 186;
-  const expectedHeight = 360;
+  const expectedHeight = 410;
   const gap = 4;
   const side = window.innerHeight - clientY >= expectedHeight ? "below" : "above";
   return {
@@ -65,6 +68,11 @@ export function ConversationActionsPopover({
   titleConfigured,
   onGenerateTitle,
   onOpenTitleSettings,
+  pinned = false,
+  onTogglePin,
+  segmentsRegenerateVisible = false,
+  segmentsGenerating = false,
+  onRegenerateSegments,
   onDelete,
   onClose,
 }: {
@@ -79,6 +87,11 @@ export function ConversationActionsPopover({
   titleConfigured: boolean;
   onGenerateTitle: () => void;
   onOpenTitleSettings: () => void;
+  pinned?: boolean;
+  onTogglePin?: () => void;
+  segmentsRegenerateVisible?: boolean;
+  segmentsGenerating?: boolean;
+  onRegenerateSegments?: () => void;
   onDelete: () => void;
   onClose: (restoreFocus?: boolean) => void;
 }) {
@@ -137,6 +150,12 @@ export function ConversationActionsPopover({
         </>
       ) : (
         <>
+          {onTogglePin && (
+            <button type="button" role="menuitem" onClick={onTogglePin}>
+              {pinned ? <PinOff size={16} /> : <Pin size={16} />}
+              {t(pinned ? "modConversations.pin.unpin" : "modConversations.pin.pin")}
+            </button>
+          )}
           <button type="button" role="menuitem" onClick={onStartRename}><Pencil size={16} />{t("conversations.rename")}</button>
           <button type="button" role="menuitem" onClick={onShowIconPicker}><Shapes size={16} />{t("conversations.changeIcon")}</button>
           {conversation.customized && (
@@ -161,6 +180,17 @@ export function ConversationActionsPopover({
               <Settings2 size={16} />{t("conversations.titleSettings")}
             </button>}
           </>}
+          {!conversation.active && conversation.subtitleCount > 0 && segmentsRegenerateVisible && onRegenerateSegments && (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={segmentsGenerating}
+              onClick={onRegenerateSegments}
+            >
+              {segmentsGenerating ? <LoaderCircle className="spinning" size={16} /> : <ListTree size={16} />}
+              {t(segmentsGenerating ? "modConversations.timeline.generating" : "modConversations.timeline.regenerateSegments")}
+            </button>
+          )}
           <button
             className="conversation-action-delete"
             type="button"

@@ -1,7 +1,7 @@
 import {
   defaultTargetLanguageForBackend,
   isLocalTranslationBackend,
-  localBackendModelId,
+  isValidLocalBackendModel,
   modTranslationLanguagesForBackend,
   resolvePromptBackend,
   supportsModTranslationLanguage,
@@ -57,9 +57,8 @@ export function translationModelSelection(settings: Settings, ocr = false): Mode
 }
 
 export function translationSelectionReady(selection: ModelBinding, profiles: ApiProfileView[]): boolean {
-  const localModel = localBackendModelId(selection.backend);
-  if (localModel !== null) {
-    return selection.profile_id === null && selection.model === localModel;
+  if (isLocalTranslationBackend(selection.backend)) {
+    return selection.profile_id === null && isValidLocalBackendModel(selection.backend, selection.model);
   }
   const profile = profiles.find((item) => item.id === selection.profile_id);
   return Boolean(profile && profileSupportsCapability(profile, "text_translation")
@@ -119,7 +118,7 @@ export function applyModelDefaults(settings: Settings): Settings {
       : resolveModelSelection({ ...item, use_default_model: true }, fallback));
     const supportsTargetLanguage = (item: T) => {
       if (item.backend === "plamo_local") return supportsPlamoTranslationLanguage(item.target_language);
-      return supportsModTranslationLanguage(item.backend, item.target_language) ?? true;
+      return supportsModTranslationLanguage(item.backend, item.target_language, item.model) ?? true;
     };
     const used = new Set(resolved
       .filter((item, index) => (preserveFirst && index === 0) || supportsTargetLanguage(item))
@@ -127,7 +126,7 @@ export function applyModelDefaults(settings: Settings): Settings {
     return resolved.map((item, index) => {
       if (preserveFirst && index === 0) return item;
       if (supportsTargetLanguage(item)) return item;
-      const candidates = modTranslationLanguagesForBackend(item.backend)
+      const candidates = modTranslationLanguagesForBackend(item.backend, item.model)
         ?? PLAMO_TRANSLATION_LANGUAGE_CODES;
       const targetLanguage = candidates.find(
         (code) => !used.has(code.toLowerCase()),

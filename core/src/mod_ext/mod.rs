@@ -11,6 +11,7 @@ pub(crate) mod osc_relay;
 pub(crate) mod pipeline;
 pub(crate) mod room_format;
 pub(crate) mod runtime;
+pub(crate) mod segments;
 pub(crate) mod server;
 pub(crate) mod startup;
 pub(crate) mod summary;

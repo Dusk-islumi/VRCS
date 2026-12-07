@@ -155,6 +155,7 @@
   "conversations": {
     "startNew": "开启新对话",
     "timeGroups": {
+      "pinned": "置顶",
       "today": "今天",
       "last7Days": "7 天内",
       "last30Days": "30 天内",
@@ -175,21 +176,21 @@
   "settings": {
     "translation": {
       "backends": {
-        "opus_mt_local": "本地零显存极速 (OPUS+NLLB)",
-        "hy_mt_local": "本地腾讯 HY-MT1.5 (1.8B)"
+        "opus_mt_local": "本地轻量 CPU (OPUS / NLLB)",
+        "hy_mt_local": "本地模型（已停用）"
       },
-      "opusHybridDraft": "本地零显存多语种混血极速草稿 (OPUS-MT + NLLB-200)",
-      "opusHybridDraftHint": "开启后全程纯 CPU 0 显存：英语实时走 OPUS-MT (~26ms)、日语/韩语/德语/俄语等自动分流走 NLLB-200 (~60–120ms) 毫秒级出草稿；整句说完后由云端模型（如 qwen-mt-flash / hy-mt2-lite）精翻覆盖。",
-      "opusLocalModelNote": "纯 CPU 0 显存多语种路由：英→中走 OPUS-MT (~26ms)，日/韩/德/俄/法/西↔中（含中→英/日）走 NLLB-200 INT8 (~60–120ms)，0 API 费用。",
-      "hyMtLocalModelNote": "腾讯混元 HY-MT1.5-1.8B (GGUF Q4_K_M · 纯 CPU 0 显存)，支持 33 语双向高精互译（日↔中、英↔中、中→英/日），可在「本地模型」按需下载。",
-      "opusMtMicRouteHint": "本地极速引擎默认英→中走 OPUS-MT；如需日/多语→中或将自己说的中文译成英/日，请在上方或「本地模型」下载 NLLB-200（0 显存），或切换到云端 / 腾讯 HY-MT1.5-1.8B。"
+      "opusHybridDraft": "本地零显存多语种极速草稿 (OPUS-MT + NLLB-200)",
+      "opusHybridDraftHint": "开启后全程纯 CPU 0 显存：英语实时走 OPUS-MT、日语/韩语/德语/俄语等自动分流走 NLLB-200 实时出草稿；整句说完后由默认翻译模型精翻覆盖。",
+      "opusLocalModelNote": "纯 CPU 0 显存多语种路由：英→中走 OPUS-MT，日/韩/德/俄/法/西↔中（含中→英/日）走 NLLB-200 INT8，0 API 费用。",
+      "hyMtLocalModelNote": "已从内置目录移除，请改用 PLaMo 3 0.8B / OPUS-MT / NLLB-200 或云端模型。",
+      "opusMtMicRouteHint": "本地轻量引擎默认英→中走 OPUS-MT；如需日/多语→中或将自己说的中文译成英/日，请在「本地模型」下载 NLLB-200 或切换到 PLaMo 3 0.8B / 云端模型。"
     },
     "recognition": {
-      "localStreamingSource": "本地极速流式语音（SenseVoice / Fun-ASR / Parakeet / Moonshine）",
+      "localStreamingSource": "本地极速流式语音（SenseVoice / Fun-ASR / Moonshine）",
       "localStreamingModel": "本地流式语音模型",
       "localStreamingStatusTitle": "模型状态与语言策略",
       "localStreamingThreads": "CPU 推理线程数",
-      "localStreamingModelsTitle": "本地极速语音与 OPUS-MT 模型",
+      "localStreamingModelsTitle": "本地流式语音模型",
       "moonshineManualLanguageHint": "提示：Moonshine v2 Medium 为手动切换模式，请务必在上方选择当前语种（英 / 日 / 中）以获得最佳准确率。",
       "autoLanguageHint": "支持英 / 日 / 中 / 韩自动免切识别（选“自动”即可，也可手动锁定语种以进一步提速）。",
       "micAsrTitle": "麦克风独立中文模型",
@@ -263,11 +264,33 @@
   },
   "modConversations": {
     "startBehaviorNote": "开启自动分会话时，仅在未检测到 VRChat 时生效",
+    "jumpToBottom": "跳至底部",
     "hover": {
       "summaryLabel": "概览总结",
       "noSummary": "暂无概览总结",
+      "worldsLabel": "经过世界",
+      "emptyWorldTooltip": "该世界无字幕记录（已合并到此对话）",
       "speakersLabel": "发言人",
       "noSpeakers": "暂无已识别发言人"
+    },
+    "pin": {
+      "pin": "置顶对话",
+      "unpin": "取消置顶"
+    },
+    "multiSelect": {
+      "enter": "批量选择对话",
+      "exit": "退出多选",
+      "selectGroup": "全选「{{group}}」分组",
+      "generateTitles": "AI 生成标题",
+      "deleteConfirm": "确定要永久删除已选中的 {{count}} 条对话及其字幕记录吗？此操作无法撤销。"
+    },
+    "timeline": {
+      "worldAriaLabel": "世界时间轴导航",
+      "aiAriaLabel": "AI 对话分段导航",
+      "generateSegments": "生成 AI 分段",
+      "regenerateSegments": "重新生成 AI 分段",
+      "generating": "分段生成中…",
+      "notConfigured": "请先在设置中配置文本生成模型"
     },
     "summary": {
       "title": "概览总结",
@@ -304,7 +327,133 @@
       "saveAudioTitle": "保留原声录音（7 天留存）",
       "saveAudioDesc": "原始录音默认保留 7 天，右侧内容栏手动标「保留」的片段永久保存，文字记录永久保存。",
       "loadFailed": "无法读取当前模块设置，请刷新重试。",
-      "saveFailed": "设置保存失败，已恢复原值，请稍后重试。"
+      "saveFailed": "设置保存失败，已恢复原值，请稍后重试。",
+      "titleDisplayModeTitle": "对话标题显示",
+      "titleDisplayModeDesc": "控制新对话与历史对话的标题命名方式（无 / 世界名称 / AI 自动生成）。",
+      "titleDisplayModes": {
+        "none": "无",
+        "world": "世界名称",
+        "ai": "AI 生成"
+      },
+      "worldTitleFormatTitle": "世界名称显示格式",
+      "worldTitleParts": {
+        "world": "世界名称",
+        "room_type": "房间权限",
+        "region": "服务器地区",
+        "room_number": "房间号"
+      },
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "autoNewRequiresWorldMode": "仅在标题模式为「世界名称」时生效。",
+      "summaryMaxCharsTitle": "概览总结字数上限",
+      "summaryPromptTitle": "自定义概览总结提示词",
+      "summaryPromptPlaceholder": "留空使用默认总结提示词…",
+      "retainPinnedAudioTitle": "置顶对话自动保留原始录音",
+      "retainPinnedAudioDesc": "开启后，置顶对话中的所有原声录音不会在 7 天后被自动清理。",
+      "timelineModeTitle": "右侧导航时间轴",
+      "timelineModeDesc": "在对话详情页右侧显示迷你刻度，支持一键跳转到对应世界或 AI 话题分段。",
+      "timelineModes": {
+        "world": "世界时间轴",
+        "ai": "AI 对话分段"
+      },
+      "timelineFallbackAiTitle": "单世界对话自动回退为 AI 分段",
+      "timelineFallbackAiDesc": "世界时间轴模式下，如果一段对话只包含 0 或 1 个世界，则自动切换为 AI 分段导航。",
+      "autoSegmentsTitle": "会话结束自动生成 AI 分段",
+      "autoSegmentsDesc": "对话结束并满足条件时，在后台异步生成话题分段刻度。",
+      "segmentsPromptTitle": "自定义 AI 分段提示词",
+      "segmentsPromptPlaceholder": "留空使用默认分段提示词…",
+      "segmentsModelTitle": "AI 分段独立模型",
+      "segmentsModelDesc": "默认跟随全局文本模型，也可以单独指定用于话题分段的接口与模型。"
+    }
+  },
+  "modModels": {
+    "sections": {
+      "speechModels": "本地语音模型",
+      "translationModels": "本地翻译模型",
+      "otherModels": "其他模型"
+    },
+    "names": {
+      "speaker_campplus_zh_en": "3D-Speaker CAM++ 声纹识别"
+    },
+    "descriptions": {
+      "sensevoice_small": "中/日/韩/粤/英自动免切，纯 CPU 极速低内存（峰值约 0.4 GB），支持滑窗实时草稿；清晰语音表现均衡，嘈杂英语较弱。",
+      "funasr_nano": "中/英/日/粤自动免切（不含韩语），口语与标点准确率高；纯 CPU 推理偏慢、内存占用较高（峰值约 1.6 GB）。",
+      "parakeet_tdt_en": "纯英语本地高精度首选，嘈杂背景与快语速下抗噪出色、标点大小写自然，纯 CPU 运行（峰值约 1.0 GB）。",
+      "moonshine_v2_medium": "低负载真流式（英 Medium / 日 Small / 中 Tiny），需手动选语种；日语与干净英语较准，中文为 Tiny 版偏基础且无标点。",
+      "moonshine_v2_small_en": "纯英语轻量真流式，纯 CPU 低占用（峰值约 0.34 GB）、出字快；强噪与生僻词准确率低于 Parakeet。",
+      "moonshine_v2_small_ja": "纯日语轻量真流式，日语识别准确率高、内存占用小（峰值约 0.34 GB），输出不含句末标点。",
+      "qwen3_asr_0_6b": "30 语自动免切、抗噪出色，支持 CPU 与 Vulkan GPU 加速；句末整句识别（非流式），CPU 内存峰值约 1.6 GB（GPU 模式略高），中文偶有繁体输出。",
+      "qwen3_asr_1_7b": "30 语旗舰本地识别，复杂口语与高噪环境下准确率最高；体积约 2.5 GB，内存与耗时开销显著大于 0.6B，建议搭配 Vulkan GPU 使用。",
+      "plamo_3_0_8b": "本地高质量首选（53 语互译），支持对话上下文与术语表；日/英/韩↔中口语自然度远超轻量模型，纯 CPU 内存峰值约 0.9 GB。",
+      "opus_mt_en_zh": "极轻极快的纯 CPU 英译中模型（峰值约 160 MB），最适合句中极速草稿；专有名词易直译，不支持上下文。",
+      "nllb_200_600m_zh": "免 llama 运行时的多语种纯 CPU 翻译（20+ 语种，峰值约 1.0 GB）；口语自然度弱于 PLaMo 且生僻词偶现缺字，适合作为多语草稿备选。",
+      "ppocrv6_small": "轻量级离线文字识别模型，用于游戏字幕 OCR 竞速与 VR 画面截图取词，纯 CPU 0 显存运行。",
+      "speaker_campplus_zh_en": "本地 192 维声纹特征模型，纯 CPU 极低开销（峰值约 130 MB），用于离线自动区分发言人并与 VRCX 房间成员绑定。"
+    },
+    "tags": {
+      "local": "本地",
+      "cpu": "纯 CPU",
+      "cpuGpu": "CPU / GPU",
+      "supportsContext": "支持上下文",
+      "noContext": "无上下文",
+      "balanced": "均衡",
+      "enToZh": "英→中",
+      "multilingual": "多语种",
+      "enOnly": "仅英语",
+      "jaOnly": "仅日语",
+      "streaming": "流式",
+      "highAccuracy": "高精度"
+    },
+    "ratings": {
+      "accuracy": "准确度",
+      "speed": "速度",
+      "memory": "内存"
+    }
+  },
+  "modAsr": {
+    "localModelServiceSource": "本地模型服务",
+    "localStreamingService": "本地极速流式识别 (CPU)",
+    "managedQwenService": "Qwen 本地托管识别",
+    "providerLabel": "识别提供方",
+    "recognitionModelSection": "语音识别模型",
+    "recognitionService": "识别服务",
+    "localStreamingDeviceCpu": "纯 CPU（0 显存占用）",
+    "threadsOption4": "4 线程（低负载）",
+    "threadsOption6": "6 线程（推荐）",
+    "threadsOption8": "8 线程（高性能）",
+    "threadsOption12": "12 线程（最大并发）",
+    "contextUnsupportedNote": "当前所选语音识别服务不支持上下文提示词。",
+    "showContextPreview": "预览生效上下文",
+    "hideContextPreview": "收起预览",
+    "contextPreviewTitle": "当前生效上下文（含术语表与角色名）",
+    "contextPreviewEmpty": "当前没有可注入的上下文内容。",
+    "contextLivePhrasesSummary": "已加载 {{count}} 条实时词表短语",
+    "micIndependentTitle": "麦克风独立模型",
+    "micIndependentToggle": "为麦克风单独指定语音识别模型",
+    "micIndependentDesc": "关闭时麦克风跟随上方主语音识别模型；开启后可为自己的麦克风单独配置识别提供方、服务与模型。",
+    "micIndependentSummaryLabel": "当前麦克风配置"
+  },
+  "modTranslation": {
+    "modeApi": "API / 云端",
+    "modeLocal": "本地模型",
+    "fastDraftLabel": "句中极速草稿",
+    "fastDraftHint": "说话过程中先由本地轻量 CPU 模型秒出草稿，整句结束后再由上方默认翻译模型精翻覆盖。",
+    "localFastModelsTitle": "本地轻量 CPU 翻译模型",
+    "draftModes": {
+      "off": "关闭",
+      "auto": "OPUS-MT + NLLB-200 自动分流",
+      "opus_mt": "仅 OPUS-MT（英→中）",
+      "nllb": "仅 NLLB-200（多语种）"
+    },
+    "localModels": {
+      "plamo": "PLaMo 3 0.8B（本地 LLM）",
+      "opusMt": "OPUS-MT（英→中）",
+      "nllb": "NLLB-200（多语种）"
+    },
+    "localModelHints": {
+      "plamo": "高质量本地翻译 LLM，支持英日中等主要语种（在「本地模型」下载管理）。",
+      "opusMt": "纯 CPU 0 显存轻量英→中模型，适合仅需英译中时的低开销本地翻译。",
+      "nllb": "纯 CPU 0 显存多语种翻译模型，支持中英日韩德俄法西等 20+ 语种互译。"
     }
   },
   "modChatbox": {

@@ -19,6 +19,7 @@ import { useConversationTransition } from "../conversations/useConversationTrans
 import { useLiveConversationScroll } from "../conversations/useLiveConversationScroll";
 import { ModConversationSidebar } from "../mod/shell/ModConversationSidebar";
 import { ModConversationSummaryCard } from "../mod/conversations/ModConversationSummaryCard";
+import { ModConversationTimelineRail } from "../mod/conversations/ModConversationTimelineRail";
 import { ModLearningWorkspaceShell } from "../mod/learning/ModLearningWorkspaceShell";
 import {
   ModGlobalOverlays,
@@ -629,31 +630,60 @@ export function DesktopShell({
         </WorkspaceFrame>
       </div>
 
-      {scrollButtonPresence.mounted && (
-        <button
-          className={`live-scroll-to-bottom${scrollButtonPresence.closing ? " closing" : ""}`}
-          type="button"
-          disabled={scrollButtonPresence.closing}
-          aria-hidden={scrollButtonPresence.closing || undefined}
-          tabIndex={scrollButtonPresence.closing ? -1 : undefined}
-          aria-label={t(subtitles.focusedSubtitleId !== null
-            ? "live.returnToLatest"
-            : "live.returnToBottom")}
-          data-tooltip={t(subtitles.focusedSubtitleId !== null
-            ? "live.returnToLatestShort"
-            : "live.returnToBottomShort")}
-          onClick={() => {
-            if (scrollButtonPresence.closing) return;
-            if (subtitles.focusedSubtitleId !== null && conversations.selectedConversation) {
-              void subtitles.openConversation(conversations.selectedConversation.id);
-            } else {
-              liveScroll.scrollLiveViewToBottom();
-            }
-          }}
-        >
-          <ChevronDown size={20} strokeWidth={2} />
-        </button>
+      {page === "live"
+        && !stageTransitioning
+        && displayedConversation
+        && displayedConversation.subtitleCount > 0 && (
+        <ModConversationTimelineRail
+          conversationId={displayedConversation.id}
+          isActiveConversation={displayedConversation.id === conversations.activeConversation?.id}
+          subtitleCount={displayedConversation.subtitleCount}
+          subtitles={liveStage.displayedData.subtitles}
+          scrollContainerRef={liveScroll.liveScrollRef}
+          onJumpToSubtitle={selectConversationAt}
+        />
       )}
+
+      {scrollButtonPresence.mounted && (() => {
+        const isEndedHistory =
+          displayedConversation?.id !== undefined
+          && displayedConversation.id !== conversations.activeConversation?.id;
+        const showJumpPill = isEndedHistory && subtitles.focusedSubtitleId === null;
+        return (
+          <button
+            className={[
+              "live-scroll-to-bottom",
+              showJumpPill ? "mod-scroll-to-bottom-pill" : "",
+              scrollButtonPresence.closing ? "closing" : "",
+            ].filter(Boolean).join(" ")}
+            type="button"
+            disabled={scrollButtonPresence.closing}
+            aria-hidden={scrollButtonPresence.closing || undefined}
+            tabIndex={scrollButtonPresence.closing ? -1 : undefined}
+            aria-label={t(subtitles.focusedSubtitleId !== null
+              ? "live.returnToLatest"
+              : showJumpPill
+                ? "modConversations.jumpToBottom"
+                : "live.returnToBottom")}
+            data-tooltip={showJumpPill
+              ? undefined
+              : t(subtitles.focusedSubtitleId !== null
+                ? "live.returnToLatestShort"
+                : "live.returnToBottomShort")}
+            onClick={() => {
+              if (scrollButtonPresence.closing) return;
+              if (subtitles.focusedSubtitleId !== null && conversations.selectedConversation) {
+                void subtitles.openConversation(conversations.selectedConversation.id);
+              } else {
+                liveScroll.scrollLiveViewToBottom();
+              }
+            }}
+          >
+            <ChevronDown size={showJumpPill ? 16 : 20} strokeWidth={2} />
+            {showJumpPill && <span>{t("modConversations.jumpToBottom")}</span>}
+          </button>
+        );
+      })()}
 
       {!hidden && (
         <>

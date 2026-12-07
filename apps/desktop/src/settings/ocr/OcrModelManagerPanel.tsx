@@ -3,13 +3,19 @@ import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ConfirmDialog } from "../../app/components/ConfirmDialog";
+import { ModelCapabilityBadges } from "../../mod/shared/ModelCapabilityBadges";
 import { InlineAlert } from "../../shared/ui/InlineAlert";
 import { formatBytes } from "../settings-derived";
 import { useOcrModels } from "./useOcrModels";
 
-export function OcrModelManagerPanel({ locale, disabled }: {
+export function OcrModelManagerPanel({
+  locale,
+  disabled,
+  embedded = false,
+}: {
   locale: string;
   disabled: boolean;
+  embedded?: boolean;
 }) {
   const { t } = useTranslation();
   const { models, busy, removing, error, download, remove } = useOcrModels();
@@ -20,25 +26,37 @@ export function OcrModelManagerPanel({ locale, disabled }: {
     ? Math.min(1, Math.max(0, models.downloaded_bytes / models.total_bytes))
     : 0;
 
-  return <section className="model-section local-ocr-model" aria-labelledby="local-ocr-heading">
-    <div className="section-heading">
-      <div>
-        <ScanText size={18} />
-        <h3 id="local-ocr-heading">{t("settings.vrOcr.localModel")}</h3>
+  return <section
+    className={`model-section local-ocr-model${embedded ? " is-embedded" : ""}`}
+    aria-labelledby={embedded ? undefined : "local-ocr-heading"}
+  >
+    {!embedded && (
+      <div className="section-heading">
+        <div>
+          <ScanText size={18} />
+          <h3 id="local-ocr-heading">{t("settings.vrOcr.localModel")}</h3>
+        </div>
       </div>
-    </div>
+    )}
     <div className="model-list">
       <article className={`model-row model-status-${state}`}>
         <div className="model-row-body">
           <div className="model-row-title">
             <strong>PP-OCRv6 small</strong>
+            {state === "ready" && (
+              <span className="model-active-chip">{t("settings.recognition.qwenStatus.installed")}</span>
+            )}
             {models && <span className="model-size">
               {formatBytes(models.total_bytes, locale)}
             </span>}
           </div>
-          <p role="status">{models
-            ? t(`settings.vrOcr.modelStates.${state}`)
-            : t("common.loading")}</p>
+          <ModelCapabilityBadges tags={["local", "cpu", "multilingual"]} />
+          <p>{t("modModels.descriptions.ppocrv6_small")}</p>
+          {(!models || (state !== "ready" && state !== "missing")) && (
+            <p className="settings-field-note" role="status">{models
+              ? t(`settings.vrOcr.modelStates.${state}`)
+              : t("common.loading")}</p>
+          )}
           {state === "downloading" && <div className="model-progress-wrap">
             <div className="model-progress-track" role="progressbar"
               aria-label={t("settings.recognition.downloadProgress", { name: "PP-OCRv6" })}

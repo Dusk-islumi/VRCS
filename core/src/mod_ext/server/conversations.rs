@@ -11,11 +11,14 @@ use serde_json::{Value, json};
 
 use crate::conversation_titles;
 use crate::db::conversations::publish_catalog;
+use crate::mod_ext::db::ModConversationSettings;
 use crate::mod_ext::db::conversations::{
-    ConversationSummaryRecord, SummaryPrepareOutcome, VrchatRoomSyncOutcome,
+    ConversationSummaryRecord, ManualConversationOutcome, SegmentsPrepareOutcome,
+    SummaryPrepareOutcome, VrchatRoomSyncOutcome,
 };
 use crate::mod_ext::db::subtitles::{AUDIO_RETENTION_DAYS, AudioKeepError};
 use crate::mod_ext::room_format::detect_current_vrchat_room;
+use crate::mod_ext::segments;
 use crate::mod_ext::summary;
 use crate::server::{
     ApiResult, CaptureContext, ServiceContext, api_domain_error, api_error, db_call,
@@ -24,6 +27,21 @@ use crate::server::{
 #[derive(Debug, Deserialize)]
 pub(super) struct AudioKeepRequest {
     kept: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct PinConversationRequest {
+    pinned: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct GenerateSegmentsRequest {
+    #[serde(default = "default_force_true")]
+    force: bool,
+}
+
+fn default_force_true() -> bool {
+    true
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -81,26 +99,209 @@ fn summary_payload(
 pub(super) async fn conversations_meta(
     State(state): State<ServiceContext>,
 ) -> ApiResult<Json<Value>> {
-    let summary_configured = {
-        let config = state.config.config.read().expect("config lock");
-        summary::is_configured(&config)
-    };
-    let (items, settings) = state
+    let config = state.config.config.read().expect("config lock").clone();
+    let summary_configured = summary::is_configured(&config);
+    let (items, settings, mod_settings) = state
         .content
         .db_read_call(|db| {
             let items = db.all_conversations_mod_meta()?;
             let settings = db.speaker_settings()?;
-            Ok((items, settings))
+            let mod_settings = db.mod_conversation_settings()?;
+            Ok((items, settings, mod_settings))
         })
         .await
         .map_err(|error| api_domain_error(error, "mod.conversations_meta_failed"))?;
+    let segments_configured = segments::is_configured(&config, &mod_settings);
+    let effective_auto_new =
+        settings.auto_new_conversation && mod_settings.title_display_mode == "world";
 
     Ok(Json(json!({
         "items": items,
         "summary_configured": summary_configured,
+        "segments_configured": segments_configured,
         "auto_generate_summary": settings.auto_generate_summary,
-        "auto_new_conversation": settings.auto_new_conversation,
+        "auto_new_conversation": effective_auto_new,
+        "title_display_mode": mod_settings.title_display_mode,
     })))
+}
+
+/// `GET /api/mod/conversations/settings`
+pub(super) async fn get_conversation_settings(
+    State(state): State<ServiceContext>,
+) -> ApiResult<Json<Value>> {
+    let settings = state
+        .content
+        .db_read_call(|db| db.mod_conversation_settings())
+        .await
+        .map_err(|error| api_domain_error(error, "mod.conversation_settings_read_failed"))?;
+    Ok(Json(json!(settings)))
+}
+
+/// `PUT /api/mod/conversations/settings`
+pub(super) async fn update_conversation_settings(
+    State(state): State<CaptureContext>,
+    Json(payload): Json<ModConversationSettings>,
+) -> ApiResult<Json<Value>> {
+    let saved = db_call(Arc::clone(&state.content.db), move |db| {
+        db.save_mod_conversation_settings(payload)
+    })
+    .await
+    .map_err(|error| api_domain_error(error, "mod.conversation_settings_save_failed"))?;
+    state
+        .capture
+        .mod_ext
+        .local_engine
+        .set_draft_engine_pref(&saved.local_draft_engine);
+    Ok(Json(json!(saved)))
+}
+
+/// `PUT /api/mod/conversations/{id}/pin`
+pub(super) async fn set_conversation_pin(
+    State(state): State<ServiceContext>,
+    Path(id): Path<String>,
+    Json(payload): Json<PinConversationRequest>,
+) -> ApiResult<Json<Value>> {
+    validate_conversation_id(&id)?;
+    let conv_id = id.clone();
+    let pinned = payload.pinned;
+    let found = db_call(Arc::clone(&state.content.db), move |db| {
+        db.set_conversation_pinned(&conv_id, pinned)
+    })
+    .await
+    .map_err(|error| api_domain_error(error, "mod.conversation_pin_failed"))?;
+    if !found {
+        return Err(conversation_not_found());
+    }
+    Ok(Json(json!({ "conversation_id": id, "pinned": pinned })))
+}
+
+/// `GET /api/mod/conversations/{id}/timeline`
+pub(super) async fn conversation_timeline(
+    State(state): State<ServiceContext>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    validate_conversation_id(&id)?;
+    let config = state.config.config.read().expect("config lock").clone();
+    let (timeline, mod_settings) = state
+        .content
+        .db_read_call(move |db| {
+            let timeline = db.conversation_timeline(&id)?;
+            let mod_settings = db.mod_conversation_settings()?;
+            Ok((timeline, mod_settings))
+        })
+        .await
+        .map_err(|error| api_domain_error(error, "mod.conversation_timeline_failed"))?;
+    let timeline = timeline.ok_or_else(conversation_not_found)?;
+    let configured = segments::is_configured(&config, &mod_settings);
+    let mut value = json!(timeline);
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("configured".into(), json!(configured));
+    }
+    Ok(Json(value))
+}
+
+/// `POST /api/mod/conversations/{id}/segments/generate`
+pub(super) async fn generate_segments(
+    State(state): State<ServiceContext>,
+    Path(id): Path<String>,
+    payload: Option<Json<GenerateSegmentsRequest>>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    validate_conversation_id(&id)?;
+    let force = payload.map(|Json(v)| v.force).unwrap_or(true);
+    let config = state.config.config.read().expect("config lock").clone();
+    let conv_check = id.clone();
+    let (has_text, mod_settings) = state
+        .content
+        .db_read_call(move |db| {
+            let has_text = db.conversation_has_real_text(&conv_check)?;
+            let mod_settings = db.mod_conversation_settings()?;
+            Ok((has_text, mod_settings))
+        })
+        .await
+        .map_err(|error| api_domain_error(error, "mod.segments_generate_failed"))?;
+    let Some(has_text) = has_text else {
+        return Err(conversation_not_found());
+    };
+    if !has_text {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "mod.segments_empty",
+            "Conversation has no real subtitles to segment",
+        ));
+    }
+    if !segments::is_configured(&config, &mod_settings) {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "mod.segments_not_configured",
+            "No text-generation model is configured for AI segmentation",
+        ));
+    }
+
+    let conv_id = id.clone();
+    let outcome = db_call(Arc::clone(&state.content.db), move |db| {
+        db.prepare_segments_generation(&conv_id, force)
+    })
+    .await
+    .map_err(|error| api_domain_error(error, "mod.segments_generate_failed"))?;
+
+    match outcome {
+        SegmentsPrepareOutcome::NotFound => return Err(conversation_not_found()),
+        SegmentsPrepareOutcome::Empty => {
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "mod.segments_empty",
+                "Conversation has no real subtitles to segment",
+            ));
+        }
+        SegmentsPrepareOutcome::AlreadyUpToDateOrBusy => {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "mod.segments_busy",
+                "Segmentation is already up to date or in progress",
+            ));
+        }
+        SegmentsPrepareOutcome::Queued => {}
+    }
+
+    segments::spawn(state, id, false);
+    Ok((StatusCode::ACCEPTED, Json(json!({ "status": "pending" }))))
+}
+
+/// `POST /api/mod/conversations/new`
+pub(super) async fn create_manual_conversation(
+    State(state): State<CaptureContext>,
+) -> ApiResult<Json<Value>> {
+    let current_room =
+        detect_current_vrchat_room(&state.integrations.vrcx, &state.capture.vrchat_log);
+    let ai_title_configured = {
+        let config = state.config.config.read().expect("config lock");
+        config.conversation_titles.auto_generate
+            && conversation_titles::configuration(&config).is_some()
+    };
+    let ManualConversationOutcome {
+        catalog,
+        archived_conversation_id,
+        title_job,
+    } = db_call(Arc::clone(&state.content.db), move |db| {
+        db.create_manual_mod_conversation(current_room.as_ref(), ai_title_configured)
+    })
+    .await
+    .map_err(|error| api_domain_error(error, "mod.conversation_new_failed"))?;
+
+    publish_catalog(&state.content.conversation_catalog_tx, &catalog);
+    if let Some(archived_id) = archived_conversation_id {
+        let service = ServiceContext {
+            config: Arc::clone(&state.config),
+            content: Arc::clone(&state.content),
+            integrations: Arc::clone(&state.integrations),
+        };
+        if let Some(job) = title_job {
+            conversation_titles::spawn(service.clone(), job, true);
+        }
+        summary::maybe_spawn_auto_summary_for_conversation(service.clone(), archived_id.clone());
+        segments::maybe_spawn_auto_for_conversation(service, archived_id);
+    }
+    Ok(Json(json!(catalog)))
 }
 
 /// `GET /api/mod/conversations/{id}/summary`
@@ -262,13 +463,18 @@ pub(super) async fn prepare_capture_start(
     State(state): State<CaptureContext>,
     _payload: Option<Json<PrepareCaptureStartRequest>>,
 ) -> ApiResult<Json<Value>> {
-    let auto_new_conversation = state
+    let (auto_new_conversation, title_display_mode) = state
         .content
-        .db_read_call(|db| Ok(db.speaker_settings()?.auto_new_conversation))
+        .db_read_call(|db| {
+            Ok((
+                db.speaker_settings()?.auto_new_conversation,
+                db.mod_conversation_settings()?.title_display_mode,
+            ))
+        })
         .await
         .map_err(|error| api_domain_error(error, "mod.prepare_capture_start_failed"))?;
 
-    if !auto_new_conversation {
+    if !auto_new_conversation || title_display_mode != "world" {
         return Ok(Json(json!({ "action": "delegate_upstream" })));
     }
 
@@ -321,7 +527,11 @@ pub(super) async fn prepare_capture_start(
             if let Some(job) = title_job {
                 conversation_titles::spawn(service.clone(), job, true);
             }
-            summary::maybe_spawn_auto_summary_for_conversation(service, archived_conversation_id);
+            summary::maybe_spawn_auto_summary_for_conversation(
+                service.clone(),
+                archived_conversation_id.clone(),
+            );
+            segments::maybe_spawn_auto_for_conversation(service, archived_conversation_id);
             Ok(Json(json!({
                 "action": "rotated",
                 "catalog": catalog,

@@ -348,38 +348,37 @@ test("D11 sidebar navigation: Learning, Voiceprints, collapsible History (defaul
   await new Promise((r) => setImmediate(r));
   const expanded = renderer.rerender();
 
-  // Required D11 entries exist; "实时字幕" nav item MUST NOT exist
+  // Required D11 entries exist; "实时字幕" nav item and redundant "历史对话 v" row MUST NOT exist
   assert.ok(expanded.html.includes("学习工作台"));
   assert.ok(expanded.html.includes("声纹库"));
-  assert.ok(expanded.html.includes("历史对话"));
+  assert.ok(expanded.html.includes("mod-sidebar-section-divider"));
+  assert.ok(!expanded.html.includes("mod-sidebar-history-toggle"), "Expanded sidebar removes redundant History toggle row");
   assert.ok(expanded.html.includes("设置"));
   assert.ok(expanded.html.includes("mod-sidebar-update-dot"));
   assert.ok(!expanded.html.includes("实时字幕"), "Sidebar must NOT have a dedicated Live Subtitles nav item");
-
-  // History parent is expanded by default and collapses/expands the whole conversation list
-  const historyToggle = expanded.elements.find(
-    (el) => el.type === "button" && String(el.props.className ?? "").includes("mod-sidebar-history-toggle"),
-  );
-  assert.ok(historyToggle);
-  assert.equal(historyToggle.props["aria-expanded"], true);
   assert.ok(expanded.html.includes("Heart and Mind - 好友+"));
 
-  (historyToggle.props.onClick as () => void)();
-  const historyCollapsed = renderer.rerender();
-  assert.ok(!historyCollapsed.html.includes("Heart and Mind - 好友+"));
-  const collapsedHistoryToggle = historyCollapsed.elements.find(
-    (el) => el.type === "button" && String(el.props.className ?? "").includes("mod-sidebar-history-toggle"),
+  // Multi-select trigger sits on top group header and opens 2-row bulk action bar
+  const multiSelectBtn = expanded.elements.find(
+    (el) => el.type === "button" && String(el.props.className ?? "").includes("mod-sidebar-multiselect-trigger"),
   );
-  assert.equal(collapsedHistoryToggle?.props["aria-expanded"], false);
-
-  // Re-expand history
-  (collapsedHistoryToggle!.props.onClick as () => void)();
-  const historyReExpanded = renderer.rerender();
-  assert.ok(historyReExpanded.html.includes("Heart and Mind - 好友+"));
+  assert.ok(multiSelectBtn);
+  (multiSelectBtn.props.onClick as () => void)();
+  const selectingState = renderer.rerender();
+  assert.ok(selectingState.html.includes("mod-sidebar-bulk-bar"));
+  assert.ok(selectingState.html.includes("AI 生成标题"));
+  assert.ok(selectingState.html.includes("置顶对话"));
+  const exitSelectBtn = selectingState.elements.find(
+    (el) => el.type === "button" && String(el.props.className ?? "").includes("mod-sidebar-bulk-exit"),
+  );
+  assert.ok(exitSelectBtn);
+  (exitSelectBtn.props.onClick as () => void)();
+  const normalExpanded = renderer.rerender();
+  assert.ok(!normalExpanded.html.includes("mod-sidebar-bulk-bar"));
 
   // While on "settings", conversation rows are not highlighted as active page,
   // and clicking even the ALREADY selected conversation ("conv-1") switches back to "live"!
-  const convButtons = historyReExpanded.elements.filter(
+  const convButtons = normalExpanded.elements.filter(
     (el) => el.type === "button" && el.props.className === "conversation-button",
   );
   assert.equal(convButtons.length, 2);
@@ -389,7 +388,7 @@ test("D11 sidebar navigation: Learning, Voiceprints, collapsible History (defaul
   assert.deepEqual(pageChanges, ["live"]);
 
   // Hovering/clicking nav items triggers intent & page change
-  const navButtons = historyReExpanded.elements.filter(
+  const navButtons = normalExpanded.elements.filter(
     (el) => el.type === "button" && String(el.props.className ?? "").includes("mod-sidebar-nav-item"),
   );
   const speakersBtn = navButtons.find((el) => JSON.stringify(el.props.children).includes("声纹库"));
@@ -399,23 +398,34 @@ test("D11 sidebar navigation: Learning, Voiceprints, collapsible History (defaul
   assert.ok(pageIntents.includes("speakers"));
   assert.ok(pageChanges.includes("speakers"));
 
-  // Collapsed sidebar preserves all navigation entries (expand, new, search, learning, voiceprints, conversations, settings)
+  // Collapsed sidebar preserves all navigation entries and uses click-to-open History popover
   const collapsed = renderer.rerender(
     React.createElement(mod.ModConversationSidebar, props({ open: false, page: "speakers" })),
   );
-  assert.ok(collapsed.html.includes("展开侧边栏") || collapsed.html.includes("sidebar-conversation-rail"));
+  assert.ok(collapsed.html.includes("展开对话侧栏"));
   assert.ok(collapsed.html.includes('aria-label="学习工作台"'));
   assert.ok(collapsed.html.includes('aria-label="声纹库"'));
+  assert.ok(collapsed.html.includes('aria-label="历史对话"'));
   assert.ok(collapsed.html.includes('aria-label="设置"'));
   assert.ok(collapsed.html.includes("mod-sidebar-update-dot"));
   assert.ok(!collapsed.html.includes("实时字幕"));
 
-  // Clicking a conversation in collapsed rail while on "speakers" returns to "live"
-  const railConvBtn = collapsed.elements.find(
-    (el) => el.type === "button" && String(el.props.className ?? "").includes("sidebar-rail-conversation"),
+  // Clicking History trigger opens grouped conversation popover; clicking an item selects it and returns to "live"
+  const historyTrigger = collapsed.elements.find(
+    (el) => el.type === "button" && String(el.props.className ?? "").includes("mod-collapsed-history-trigger"),
   );
-  assert.ok(railConvBtn);
-  (railConvBtn.props.onClick as () => void)();
+  assert.ok(historyTrigger);
+  assert.equal(historyTrigger.props["aria-expanded"], false);
+  (historyTrigger.props.onClick as () => void)();
+  const historyOpened = renderer.rerender(
+    React.createElement(mod.ModConversationSidebar, props({ open: false, page: "speakers" })),
+  );
+  assert.ok(historyOpened.portalsHtml.join("\n").includes("mod-collapsed-history-popover"));
+  const popoverConvBtn = renderer.getPortalElements().find(
+    (el) => el.type === "button" && String(el.props.className ?? "").includes("mod-collapsed-history-item"),
+  );
+  assert.ok(popoverConvBtn);
+  (popoverConvBtn.props.onClick as () => void)();
   assert.equal(pageChanges[pageChanges.length - 1], "live");
   renderer.unmount();
 });
@@ -904,4 +914,39 @@ test("D11 Round 3 P2 regression: smart_truncate local preview mirrors core trunc
   assert.ok(expanded.html.includes(`${"😀".repeat(143)}…`), "Preview text must show truncated content ending with ellipsis");
   assert.ok(!expanded.html.includes("200 / 144"), "Preview must not show un-truncated 200 / 144");
   renderer.unmount();
+});
+
+test("collapsed history popover maxHeight grows monotonically with viewportHeight and never clips titlebar or bottom", async (t) => {
+  const collapsedSidebarPath = fileURLToPath(
+    new URL("../../src/mod/shell/ModCollapsedSidebar.tsx", import.meta.url),
+  );
+  const { mod } = await bundleWithReactHarness<{
+    computeCollapsedHistoryGeometry: (
+      anchorRect: { top: number; right: number; bottom: number },
+      viewportWidth: number,
+      viewportHeight: number,
+      naturalContentHeight?: number,
+    ) => { top: number; left: number; maxHeight: number };
+  }>(collapsedSidebarPath, { locale: "zh-CN", onCleanup: (fn) => t.after(fn) });
+
+  const anchor = { top: 340, right: 56, bottom: 376 };
+  const heights = [420, 560, 620, 700, 900, 1080, 1440];
+  let prevMaxHeight = 0;
+  for (const vh of heights) {
+    const geom = mod.computeCollapsedHistoryGeometry(anchor, 1280, vh, 2000);
+    assert.ok(
+      geom.maxHeight > prevMaxHeight,
+      `Expected maxHeight at vh=${vh} (${geom.maxHeight}) > previous (${prevMaxHeight})`,
+    );
+    assert.ok(geom.top >= 52, `Expected top (${geom.top}) to clear titlebar at vh=${vh}`);
+    assert.ok(
+      geom.top + geom.maxHeight <= vh - 16,
+      `Expected popover bottom (${geom.top + geom.maxHeight}) <= ${vh - 16} at vh=${vh}`,
+    );
+    prevMaxHeight = geom.maxHeight;
+  }
+
+  // Short list anchors smoothly beside the History icon instead of floating far above it
+  const shortGeom = mod.computeCollapsedHistoryGeometry(anchor, 1280, 800, 160);
+  assert.equal(shortGeom.top, 328);
 });

@@ -177,6 +177,22 @@ test("D10 & D09 settings section keeps upstream select, renders exact D10 note u
     auto_generate_summary: true,
   };
 
+  let convSettings = {
+    title_display_mode: "world",
+    world_title_parts: ["world", "room_type"],
+    summary_prompt: "",
+    summary_max_chars: 400,
+    retain_pinned_audio: true,
+    timeline_mode: "world",
+    timeline_fallback_ai: true,
+    auto_generate_segments: false,
+    segments_prompt: "",
+    segments_model_use_default: true,
+    segments_model_profile_id: null,
+    segments_model_name: "",
+    local_draft_engine: "auto",
+  };
+
   Object.assign(globalThis, {
     window: { setTimeout: () => 1, clearTimeout: () => {}, addEventListener() {}, removeEventListener() {} },
     localStorage: {
@@ -187,6 +203,16 @@ test("D10 & D09 settings section keeps upstream select, renders exact D10 note u
     fetch: async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const method = init?.method ?? "GET";
+      if (url.endsWith("/api/mod/conversations/settings")) {
+        if (method === "PUT") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as typeof convSettings;
+          convSettings = { ...convSettings, ...body };
+        }
+        return new Response(JSON.stringify(convSettings), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       if (url.endsWith("/api/speakers/settings") && method === "PUT") {
         const body = JSON.parse(String(init?.body ?? "{}")) as typeof serverSettings;
         putPayloads.push(body);
@@ -241,10 +267,14 @@ test("D10 & D09 settings section keeps upstream select, renders exact D10 note u
   assert.ok(selectIdx >= 0, "Expected upstream start behavior select");
   assert.ok(noteIdx > selectIdx, "Expected exact D10 note directly after upstream start behavior select");
 
-  // ModConversationSettingsSlot renders all 3 independent toggles
+  // ModConversationSettingsSlot renders unified title mode + world format + core mod toggles
+  assert.ok(html.includes("对话标题显示"));
+  assert.ok(html.includes("世界名称显示格式"));
   assert.ok(html.includes("切世界自动开会话"));
   assert.ok(html.includes("会话结束自动生成概览总结"));
   assert.ok(html.includes("保留原声录音（7 天留存）"));
+  assert.ok(html.includes("置顶对话自动保留原始录音"));
+  assert.ok(html.includes("右侧导航时间轴"));
 
   // Toggling "切世界自动开会话" calls PUT /api/speakers/settings with auto_new_conversation: false
   const autoSplitSwitch = elements.find(

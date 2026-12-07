@@ -50,3 +50,17 @@ pub(super) async fn download_model(
         .map(Json)
         .map_err(|detail| api_error(StatusCode::CONFLICT, "local_engine.download_failed", detail))
 }
+
+pub(super) async fn delete_model(
+    State(state): State<CaptureContext>,
+    Path(model_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    state
+        .capture
+        .mod_ext
+        .local_engine
+        .delete_model(&model_id)
+        .await
+        .map(Json)
+        .map_err(|detail| api_error(StatusCode::CONFLICT, "local_engine.delete_failed", detail))
+}

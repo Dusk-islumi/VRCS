@@ -8,6 +8,7 @@ import { ConfirmDialog } from "../../app/components/ConfirmDialog";
 import { InlineAlert } from "../../shared/ui/InlineAlert";
 import { providersApi } from "../../providers/api";
 import { localTranslationApi } from "../local-translation-api";
+import { ModelCapabilityBadges } from "../../mod/shared/ModelCapabilityBadges";
 import { formatBytes } from "../settings-derived";
 import type { LocalTranslationStatus } from "../types";
 
@@ -22,10 +23,12 @@ export function LocalTranslationPanel({
   locale,
   disabled,
   runtimeUpdateAvailable = false,
+  embedded = false,
 }: {
   locale: string;
   disabled: boolean;
   runtimeUpdateAvailable?: boolean;
+  embedded?: boolean;
 }) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<LocalTranslationStatus | null>(null);
@@ -122,13 +125,18 @@ export function LocalTranslationPanel({
   const license = status?.license;
   const downloading = model?.status === "downloading" || model?.status === "verifying";
   const needsRuntime = Boolean(runtime && (!runtime.runtime_available || runtime.error));
-  return <section className="model-section local-translation-model" aria-labelledby="local-translation-heading">
-    <div className="section-heading">
-      <div>
-        <Languages size={18} />
-        <h3 id="local-translation-heading">{t("settings.translation.localTranslation")}</h3>
+  return <section
+    className={`model-section local-translation-model${embedded ? " is-embedded" : ""}`}
+    aria-labelledby={embedded ? undefined : "local-translation-heading"}
+  >
+    {!embedded && (
+      <div className="section-heading">
+        <div>
+          <Languages size={18} />
+          <h3 id="local-translation-heading">{t("settings.translation.localTranslation")}</h3>
+        </div>
       </div>
-    </div>
+    )}
 
     {!model || !runtime || !license ? <div className="model-list-pending" role="status">
       <RefreshCw size={17} /><span>{t("settings.translation.checkingLocalModel")}</span>
@@ -170,13 +178,21 @@ export function LocalTranslationPanel({
           <div className="model-row-body">
             <div className="model-row-title">
               <strong>PLaMo 3 Translate 0.8B Q4_K_M</strong>
-              {runtime.status === "ready" && <span className="model-active-chip">
-                {t("settings.recognition.inUse")}
-              </span>}
+              {runtime.status === "ready" ? (
+                <span className="model-active-chip">{t("settings.recognition.inUse")}</span>
+              ) : model.status === "installed" ? (
+                <span className="model-active-chip">{t("settings.recognition.qwenStatus.installed")}</span>
+              ) : null}
               <span className="model-size">{formatBytes(model!.total_bytes, locale)}</span>
             </div>
-            {model.status !== "installed" && <p>{t(`settings.translation.localStatus.${model.status}`)}</p>}
-            <code>{model.id}@{model.revision}</code>
+            <ModelCapabilityBadges
+              tags={["local", "cpu", "supportsContext", "multilingual", "highAccuracy"]}
+              ratings={{ accuracy: 5, speed: 3, memory: 3 }}
+            />
+            <p>{t("modModels.descriptions.plamo_3_0_8b")}</p>
+            {model.status !== "installed" && model.status !== "not_downloaded" && (
+              <p className="settings-field-note">{t(`settings.translation.localStatus.${model.status}`)}</p>
+            )}
             {downloading && <div className="model-progress-wrap">
               <div className="model-progress-track" role="progressbar"
                 aria-label={t("settings.translation.localDownloadProgress")}

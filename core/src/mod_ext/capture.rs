@@ -58,12 +58,44 @@ pub(crate) async fn validate_microphone_override_model(
     if config.audio.microphone.mode == "disabled" {
         return Ok(());
     }
-    let mic_engine = state
+    let settings = state
         .content
         .db
         .lock()
         .ok()
-        .and_then(|db| db.speaker_settings().ok())
+        .and_then(|db| db.speaker_settings().ok());
+    if let Some(mic_override) = settings
+        .as_ref()
+        .and_then(|s| s.microphone_asr.as_ref())
+    {
+        if mic_override.backend == LOCAL_STREAMING_BACKEND {
+            let installed = state
+                .capture
+                .mod_ext
+                .local_engine
+                .is_model_installed(&mic_override.local_streaming.engine)
+                .await
+                .map_err(|detail| {
+                    api_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "local_engine.unavailable",
+                        detail,
+                    )
+                })?;
+            if !installed {
+                return Err(api_error(
+                    StatusCode::CONFLICT,
+                    "asr.local_streaming.not_installed",
+                    format!(
+                        "The selected microphone ASR model ({}) is not installed. Download it first in Recognition settings.",
+                        mic_override.local_streaming.engine
+                    ),
+                ));
+            }
+        }
+        return Ok(());
+    }
+    let mic_engine = settings
         .map(|s| s.microphone_asr_engine)
         .unwrap_or_else(|| "auto_chinese".into());
     if matches!(
@@ -134,12 +166,37 @@ pub(crate) async fn effective_asr_config_for_capture(
     if source != "microphone" {
         return asr;
     }
-    let mic_engine = state
+    let settings = state
         .content
         .db
         .lock()
         .ok()
-        .and_then(|db| db.speaker_settings().ok())
+        .and_then(|db| db.speaker_settings().ok());
+    if let Some(mic_override) = settings.as_ref().and_then(|s| s.microphone_asr.clone()) {
+        tracing::info!(
+            speaker_backend = %asr.backend,
+            mic_backend = %mic_override.backend,
+            mic_engine = %mic_override.local_streaming.engine,
+            "Using independent ASR configuration for microphone track"
+        );
+        asr.backend = mic_override.backend;
+        asr.active_profile_id = mic_override.active_profile_id;
+        asr.service_settings = mic_override.service_settings;
+        asr.managed_qwen = mic_override.managed_qwen;
+        asr.local_streaming = mic_override.local_streaming;
+        asr.preferred_languages = asr.microphone_languages.clone();
+        asr.live_translation_target = if crate::providers::is_live_translation(&asr.backend) {
+            config
+                .translation
+                .microphone_targets
+                .first()
+                .map(|target| target.target_language.clone())
+        } else {
+            None
+        };
+        return asr;
+    }
+    let mic_engine = settings
         .map(|s| s.microphone_asr_engine)
         .unwrap_or_else(|| "auto_chinese".into());
     if mic_engine == "follow" {

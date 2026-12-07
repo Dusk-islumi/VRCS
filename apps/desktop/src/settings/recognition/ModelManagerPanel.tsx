@@ -3,6 +3,8 @@ import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ConfirmDialog } from "../../app/components/ConfirmDialog";
+import { QWEN_ASR_MODEL_META } from "../../mod/asr/recognition-services";
+import { ModelCapabilityBadges } from "../../mod/shared/ModelCapabilityBadges";
 import { InlineAlert } from "../../shared/ui/InlineAlert";
 import type { QwenModelRecord, QwenRuntimeStatus } from "../../providers/types";
 import { managedQwenModelLabel } from "../../providers/recognition-services";
@@ -26,6 +28,7 @@ export function ModelManagerPanel({
   onCancelRuntimeDownload,
   showInstalledRuntime = false,
   showDirectory = true,
+  embedded = false,
 }: {
   locale: string;
   disabled: boolean;
@@ -49,6 +52,7 @@ export function ModelManagerPanel({
   onCancelRuntimeDownload?: () => Promise<void>;
   showInstalledRuntime?: boolean;
   showDirectory?: boolean;
+  embedded?: boolean;
 }) {
   const { t } = useTranslation();
   const [pendingRemoval, setPendingRemoval] = useState<{
@@ -76,13 +80,18 @@ export function ModelManagerPanel({
   ).length;
   const ready = qwen.ready;
   return (
-    <section className="model-section recognition-models" aria-labelledby="local-models-heading">
-      <div className="section-heading">
-        <div>
-          <AudioLines size={18} />
-          <h3 id="local-models-heading">{title ?? t("settings.recognition.localModels")}</h3>
+    <section
+      className={`model-section recognition-models${embedded ? " is-embedded" : ""}`}
+      aria-labelledby={embedded ? undefined : "local-models-heading"}
+    >
+      {!embedded && (
+        <div className="section-heading">
+          <div>
+            <AudioLines size={18} />
+            <h3 id="local-models-heading">{title ?? t("settings.recognition.localModels")}</h3>
+          </div>
         </div>
-      </div>
+      )}
 
       {showDirectory && <ModelDirectorySetting
         directoryText={directoryText}
@@ -113,15 +122,29 @@ export function ModelManagerPanel({
           {qwen.models.map((model) => {
             const busy = model.status === "downloading" || model.status === "verifying";
             const selectedModel = model.id === qwen.selectedId;
+            const meta = QWEN_ASR_MODEL_META[model.id];
             return <article className={`model-row model-status-${model.status}`} key={model.id}>
               <div className="model-row-body">
                 <div className="model-row-title">
                   <strong>{managedQwenModelLabel(model.id)}</strong>
                   {selectedModel && <span className="model-active-chip">{t("settings.recognition.inUse")}</span>}
+                  {!selectedModel && model.status === "installed" && (
+                    <span className="model-active-chip">{t("settings.recognition.qwenStatus.installed")}</span>
+                  )}
                   <span className="model-size">{formatBytes(model.total_bytes, locale)}</span>
                 </div>
-                {model.status !== "installed" && <p>{t(`settings.recognition.qwenStatus.${model.status}`)}</p>}
-                <code>{model.repository}</code>
+                {meta && <ModelCapabilityBadges tags={meta.tags} ratings={meta.ratings} />}
+                {meta ? (
+                  <p>{t(meta.descriptionKey)}</p>
+                ) : (
+                  <>
+                    {model.status !== "installed" && <p>{t(`settings.recognition.qwenStatus.${model.status}`)}</p>}
+                    <code>{model.repository}</code>
+                  </>
+                )}
+                {meta && model.status !== "installed" && model.status !== "not_downloaded" && (
+                  <p className="settings-field-note">{t(`settings.recognition.qwenStatus.${model.status}`)}</p>
+                )}
                 {busy && <div className="model-progress-wrap">
                   <div className="model-progress-track" role="progressbar" aria-label={t("settings.recognition.downloadProgress", { name: model.id })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(model.progress * 100)}>
                     <span style={{ width: `${Math.max(0.02, model.progress) * 100}%` }} />

@@ -1,19 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   BookOpenText,
   GraduationCap,
+  History,
   Mic,
   PanelLeftOpen,
+  Pin,
   Plus,
   Search,
   SlidersHorizontal,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { INTERFACE_LAYOUT_CHANGE_EVENT } from "../../app/interface-scale";
 import type { Page } from "../../app/app-types";
 import type { ConversationSummary } from "../../conversations/conversations";
-import { RailConversationButton } from "../../conversations/ConversationSidebarItems";
+import { ConversationIconView } from "../../conversations/ConversationSidebarItems";
+import { conversationTime } from "../../app/app-utils";
+import { groupConversationsByTime } from "../conversations/time-groups";
 
 type SidebarTooltip = {
   top: number;
@@ -26,9 +31,45 @@ type SidebarTooltip = {
   visible: boolean;
 };
 
+type HistoryPopoverGeometry = {
+  top: number;
+  left: number;
+  maxHeight: number;
+};
+
 const TOOLTIP_HOVER_DELAY_MS = 180;
 const TOOLTIP_SWITCH_DELAY_MS = 70;
 const TOOLTIP_EXIT_MS = 110;
+const TOP_SAFE_MARGIN = 52;
+const BOTTOM_SAFE_MARGIN = 16;
+const SIDE_VIEWPORT_PADDING = 14;
+const POPOVER_WIDTH = 284;
+
+export function computeCollapsedHistoryGeometry(
+  anchorRect: { top: number; right: number; bottom: number },
+  viewportWidth: number,
+  viewportHeight: number,
+  naturalContentHeight?: number,
+): HistoryPopoverGeometry {
+  const usableHeight = Math.max(120, viewportHeight - TOP_SAFE_MARGIN - BOTTOM_SAFE_MARGIN);
+  const maxHeight = Math.min(usableHeight, Math.max(120, Math.round(usableHeight * 0.85)));
+  const effectiveHeight =
+    naturalContentHeight !== undefined && naturalContentHeight > 0
+      ? Math.min(maxHeight, naturalContentHeight)
+      : maxHeight;
+  const maxTop = Math.max(TOP_SAFE_MARGIN, viewportHeight - BOTTOM_SAFE_MARGIN - effectiveHeight);
+  const preferredTop = Math.max(TOP_SAFE_MARGIN, anchorRect.top - 12);
+  const top = Math.min(preferredTop, maxTop);
+  const left = Math.min(
+    Math.max(SIDE_VIEWPORT_PADDING, anchorRect.right + 10),
+    Math.max(SIDE_VIEWPORT_PADDING, viewportWidth - POPOVER_WIDTH - SIDE_VIEWPORT_PADDING),
+  );
+  return {
+    top: Math.round(top),
+    left: Math.round(left),
+    maxHeight: Math.round(maxHeight),
+  };
+}
 
 export function ModCollapsedSidebar({
   page = "live",
@@ -39,6 +80,7 @@ export function ModCollapsedSidebar({
   conversations,
   activeId,
   selectedId,
+  pinnedIds,
   onToggle,
   onNew,
   onSelect,
@@ -54,6 +96,7 @@ export function ModCollapsedSidebar({
   conversations: ConversationSummary[];
   activeId?: string;
   selectedId?: string;
+  pinnedIds?: ReadonlySet<string>;
   onToggle: () => void;
   onNew: () => void;
   onSelect: (id: string) => void;
@@ -64,9 +107,22 @@ export function ModCollapsedSidebar({
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en-US";
   const [tooltip, setTooltip] = useState<SidebarTooltip | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyGeometry, setHistoryGeometry] = useState<HistoryPopoverGeometry>({
+    top: 120,
+    left: 68,
+    maxHeight: 420,
+  });
+  const historyTriggerRef = useRef<HTMLButtonElement>(null);
+  const historyPopoverRef = useRef<HTMLDivElement>(null);
   const tooltipTimerRef = useRef<number | null>(null);
   const tooltipHideTimerRef = useRef<number | null>(null);
   const tooltipFrameRef = useRef<number | null>(null);
+
+  const groupedConversations = useMemo(
+    () => groupConversationsByTime(conversations, activeId, undefined, pinnedIds),
+    [activeId, conversations, pinnedIds],
+  );
 
   const clearTooltipTimer = () => {
     if (tooltipTimerRef.current === null) return;
@@ -104,6 +160,7 @@ export function ModCollapsedSidebar({
     current = false,
     keyboard = false,
   ) => {
+    if (historyOpen) return;
     clearTooltipTimer();
     clearTooltipHideTimer();
     clearTooltipFrame();
@@ -142,6 +199,68 @@ export function ModCollapsedSidebar({
     }
   };
 
+  const recalcHistoryGeometry = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const trigger = historyTriggerRef.current;
+    const rect = trigger?.getBoundingClientRect?.() ?? { top: 180, right: 56, bottom: 216 };
+    const popover = historyPopoverRef.current;
+    let naturalContentHeight: number | undefined;
+    if (popover) {
+      const headerEl = popover.querySelector<HTMLElement>(".mod-collapsed-history-header");
+      const listEl = popover.querySelector<HTMLElement>(".mod-collapsed-history-list");
+      if (listEl) {
+        const headerHeight = headerEl?.getBoundingClientRect?.().height ?? 38;
+        naturalContentHeight = headerHeight + listEl.scrollHeight + 4;
+      }
+    }
+    setHistoryGeometry(
+      computeCollapsedHistoryGeometry(
+        rect,
+        window.innerWidth || 1280,
+        window.innerHeight || 800,
+        naturalContentHeight,
+      ),
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!historyOpen) return;
+    recalcHistoryGeometry();
+  }, [historyOpen, recalcHistoryGeometry, conversations.length]);
+
+  useEffect(() => {
+    if (!historyOpen || typeof window === "undefined" || typeof document === "undefined") return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (
+        (historyPopoverRef.current && target && historyPopoverRef.current.contains(target))
+        || (historyTriggerRef.current && target && historyTriggerRef.current.contains(target))
+      ) {
+        return;
+      }
+      setHistoryOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setHistoryOpen(false);
+        historyTriggerRef.current?.focus();
+      }
+    };
+    const handleResize = () => recalcHistoryGeometry();
+
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", handleResize);
+    window.addEventListener(INTERFACE_LAYOUT_CHANGE_EVENT, handleResize);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", handleResize);
+      window.removeEventListener(INTERFACE_LAYOUT_CHANGE_EVENT, handleResize);
+    };
+  }, [historyOpen, recalcHistoryGeometry]);
+
   useEffect(
     () => () => {
       clearTooltipTimer();
@@ -179,6 +298,7 @@ export function ModCollapsedSidebar({
           onBlur={hideTooltip}
           onClick={() => {
             hideTooltip();
+            setHistoryOpen(false);
             onToggle();
           }}
         >
@@ -206,6 +326,7 @@ export function ModCollapsedSidebar({
             onBlur={hideTooltip}
             onClick={() => {
               hideTooltip();
+              setHistoryOpen(false);
               onNew();
             }}
           >
@@ -233,6 +354,7 @@ export function ModCollapsedSidebar({
           onBlur={hideTooltip}
           onClick={() => {
             hideTooltip();
+            setHistoryOpen(false);
             onSearch();
           }}
         >
@@ -267,6 +389,7 @@ export function ModCollapsedSidebar({
               onBlur={hideTooltip}
               onClick={() => {
                 hideTooltip();
+                setHistoryOpen(false);
                 onPageChange?.("learning");
               }}
             >
@@ -298,6 +421,7 @@ export function ModCollapsedSidebar({
             onBlur={hideTooltip}
             onClick={() => {
               hideTooltip();
+              setHistoryOpen(false);
               onPageChange?.("speakers");
             }}
           >
@@ -329,6 +453,7 @@ export function ModCollapsedSidebar({
               onBlur={hideTooltip}
               onClick={() => {
                 hideTooltip();
+                setHistoryOpen(false);
                 onPageChange?.("glossary");
               }}
             >
@@ -339,27 +464,34 @@ export function ModCollapsedSidebar({
 
         <div className="sidebar-rail-divider" />
 
-        <div
-          className="sidebar-conversation-rail"
-          aria-label={t("conversations.recent")}
-          onScroll={hideTooltip}
+        <button
+          ref={historyTriggerRef}
+          className={`sidebar-icon-button mod-collapsed-nav-btn mod-collapsed-history-trigger ${historyOpen || page === "live" ? "active" : ""}`}
+          type="button"
+          aria-label={t("navigation.history")}
+          aria-haspopup="dialog"
+          aria-expanded={historyOpen}
+          onPointerEnter={(event) =>
+            showTooltip(event.currentTarget, t("navigation.history"))
+          }
+          onPointerLeave={hideTooltip}
+          onFocus={(event) =>
+            showTooltip(
+              event.currentTarget,
+              t("navigation.history"),
+              undefined,
+              false,
+              event.currentTarget.matches(":focus-visible"),
+            )
+          }
+          onBlur={hideTooltip}
+          onClick={() => {
+            hideTooltip();
+            setHistoryOpen((open) => !open);
+          }}
         >
-          {conversations.map((conversation) => (
-            <RailConversationButton
-              key={conversation.id}
-              conversation={conversation}
-              active={conversation.id === activeId}
-              selected={page === "live" && conversation.id === selectedId}
-              locale={locale}
-              onSelect={(id) => {
-                hideTooltip();
-                onSelect(id);
-              }}
-              onShowTooltip={showTooltip}
-              onHideTooltip={hideTooltip}
-            />
-          ))}
-        </div>
+          <History size={18} />
+        </button>
 
         <div className="mod-collapsed-sidebar-footer">
           <button
@@ -386,6 +518,7 @@ export function ModCollapsedSidebar({
             onBlur={hideTooltip}
             onClick={() => {
               hideTooltip();
+              setHistoryOpen(false);
               onPageChange?.("settings");
             }}
           >
@@ -395,7 +528,86 @@ export function ModCollapsedSidebar({
         </div>
       </div>
 
+      {historyOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={historyPopoverRef}
+            className="mod-collapsed-history-popover"
+            role="dialog"
+            aria-label={t("navigation.history")}
+            style={{
+              top: `${historyGeometry.top}px`,
+              left: `${historyGeometry.left}px`,
+              maxHeight: `${historyGeometry.maxHeight}px`,
+            }}
+          >
+            <div className="mod-collapsed-history-header">
+              <strong>{t("navigation.history")}</strong>
+              <span>{conversations.length}</span>
+            </div>
+            <div className="mod-collapsed-history-list">
+              {groupedConversations.length > 0 ? (
+                groupedConversations.map((group) => (
+                  <section key={group.key} className="mod-collapsed-history-group">
+                    <h3 className="mod-collapsed-history-group-title">
+                      {group.key === "pinned" && <Pin size={11} aria-hidden="true" />}
+                      <span>{t(`conversations.timeGroups.${group.key}`)}</span>
+                    </h3>
+                    <div className="mod-collapsed-history-items">
+                      {group.items.map((conversation) => {
+                        const isActive = conversation.id === activeId;
+                        const isSelected = page === "live" && conversation.id === selectedId;
+                        const time = conversationTime(
+                          conversation.startedAt,
+                          locale,
+                          t("date.today"),
+                          t("date.yesterday"),
+                        );
+                        return (
+                          <button
+                            key={conversation.id}
+                            type="button"
+                            className={`mod-collapsed-history-item${isSelected ? " selected" : ""}`}
+                            aria-current={isSelected ? "true" : undefined}
+                            onClick={() => {
+                              setHistoryOpen(false);
+                              onSelect(conversation.id);
+                            }}
+                          >
+                            <span className="mod-collapsed-history-item-title">
+                              <ConversationIconView icon={conversation.icon} size={15} />
+                              <strong>{conversation.title}</strong>
+                              {isActive && (
+                                <i
+                                  className="mod-collapsed-history-live-dot"
+                                  aria-label={t("conversations.current")}
+                                />
+                              )}
+                            </span>
+                            <span className="mod-collapsed-history-item-meta">
+                              <time>{time}</time>
+                              <span>{t("conversations.subtitleCount", { count: conversation.subtitleCount })}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))
+              ) : (
+                <div className="mod-collapsed-history-empty">
+                  {t("conversations.empty")}
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
+
       {tooltip &&
+        !historyOpen &&
+        typeof document !== "undefined" &&
         createPortal(
           <div
             className={`sidebar-rail-tooltip ${tooltip.visible ? "visible" : ""} ${tooltip.keyboard ? "keyboard" : ""}`}

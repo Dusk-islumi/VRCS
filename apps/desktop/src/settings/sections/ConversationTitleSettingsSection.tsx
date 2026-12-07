@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { localeCatalog } from "../../i18n/catalog";
 import type { ApiProfileView } from "../../providers/types";
 import { readTranscriptionStartBehavior, writeTranscriptionStartBehavior, type TranscriptionStartBehavior } from "../../capture/transcription-start";
-import { PreferenceToggle, Select } from "../SettingsControls";
+import { Select } from "../SettingsControls";
 import type { ConversationTitleSettings } from "../types";
 import { ModConversationSettingsSlot } from "../../mod/conversations/ModConversationSettingsSlot";
 
@@ -41,17 +41,19 @@ export function ConversationTitleSettingsSection({ config, profiles, onChange }:
         }} />
     </div>
     <p className="settings-field-note">{t("modConversations.startBehaviorNote")}</p>
-    {/* Stay clickable when auto-generate is on but its profile/model became invalid, so it can still be turned off. */}
-    <PreferenceToggle title={t("settings.conversationTitles.autoGenerate")}
-      checked={config.auto_generate} disabled={!configured && !config.auto_generate}
-      onChange={(auto_generate) => onChange({ auto_generate })} />
-    {!configured && <p className="settings-field-note">{t("settings.conversationTitles.configureFirst")}</p>}
-    <Select label={t("settings.conversationTitles.language")} value={config.output_language} floating="page"
-      options={[
-        { value: "auto", label: t("settings.conversationTitles.autoLanguage") },
-        ...localeCatalog.filter(({ _meta }) => TITLE_OUTPUT_LANGUAGES.has(_meta.locale))
-          .map(({ _meta }) => ({ value: _meta.locale, label: _meta.name })),
-      ]} onChange={(output_language) => onChange({ output_language })} />
-    <ModConversationSettingsSlot />
+    <ModConversationSettingsSlot
+      titleConfig={config}
+      titleConfigured={configured}
+      profiles={profiles}
+      onTitleConfigChange={onChange}
+      languageSelect={
+        <Select label={t("settings.conversationTitles.language")} value={config.output_language} floating="page"
+          options={[
+            { value: "auto", label: t("settings.conversationTitles.autoLanguage") },
+            ...localeCatalog.filter(({ _meta }) => TITLE_OUTPUT_LANGUAGES.has(_meta.locale))
+              .map(({ _meta }) => ({ value: _meta.locale, label: _meta.name })),
+          ]} onChange={(output_language) => onChange({ output_language })} />
+      }
+    />
   </section>;
 }

@@ -43,6 +43,39 @@
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+.mod-hover-summary-lead {
+  font-weight: 700;
+  color: var(--text);
+}
+.mod-hover-worlds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mod-hover-world-chip {
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
+  border-radius: 999px;
+  background: var(--primary-softer);
+  color: var(--primary-ink);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mod-hover-world-chip.is-empty {
+  border-color: var(--border);
+  border-style: dashed;
+  background: var(--surface-subtle);
+  color: var(--text-quiet);
+  font-weight: 500;
+}
 .mod-hover-summary.muted,
 .mod-hover-empty {
   display: inline-flex;
@@ -289,4 +322,173 @@
   margin-top: 6px;
   color: var(--error);
   font-size: 12px;
+}
+
+/* Right-side mini timeline / AI segments rail (clear of .mod-audio-keep-btn) */
+.mod-timeline-rail {
+  position: fixed;
+  top: 50%;
+  right: 10px;
+  z-index: 36;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  pointer-events: none;
+}
+.mod-timeline-generate-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+.mod-timeline-generate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-elevated, var(--surface));
+  color: var(--primary-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  box-shadow: var(--control-shadow);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 130ms ease-out, background-color 130ms ease-out, color 130ms ease-out;
+}
+.mod-timeline-generate-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--primary-softer);
+}
+.mod-timeline-generate-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.mod-timeline-error-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--error);
+}
+.mod-timeline-ticks-shell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-height: min(62vh, 460px);
+  pointer-events: auto;
+}
+.mod-timeline-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-elevated, var(--surface));
+  color: var(--text-quiet);
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0;
+  transform: translateX(4px);
+  pointer-events: none;
+  transition: opacity 150ms ease-out, transform 150ms ease-out;
+}
+.mod-timeline-ticks-shell:hover .mod-timeline-mode-badge,
+.mod-timeline-ticks-shell:focus-within .mod-timeline-mode-badge {
+  opacity: 1;
+  transform: translateX(0);
+}
+.mod-timeline-ticks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  padding: 6px 2px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.mod-timeline-ticks::-webkit-scrollbar {
+  display: none;
+}
+.mod-timeline-tick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 18px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 120ms ease-out;
+}
+.mod-timeline-tick-label {
+  max-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    max-width 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 130ms ease-out,
+    padding 140ms ease-out,
+    background-color 130ms ease-out,
+    border-color 130ms ease-out;
+}
+.mod-timeline-ticks-shell:hover .mod-timeline-tick-label,
+.mod-timeline-ticks-shell:focus-within .mod-timeline-tick-label {
+  max-width: 196px;
+  padding: 2px 8px;
+  border-color: var(--border);
+  background: var(--surface-elevated, var(--surface));
+  box-shadow: var(--control-shadow);
+  opacity: 1;
+}
+.mod-timeline-tick:hover .mod-timeline-tick-label,
+.mod-timeline-tick.active .mod-timeline-tick-label {
+  border-color: color-mix(in srgb, var(--primary) 36%, var(--border));
+  background: var(--primary-softer);
+  color: var(--primary-ink);
+}
+.mod-timeline-tick.is-empty .mod-timeline-tick-label {
+  color: var(--text-quiet);
+  border-style: dashed;
+}
+.mod-timeline-tick-bar {
+  display: block;
+  width: 14px;
+  height: 3px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-quiet) 54%, transparent);
+  transition: width 140ms ease-out, background-color 140ms ease-out, height 140ms ease-out;
+}
+.mod-timeline-tick.is-empty .mod-timeline-tick-bar {
+  width: 9px;
+  background: color-mix(in srgb, var(--text-quiet) 32%, transparent);
+}
+.mod-timeline-tick:hover .mod-timeline-tick-bar,
+.mod-timeline-tick.active .mod-timeline-tick-bar {
+  width: 22px;
+  height: 4px;
+  background: var(--primary);
+}
+@media (max-width: 760px) {
+  .mod-timeline-rail {
+    right: 4px;
+  }
 }

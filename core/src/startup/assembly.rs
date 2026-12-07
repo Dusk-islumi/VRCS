@@ -128,6 +128,7 @@ impl RuntimeAssembly {
             plan.asr_model_dir.clone(),
             qwen_runtime_dir.clone(),
         );
+        crate::mod_ext::startup::sync_local_engine_settings(&db, &local_engine);
         let translation_service = Arc::new(
             translation::TranslationService::with_local_translation(
                 Arc::clone(&glossary),
@@ -153,7 +154,11 @@ impl RuntimeAssembly {
             }
         };
         vrcx.reconfigure(effective.vrcx.clone(), vrcx_token).await;
-        let vrchat_log = crate::vrchat_log::VrchatLog::start(shutdown_rx.clone());
+        let vrchat_log = if cfg!(test) {
+            crate::vrchat_log::VrchatLog::default()
+        } else {
+            crate::vrchat_log::VrchatLog::start(shutdown_rx.clone())
+        };
         let room_context = crate::room_context::RoomContextStore::default();
         room_context.sync_log(&vrchat_log.snapshot());
         let translation_dispatcher = translation::TranslationDispatcher::new_with_read_db(

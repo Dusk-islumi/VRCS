@@ -156,18 +156,34 @@ test("P1-2 regression: MicrophoneAsrOverrideRow disables control on load failure
     MicrophoneAsrOverrideRow: React.ComponentType<Record<string, unknown>>;
   }>(MIC_ROW_PATH, { locale: "zh-CN", onCleanup: (fn) => t.after(fn) });
 
-  const draft = { asr: { backend: "local_streaming", local_model: "parakeet" } };
-  renderer.mount(React.createElement(mod.MicrophoneAsrOverrideRow, { draft, disabled: false }));
+  const draft = {
+    asr: {
+      backend: "local_streaming_asr",
+      local_streaming_model: "sensevoice_small",
+      local_streaming_threads: 6,
+      language: "auto",
+      context: "",
+      active_profile_id: null,
+      cloud: {},
+      qwen: { device: "auto", model: "qwen3-asr-0.6b" },
+    },
+  };
+  renderer.mount(React.createElement(mod.MicrophoneAsrOverrideRow, {
+    draft,
+    profiles: [],
+    providerDefinitions: [],
+    disabled: false,
+  }));
   await new Promise((r) => setImmediate(r));
   const failedState = renderer.rerender();
 
-  // Select trigger is disabled and error note with retry button is shown
+  // Toggle switch is disabled and error note with retry button is shown
   assert.ok(failedState.html.includes("无法读取当前模块设置"));
-  const dropdownTrigger = failedState.elements.find(
-    (el) => el.type === "button" && String(el.props.className ?? "").includes("dropdown-trigger"),
+  const toggleSwitch = failedState.elements.find(
+    (el) => el.type === "button" && el.props.role === "switch",
   );
-  assert.ok(dropdownTrigger);
-  assert.equal(dropdownTrigger.props.disabled, true);
+  assert.ok(toggleSwitch);
+  assert.equal(toggleSwitch.props.disabled, true);
   assert.equal(putPayloads.length, 0);
 
   // Now allow GET to succeed and click Retry
@@ -179,11 +195,11 @@ test("P1-2 regression: MicrophoneAsrOverrideRow disables control on load failure
   (retryBtn.props.onClick as () => void)();
   await new Promise((r) => setImmediate(r));
   const loadedState = renderer.rerender();
-  const enabledTrigger = loadedState.elements.find(
-    (el) => el.type === "button" && String(el.props.className ?? "").includes("dropdown-trigger"),
+  const enabledSwitch = loadedState.elements.find(
+    (el) => el.type === "button" && el.props.role === "switch",
   );
-  assert.ok(enabledTrigger);
-  assert.equal(enabledTrigger.props.disabled, false);
+  assert.ok(enabledSwitch);
+  assert.equal(enabledSwitch.props.disabled, false);
   renderer.unmount();
 });
 

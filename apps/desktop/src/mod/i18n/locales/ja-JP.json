@@ -155,6 +155,7 @@
   "conversations": {
     "startNew": "新しい会話を開始",
     "timeGroups": {
+      "pinned": "ピン留め",
       "today": "今日",
       "last7Days": "7 日以内",
       "last30Days": "30 日以内",
@@ -175,21 +176,21 @@
   "settings": {
     "translation": {
       "backends": {
-        "opus_mt_local": "ローカル0VRAM高速 (OPUS+NLLB)",
-        "hy_mt_local": "ローカル HY-MT1.5 (1.8B)"
+        "opus_mt_local": "ローカル軽量 CPU (OPUS / NLLB)",
+        "hy_mt_local": "ローカルモデル（廃止済み）"
       },
-      "opusHybridDraft": "ローカル 0VRAM 多言語ハイブリッド速報ドラフト (OPUS-MT + NLLB-200)",
-      "opusHybridDraftHint": "純 CPU・VRAM 使用ゼロで英語は OPUS-MT (~26ms)、日本語・韓国語・ドイツ語・ロシア語等は NLLB-200 (~60–120ms) へ自動振り分けして即座にドラフト表示し、発話確定後にクラウドモデルで高精度翻訳に差し替えます。",
-      "opusLocalModelNote": "純 CPU・0 VRAM ルーター：英→中は OPUS-MT (~26ms)、日/韓/独/露/仏/西↔中は NLLB-200 INT8 (~60–120ms)、API コスト不要。",
-      "hyMtLocalModelNote": "Tencent HY-MT1.5-1.8B（GGUF Q4_K_M・純 CPU 0 VRAM）、33言語双方向高精度翻訳（日↔中・英↔中・中→英/日）。「ローカルモデル」からオンデマンドでダウンロードできます。",
-      "opusMtMicRouteHint": "ローカル高速ルーターは英→中に OPUS-MT、日/多言語↔中に NLLB-200（0 VRAM）を使用します。必要に応じて NLLB-200 をダウンロードするか、クラウド / HY-MT1.5-1.8B をご利用ください。"
+      "opusHybridDraft": "ローカル 0VRAM 多言語クイック下書き (OPUS-MT + NLLB-200)",
+      "opusHybridDraftHint": "純 CPU・VRAM 使用ゼロで英語は OPUS-MT、日本語・韓国語・ドイツ語・ロシア語等は NLLB-200 へ自動振り分けして即座に下書きを表示し、発話確定後にデフォルト翻訳モデルで高精度翻訳に差し替えます。",
+      "opusLocalModelNote": "純 CPU・0 VRAM ルーター：英→中は OPUS-MT、日/韓/独/露/仏/西↔中は NLLB-200 INT8、API コスト不要。",
+      "hyMtLocalModelNote": "内蔵カタログから削除されました。PLaMo 3 0.8B / OPUS-MT / NLLB-200 またはクラウドモデルをご利用ください。",
+      "opusMtMicRouteHint": "ローカル軽量ルーターは英→中に OPUS-MT、日/多言語↔中に NLLB-200（0 VRAM）を使用します。必要に応じて「ローカルモデル」から NLLB-200 をダウンロードするか、PLaMo 3 0.8B / クラウドをご利用ください。"
     },
     "recognition": {
-      "localStreamingSource": "ローカル高速ストリーミング音声 (SenseVoice / Fun-ASR / Parakeet / Moonshine)",
+      "localStreamingSource": "ローカル高速ストリーミング音声 (SenseVoice / Fun-ASR / Moonshine)",
       "localStreamingModel": "ローカルストリーミングモデル",
       "localStreamingStatusTitle": "モデル状態と言語設定",
       "localStreamingThreads": "CPU 推論スレッド数",
-      "localStreamingModelsTitle": "ローカル高速音声・OPUS-MT モデル",
+      "localStreamingModelsTitle": "ローカルストリーミング音声モデル",
       "moonshineManualLanguageHint": "ヒント：Moonshine v2 Medium は手動切替モードです。精度向上のため上で認識言語（英・日・中）を選択してください。",
       "autoLanguageHint": "英・日・中・韓の自動判別に対応しています（「自動」のまま切替不要で使えます）。",
       "micAsrTitle": "マイク独立中国語モデル",
@@ -263,11 +264,33 @@
   },
   "modConversations": {
     "startBehaviorNote": "ワールド移動での自動分割がオンの場合、VRChat 未検出時のみ有効です。",
+    "jumpToBottom": "一番下へ",
     "hover": {
       "summaryLabel": "概要まとめ",
       "noSummary": "概要まとめはまだありません",
+      "worldsLabel": "訪問したワールド",
+      "emptyWorldTooltip": "このワールドには字幕記録がありません（この会話に統合済み）",
       "speakersLabel": "話者",
       "noSpeakers": "識別された話者はまだありません"
+    },
+    "pin": {
+      "pin": "会話をピン留め",
+      "unpin": "ピン留めを解除"
+    },
+    "multiSelect": {
+      "enter": "会話を複数選択",
+      "exit": "選択を終了",
+      "selectGroup": "「{{group}}」をすべて選択",
+      "generateTitles": "AI タイトル生成",
+      "deleteConfirm": "選択した {{count}} 件の会話と字幕記録を完全に削除しますか？この操作は取り消せません。"
+    },
+    "timeline": {
+      "worldAriaLabel": "ワールドタイムライン",
+      "aiAriaLabel": "AI 会話セクション",
+      "generateSegments": "AI セクション生成",
+      "regenerateSegments": "AI セクションを再生成",
+      "generating": "セクション生成中…",
+      "notConfigured": "先に設定でテキスト生成モデルを設定してください"
     },
     "summary": {
       "title": "概要まとめ",
@@ -304,7 +327,133 @@
       "saveAudioTitle": "元音声の録音を保存（7 日間保持）",
       "saveAudioDesc": "元の録音は既定で 7 日間保持されます。右側の内容欄で「保存」を付けた音声とすべての文字起こしテキストは永久に保存されます。",
       "loadFailed": "現在のモジュール設定を読み込めませんでした。更新して再試行してください。",
-      "saveFailed": "設定の保存に失敗したため元の値に戻しました。しばらくしてから再試行してください。"
+      "saveFailed": "設定の保存に失敗したため元の値に戻しました。しばらくしてから再試行してください。",
+      "titleDisplayModeTitle": "会話タイトルの表示",
+      "titleDisplayModeDesc": "会話タイトルの命名方式を選びます（なし / ワールド名 / AI 自動生成）。",
+      "titleDisplayModes": {
+        "none": "なし",
+        "world": "ワールド名",
+        "ai": "AI 生成"
+      },
+      "worldTitleFormatTitle": "ワールド名の表示形式",
+      "worldTitleParts": {
+        "world": "ワールド名",
+        "room_type": "インスタンス権限",
+        "region": "リージョン",
+        "room_number": "インスタンス番号"
+      },
+      "moveUp": "上へ移動",
+      "moveDown": "下へ移動",
+      "autoNewRequiresWorldMode": "タイトル表示が「ワールド名」のときのみ有効です。",
+      "summaryMaxCharsTitle": "概要まとめの最大文字数",
+      "summaryPromptTitle": "概要まとめのカスタムプロンプト",
+      "summaryPromptPlaceholder": "空欄の場合は既定の要約プロンプトを使用します…",
+      "retainPinnedAudioTitle": "ピン留めした会話の元音声を永久保存",
+      "retainPinnedAudioDesc": "オンにすると、ピン留めした会話の元音声は 7 日間の自動削除対象から除外されます。",
+      "timelineModeTitle": "右側のタイムラインナビ",
+      "timelineModeDesc": "会話画面の右端にコンパクトな目盛りを表示し、ワールドや AI セクションへ素早くジャンプできます。",
+      "timelineModes": {
+        "world": "ワールドタイムライン",
+        "ai": "AI セクション"
+      },
+      "timelineFallbackAiTitle": "単一ワールド会話では AI セクションにフォールバック",
+      "timelineFallbackAiDesc": "ワールドタイムライン選択時、ワールドが 0〜1 件のみの会話では自動的に AI セクション表示へ切り替えます。",
+      "autoSegmentsTitle": "会話終了時に AI セクションを自動生成",
+      "autoSegmentsDesc": "会話終了後、バックグラウンドで話題ごとのセクション目盛りを自動生成します。",
+      "segmentsPromptTitle": "AI セクションのカスタムプロンプト",
+      "segmentsPromptPlaceholder": "空欄の場合は既定のセクション分割プロンプトを使用します…",
+      "segmentsModelTitle": "AI セクション用の個別モデル",
+      "segmentsModelDesc": "既定では共通テキストモデルを使用します。必要に応じて専用モデルを個別指定できます。"
+    }
+  },
+  "modModels": {
+    "sections": {
+      "speechModels": "ローカル音声認識モデル",
+      "translationModels": "ローカル翻訳モデル",
+      "otherModels": "その他のモデル"
+    },
+    "names": {
+      "speaker_campplus_zh_en": "3D-Speaker CAM++ 声紋認識"
+    },
+    "descriptions": {
+      "sensevoice_small": "中・日・韓・広東語・英語の自動判別に対応。純 CPU・省メモリ（ピーク約 0.4 GB）で高速動作し、明瞭な音声にバランス良く対応（雑音下の英語は弱め）。",
+      "funasr_nano": "中・英・日・広東語の自動判別に対応（韓国語非対応）。口語精度と句読点が優秀ですが、純 CPU ではやや重くメモリ消費も大きめ（ピーク約 1.6 GB）。",
+      "parakeet_tdt_en": "英語専用の高精度ローカル認識モデル。雑音下や早口でも安定しており、句読点や大文字小文字も自然です（純 CPU・ピーク約 1.0 GB）。",
+      "moonshine_v2_medium": "低負荷な真のストリーミング対応（英 Medium / 日 Small / 中 Tiny・言語手動切替）。日本語と明瞭な英語に強く、中国語は簡易版で句読点なし。",
+      "moonshine_v2_small_en": "英語専用の軽量ストリーミングモデル（ピーク約 0.34 GB）。低遅延で軽快ですが、強い雑音下や難語では Parakeet に劣ります。",
+      "moonshine_v2_small_ja": "日本語専用の軽量ストリーミングモデル（ピーク約 0.34 GB）。日本語の認識精度が非常に高く軽快ですが、句点は出力されません。",
+      "qwen3_asr_0_6b": "30 言語の自動判別と高い耐雑音性能を備え、CPU・Vulkan GPU 両対応。発話終了後の確定認識（非ストリーミング）で、CPU 時は約 1.6 GB のメモリを使用します。",
+      "qwen3_asr_1_7b": "30 言語対応のフラッグシップ認識モデル。複雑な口語や雑音環境で最高精度ですが、約 2.5 GB と重いため Vulkan GPU 環境での利用を推奨します。",
+      "plamo_3_0_8b": "高品質なローカル翻訳の最有力候補（53 言語対応・コンテキストと用語集に対応）。口語の自然さで軽量モデルを大きく上回ります（純 CPU・ピーク約 0.9 GB）。",
+      "opus_mt_en_zh": "超軽量・超高速な純 CPU 英→中モデル（ピーク約 160 MB）。発話中クイック下書きに最適ですが、固有名詞は直訳になりやすくコンテキスト非対応です。",
+      "nllb_200_600m_zh": "llama ランタイム不要の純 CPU 多言語モデル（20 言語以上・ピーク約 1.0 GB）。口語の自然さは PLaMo に劣り未知語欠落も起きやすいため、多言語下書き用の予備向け。",
+      "ppocrv6_small": "ゲーム字幕 OCR 競合や VR 画面テキスト読み取り用の軽量オフライン OCR モデル。純 CPU・VRAM 未使用で動作します。",
+      "speaker_campplus_zh_en": "純 CPU・低負荷（ピーク約 130 MB）で 192 次元声紋を抽出するローカルモデル。話者の自動識別や VRCX ルームメンバー紐付けに使用します。"
+    },
+    "tags": {
+      "local": "ローカル",
+      "cpu": "CPU",
+      "cpuGpu": "CPU / GPU",
+      "supportsContext": "コンテキスト対応",
+      "noContext": "コンテキスト非対応",
+      "balanced": "バランス",
+      "enToZh": "英→中",
+      "multilingual": "多言語",
+      "enOnly": "英語専用",
+      "jaOnly": "日本語専用",
+      "streaming": "ストリーミング",
+      "highAccuracy": "高精度"
+    },
+    "ratings": {
+      "accuracy": "精度",
+      "speed": "速度",
+      "memory": "メモリ"
+    }
+  },
+  "modAsr": {
+    "localModelServiceSource": "ローカルモデルサービス",
+    "localStreamingService": "ローカル高速ストリーミング (CPU)",
+    "managedQwenService": "Qwen ローカル認識",
+    "providerLabel": "認識プロバイダー",
+    "recognitionModelSection": "音声認識モデル",
+    "recognitionService": "認識サービス",
+    "localStreamingDeviceCpu": "CPU 専用（VRAM 未使用）",
+    "threadsOption4": "4 スレッド（低負荷）",
+    "threadsOption6": "6 スレッド（推奨）",
+    "threadsOption8": "8 スレッド（高負荷）",
+    "threadsOption12": "12 スレッド（最大）",
+    "contextUnsupportedNote": "現在選択中の音声認識サービスはコンテキスト指定に対応していません。",
+    "showContextPreview": "適用コンテキストをプレビュー",
+    "hideContextPreview": "プレビューを閉じる",
+    "contextPreviewTitle": "現在の適用コンテキスト（用語集・話者名を含む）",
+    "contextPreviewEmpty": "現在適用されるコンテキストはありません。",
+    "contextLivePhrasesSummary": "{{count}} 件のリアルタイム語句ヒントを読み込み済み",
+    "micIndependentTitle": "マイク独立認識モデル",
+    "micIndependentToggle": "マイク入力に別の音声認識モデルを使用",
+    "micIndependentDesc": "オフ時は上のメイン認識モデルに従います。オンにするとマイク用に別のプロバイダー・サービス・モデルを個別設定できます。",
+    "micIndependentSummaryLabel": "現在のマイク設定"
+  },
+  "modTranslation": {
+    "modeApi": "API / クラウド",
+    "modeLocal": "ローカルモデル",
+    "fastDraftLabel": "発話中クイック下書き",
+    "fastDraftHint": "発話中は軽量なローカル CPU モデルで即座に下書きを表示し、発話確定後に上のデフォルト翻訳モデルで高精度翻訳に差し替えます。",
+    "localFastModelsTitle": "軽量ローカル CPU 翻訳モデル",
+    "draftModes": {
+      "off": "オフ",
+      "auto": "OPUS-MT + NLLB-200（自動振り分け）",
+      "opus_mt": "OPUS-MT のみ（英→中）",
+      "nllb": "NLLB-200 のみ（多言語）"
+    },
+    "localModels": {
+      "plamo": "PLaMo 3 0.8B（ローカル LLM）",
+      "opusMt": "OPUS-MT（英→中）",
+      "nllb": "NLLB-200（多言語）"
+    },
+    "localModelHints": {
+      "plamo": "英語・日本語・中国語などに対応した高品質ローカル翻訳 LLM（「ローカルモデル」で管理）。",
+      "opusMt": "VRAM 未使用・純 CPU の軽量英→中翻訳モデルです。",
+      "nllb": "VRAM 未使用・純 CPU で 20 以上の言語の相互翻訳に対応します。"
     }
   },
   "modChatbox": {

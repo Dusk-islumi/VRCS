@@ -68,9 +68,10 @@ export function supportsPlamoTranslationLanguage(code: string): boolean {
 export function translationLanguageCodesForProfile(
   profile?: Pick<ApiProfileView, "capabilities">,
   backend: TranslationBackend = "api",
+  model?: string | null,
 ): string[] {
   if (backend === "plamo_local") return [...PLAMO_TRANSLATION_LANGUAGE_CODES];
-  const modLanguages = modTranslationLanguagesForBackend(backend);
+  const modLanguages = modTranslationLanguagesForBackend(backend, model);
   if (modLanguages) return modLanguages;
   return profile?.capabilities.supported_languages.length
     ? [...profile.capabilities.supported_languages]

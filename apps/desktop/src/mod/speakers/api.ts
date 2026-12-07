@@ -1,3 +1,4 @@
+import type { AsrSettings } from "../../providers/types";
 import { rawCoreFetch, request } from "../../core-client/transport";
 
 export interface SceneMember {
@@ -6,12 +7,22 @@ export interface SceneMember {
   is_self?: boolean;
 }
 
+export interface MicrophoneAsrOverride {
+  backend: string;
+  active_profile_id: string | null;
+  service_settings: AsrSettings["service_settings"];
+  managed_qwen: AsrSettings["managed_qwen"];
+  local_streaming: NonNullable<AsrSettings["local_streaming"]>;
+}
+
 export interface SpeakerSettings {
   enabled: boolean;
   match_threshold: number;
   save_audio_recordings: boolean;
   auto_new_conversation: boolean;
   microphone_asr_engine: string;
+  microphone_asr?: MicrophoneAsrOverride | null;
+  microphone_asr_apply_error?: string | null;
   auto_generate_summary: boolean;
 }
 
