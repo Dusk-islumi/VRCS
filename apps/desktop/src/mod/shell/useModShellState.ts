@@ -37,6 +37,10 @@ export function useModShellState({
     setGlobalSearchSpeaker(speaker);
     setGlobalSearchOpen(true);
   }, []);
+
+  const clearGlobalSearchSpeaker = useCallback(() => {
+    setGlobalSearchSpeaker(null);
+  }, []);
   const [learningSettingsPendingOpen, setLearningSettingsPendingOpen] = useState(false);
 
   const openGlossary = useCallback(() => {
@@ -86,7 +90,7 @@ export function useModShellState({
     globalSearchOpen,
     setGlobalSearchOpen,
     globalSearchSpeaker,
-    setGlobalSearchSpeaker,
+    clearGlobalSearchSpeaker,
     openGlobalSearchForSpeaker,
     initialSpeakerId,
     setInitialSpeakerId,

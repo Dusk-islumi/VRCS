@@ -709,7 +709,7 @@ export function DesktopShell({
             globalSearchOpen={mod.globalSearchOpen}
             setGlobalSearchOpen={mod.setGlobalSearchOpen}
             initialSpeaker={mod.globalSearchSpeaker}
-            onClearInitialSpeaker={() => mod.setGlobalSearchSpeaker(null)}
+            onClearInitialSpeaker={mod.clearGlobalSearchSpeaker}
             onSelectConversation={(conversationId) => {
               if (page !== "live") setPage("live");
               selectConversation(conversationId);

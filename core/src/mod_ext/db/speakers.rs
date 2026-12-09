@@ -2553,7 +2553,11 @@ impl Database {
             return Err(AppError::validation("Subtitle not found"));
         };
 
-        let world_identity = crate::mod_ext::pipeline::world_audio_speaker_identity();
+        let world_identity = if ignore_cluster {
+            crate::mod_ext::pipeline::blacklisted_speaker_identity()
+        } else {
+            crate::mod_ext::pipeline::world_audio_speaker_identity()
+        };
         let world_identity_json =
             serde_json::to_string(&world_identity).expect("serializable world speaker identity");
         let now = now_iso8601();

@@ -547,6 +547,7 @@ impl PipelineDependencies {
                     false,
                     cached_draft,
                     None,
+                    None,
                 )
                 .await?
             {
@@ -1077,6 +1078,7 @@ impl PipelineDependencies {
                     source == "speaker",
                     speaker,
                     utterance_audio,
+                    None,
                 );
             }
             return Ok(());
@@ -1086,16 +1088,16 @@ impl PipelineDependencies {
             .as_ref()
             .map(|(player, _)| player.read().expect("player identity").clone())
             .or_else(|| speaker.clone());
-        if self
+        let (is_blacklisted, precomputed_embedding) = self
             .mod_hooks
-            .is_utterance_blacklisted(
+            .check_utterance_blacklisted(
                 &self.database,
                 source,
                 speaker_for_blacklist.as_ref(),
                 utterance_audio.as_ref(),
             )
-            .await
-        {
+            .await;
+        if is_blacklisted {
             self.output
                 .asr_cancelled(&plan.active_partial_id, source, "speaker_blacklisted");
             return Ok(());
@@ -1125,6 +1127,7 @@ impl PipelineDependencies {
                         false,
                         draft_for_item,
                         None,
+                        None,
                     )
                     .await?
                 {
@@ -1141,6 +1144,7 @@ impl PipelineDependencies {
                     source == "speaker",
                     speaker,
                     utterance_audio,
+                    precomputed_embedding,
                 );
             }
             return Ok(());
@@ -1157,6 +1161,7 @@ impl PipelineDependencies {
             native_pending,
             plan.cached_hybrid_draft,
             utterance_audio,
+            precomputed_embedding,
         )
         .await?;
         Ok(())
@@ -1169,6 +1174,7 @@ impl PipelineDependencies {
         run_voiceprint: bool,
         known_speaker: Option<crate::models::SpeakerIdentity>,
         utterance_audio: Option<(Vec<f32>, u32)>,
+        precomputed_embedding: Option<Vec<f32>>,
     ) {
         let room_snapshot = self.room_context.snapshot();
         self.mod_hooks.spawn_postprocess(
@@ -1180,6 +1186,7 @@ impl PipelineDependencies {
             run_voiceprint,
             known_speaker,
             utterance_audio,
+            precomputed_embedding,
         );
     }
 
@@ -1193,6 +1200,7 @@ impl PipelineDependencies {
         native_pending: bool,
         cached_hybrid_draft: Option<String>,
         utterance_audio: Option<(Vec<f32>, u32)>,
+        precomputed_embedding: Option<Vec<f32>>,
     ) -> Result<Option<(i64, Option<String>)>, String> {
         let RecognizedText {
             text,
@@ -1210,6 +1218,7 @@ impl PipelineDependencies {
                 true,
                 speaker,
                 utterance_audio,
+                precomputed_embedding,
             );
             return Ok(None);
         }
@@ -1311,6 +1320,7 @@ impl PipelineDependencies {
                 source == "speaker" && !self.mod_hooks.is_world_audio_track(),
                 saved.speaker.clone(),
                 utterance_audio,
+                precomputed_embedding,
             );
         }
         let (mut translation_targets, translation_prompt, api_profiles, include_vrcx_context) = {

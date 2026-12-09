@@ -321,15 +321,15 @@ impl ModPipelineHooks {
         }
     }
 
-    pub(crate) async fn is_utterance_blacklisted(
+    pub(crate) async fn check_utterance_blacklisted(
         &self,
         database: &Arc<Mutex<Database>>,
         source: &str,
         known_speaker: Option<&SpeakerIdentity>,
         utterance_audio: Option<&(Vec<f32>, u32)>,
-    ) -> bool {
+    ) -> (bool, Option<Vec<f32>>) {
         if source != "speaker" || self.is_world_audio_track {
-            return false;
+            return (false, None);
         }
         check_utterance_blacklisted(
             database,
@@ -351,6 +351,7 @@ impl ModPipelineHooks {
         run_voiceprint: bool,
         known_speaker: Option<SpeakerIdentity>,
         utterance_audio: Option<(Vec<f32>, u32)>,
+        precomputed_embedding: Option<Vec<f32>>,
     ) {
         let (scene_world_name, scene_members) = capture_scene_context(self.vrcx.as_ref(), room_snapshot);
         spawn_audio_and_voiceprint_postprocess_many(
@@ -365,6 +366,7 @@ impl ModPipelineHooks {
             scene_world_name,
             scene_members,
             utterance_audio,
+            precomputed_embedding,
         );
     }
 }

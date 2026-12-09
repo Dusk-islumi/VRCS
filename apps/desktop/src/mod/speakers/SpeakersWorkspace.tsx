@@ -755,7 +755,10 @@ export function SpeakersWorkspace({
                     aria-checked={selectedProfile.tier === "saved" || selectedProfile.tier === "passerby"}
                     disabled={savingProfile}
                     className={`speaker-policy-btn ${selectedProfile.tier === "saved" || selectedProfile.tier === "passerby" ? "active" : ""}`}
-                    onClick={() => void handleSetOutputPolicy(selectedProfile, "saved")}
+                    onClick={() => {
+                      if (selectedProfile.tier === "passerby") return;
+                      void handleSetOutputPolicy(selectedProfile, "saved");
+                    }}
                   >
                     <Volume2 size={14} />
                     <span>{t("speakers.policyNormal")}</span>

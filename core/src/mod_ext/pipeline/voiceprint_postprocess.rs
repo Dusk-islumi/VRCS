@@ -89,13 +89,13 @@ pub(crate) async fn check_utterance_blacklisted(
     engine: Option<&Arc<LocalEngineRuntime>>,
     known_speaker: Option<&SpeakerIdentity>,
     utterance_audio: Option<&(Vec<f32>, u32)>,
-) -> bool {
+) -> (bool, Option<Vec<f32>>) {
     if output_router::is_blacklisted_speaker(known_speaker) {
-        return true;
+        return (true, None);
     }
     let (voiceprint_enabled, _) = load_speaker_flags(database).await;
     if !voiceprint_enabled || !output_router::has_blacklist_profiles() {
-        return false;
+        return (false, None);
     }
     let known_uid = known_speaker.and_then(|s| s.user_id.clone());
     let has_enough_for_voiceprint = utterance_audio
@@ -109,21 +109,23 @@ pub(crate) async fn check_utterance_blacklisted(
         None
     };
     if embedding.is_none() && known_uid.as_deref().is_none_or(|u| u.trim().is_empty()) {
-        return false;
+        return (false, None);
     }
     let db = Arc::clone(database);
-    tokio::task::spawn_blocking(move || {
+    let emb_for_check = embedding.clone();
+    let blocked = tokio::task::spawn_blocking(move || {
         db.lock()
             .ok()
             .and_then(|guard| {
                 guard
-                    .is_speaker_blacklisted(embedding.as_deref(), known_uid.as_deref())
+                    .is_speaker_blacklisted(emb_for_check.as_deref(), known_uid.as_deref())
                     .ok()
             })
             .unwrap_or(false)
     })
     .await
-    .unwrap_or(false)
+    .unwrap_or(false);
+    (blocked, if blocked { None } else { embedding })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -139,6 +141,7 @@ pub(crate) fn spawn_audio_and_voiceprint_postprocess_many(
     world_name: Option<String>,
     room_members: Vec<SceneMember>,
     utterance_audio: Option<(Vec<f32>, u32)>,
+    precomputed_embedding: Option<Vec<f32>>,
 ) {
     if subtitle_ids.is_empty() {
         return;
@@ -210,7 +213,9 @@ pub(crate) fn spawn_audio_and_voiceprint_postprocess_many(
             let audio_duration_sec = shared_audio.as_ref().and_then(|audio| {
                 (audio.1 > 0 && !audio.0.is_empty()).then(|| audio.0.len() as f32 / audio.1 as f32)
             });
-            let embedding = if has_enough_for_voiceprint
+            let embedding = if precomputed_embedding.is_some() {
+                precomputed_embedding
+            } else if has_enough_for_voiceprint
                 && let Some(engine) = engine
                 && let Some(ref audio) = shared_audio
             {
