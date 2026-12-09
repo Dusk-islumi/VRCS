@@ -30,6 +30,10 @@ pub(crate) fn sync_speaker_policy_cache(no_relay_ids: HashSet<String>, has_black
     }
 }
 
+pub(crate) fn has_blacklist_profiles() -> bool {
+    HAS_BLACKLIST_PROFILES.load(Ordering::Relaxed)
+}
+
 pub(crate) fn is_blacklisted_speaker(speaker: Option<&SpeakerIdentity>) -> bool {
     speaker.is_some_and(|s| s.id == BLACKLISTED_SPEAKER_ID)
 }

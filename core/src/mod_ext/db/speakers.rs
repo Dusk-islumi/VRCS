@@ -931,6 +931,36 @@ impl Database {
         Ok(counts)
     }
 
+    pub fn is_speaker_blacklisted(
+        &self,
+        embedding: Option<&[f32]>,
+        known_vrchat_user_id: Option<&str>,
+    ) -> AppResult<bool> {
+        if let Some(uid) = normalize_vrchat_user_id(known_vrchat_user_id)
+            && let Some(existing) = self.raw_profile_by_vrchat_uid(&uid)?
+            && existing.tier == TIER_IGNORED_WORLD
+        {
+            return Ok(true);
+        }
+        let Some(inc) = embedding.and_then(l2_normalize) else {
+            return Ok(false);
+        };
+        let settings = self.speaker_settings()?;
+        let blacklist_thr = settings.match_threshold.clamp(0.28, 0.72).max(0.46);
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT embedding FROM speaker_profiles WHERE tier = 'ignored_world' AND embedding IS NOT NULL")?;
+        let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+        for blob in rows.flatten() {
+            if let Some(vec) = decode_embedding(&blob)
+                && cosine_similarity(&vec, &inc) >= blacklist_thr
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn sync_output_router_speaker_policies(&self) {
         let mut no_relay = HashSet::new();
         if let Ok(mut stmt) = self
@@ -1990,6 +2020,24 @@ impl Database {
                 Some(name) if is_auto_generated_name(&existing.display_name) => name.to_owned(),
                 _ => existing.display_name.clone(),
             };
+            if existing.tier == TIER_IGNORED_WORLD {
+                let _ = self.conn().execute(
+                    "UPDATE speaker_profiles
+                     SET last_world_name = COALESCE(?1, last_world_name),
+                         last_seen_at = ?2
+                     WHERE id = ?3",
+                    params![clean_world, now, &existing.id],
+                );
+                if let Some(summary) = self.speaker_profile(&existing.id)? {
+                    return Ok(Some(SpeakerMatchResult {
+                        profile: summary,
+                        confidence: 1.0,
+                        created: false,
+                        matched_by: "ignored_world",
+                        identity: crate::mod_ext::pipeline::blacklisted_speaker_identity(),
+                    }));
+                }
+            }
             let next_tier = if known_is_friend_effective && !is_saved_tier(&existing.tier) {
                 TIER_SAVED
             } else {
@@ -2516,11 +2564,13 @@ impl Database {
         if ignore_cluster
             && let Some(ref pid) = existing_pid
             && let Some(existing) = self.raw_profile(pid)?
-            && existing.tier == TIER_PASSERBY
+            && existing.tier != TIER_IGNORED_WORLD
         {
-            for sid in self.profile_subtitle_ids_in_conversation(&conversation_id, pid)? {
-                if !affected_ids.contains(&sid) {
-                    affected_ids.push(sid);
+            if existing.tier == TIER_PASSERBY {
+                for sid in self.profile_subtitle_ids_in_conversation(&conversation_id, pid)? {
+                    if !affected_ids.contains(&sid) {
+                        affected_ids.push(sid);
+                    }
                 }
             }
             self.conn().execute(
@@ -3857,5 +3907,13 @@ mod tests {
             .unwrap();
         assert_eq!(next_video.matched_by, "ignored_world");
         assert_eq!(next_video.identity.id, crate::mod_ext::pipeline::BLACKLISTED_SPEAKER_ID);
+        assert!(db.is_speaker_blacklisted(Some(&video_emb), None).unwrap());
+        assert!(!db.is_speaker_blacklisted(Some(&friend_emb), None).unwrap());
+        assert!(!db.is_speaker_blacklisted(None, Some("usr_00000000-0000-4000-8000-000000000001")).unwrap());
+        db.update_speaker_profile(&m_friend.profile.id, SpeakerProfilePatch {
+            tier: Some("ignored_world".into()),
+            ..Default::default()
+        }).unwrap();
+        assert!(db.is_speaker_blacklisted(None, Some("usr_00000000-0000-4000-8000-000000000001")).unwrap());
     }
 }

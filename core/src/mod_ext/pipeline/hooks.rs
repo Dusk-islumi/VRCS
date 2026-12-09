@@ -17,7 +17,9 @@ use super::sentence_split::{
     StreamingUtteranceState, extract_incremental_sentences, split_long_multi_sentence_text,
     strip_emitted_prefix,
 };
-use super::voiceprint_postprocess::spawn_audio_and_voiceprint_postprocess_many;
+use super::voiceprint_postprocess::{
+    check_utterance_blacklisted, spawn_audio_and_voiceprint_postprocess_many,
+};
 use super::world_audio_gate::{
     PlayerVoiceActivityGate, capture_scene_context, world_audio_speaker_identity,
 };
@@ -317,6 +319,25 @@ impl ModPipelineHooks {
                 source,
             );
         }
+    }
+
+    pub(crate) async fn is_utterance_blacklisted(
+        &self,
+        database: &Arc<Mutex<Database>>,
+        source: &str,
+        known_speaker: Option<&SpeakerIdentity>,
+        utterance_audio: Option<&(Vec<f32>, u32)>,
+    ) -> bool {
+        if source != "speaker" || self.is_world_audio_track {
+            return false;
+        }
+        check_utterance_blacklisted(
+            database,
+            self.local_engine.as_ref(),
+            known_speaker,
+            utterance_audio,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -753,3 +753,122 @@
     border-bottom: 1px solid var(--border);
   }
 }
+
+.speakers-category {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.speakers-category-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.speakers-category-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.speakers-category-header:hover {
+  background: var(--surface-subtle);
+  color: var(--text);
+}
+
+.speakers-empty-list.compact {
+  padding: 10px 12px;
+  font-size: 12px;
+}
+
+.speaker-policy-badge {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.speaker-policy-badge.local-only {
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+.speaker-policy-badge.blacklisted {
+  background: var(--error-soft, rgba(239, 68, 68, 0.12));
+  color: var(--error);
+  border: 1px solid var(--error-border);
+}
+
+.speaker-policy-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+}
+
+.speaker-policy-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.speaker-policy-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.speaker-policy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.speaker-policy-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--text);
+}
+
+.speaker-policy-btn.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+  font-weight: 600;
+}
+
+.speaker-policy-btn.danger.active {
+  border-color: var(--error);
+  background: var(--error-soft, rgba(239, 68, 68, 0.12));
+  color: var(--error);
+}
+
+.speaker-policy-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-quiet);
+}

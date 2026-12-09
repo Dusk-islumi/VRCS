@@ -228,7 +228,7 @@ test("Privacy-first LiveConversationAudioControl removes WAV export and shows en
           {
             key: "spk_1",
             profile_id: "spk_1",
-            display_name: "路人 #1",
+            display_name: "发言人 #1",
             color: "#60a5fa",
             tier: "passerby",
             is_self: false,
@@ -280,6 +280,6 @@ test("Privacy-first LiveConversationAudioControl removes WAV export and shows en
   assert.ok(opened.html.includes("原声本机加密暂存 3 天自动删"));
   assert.ok(!opened.html.includes(".wav"), "WAV export UI must be completely removed");
   assert.ok(opened.html.includes("Hana"));
-  assert.ok(opened.html.includes("熟人库 2 位 · 路人池 5 位"));
+  assert.ok(opened.html.includes("已保存 2 位 · 未命名 5 位"));
   renderer.unmount();
 });

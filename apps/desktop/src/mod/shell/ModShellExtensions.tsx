@@ -7,6 +7,7 @@ import type { ConversationSummary } from "../../conversations/conversations";
 import type { SettingsSaveHandler } from "../../settings/hooks/useSettingsDraft";
 import type { Settings } from "../../settings/types";
 import { GlobalSearchModal } from "../search/GlobalSearchModal";
+import type { SpeakerProfileSummary } from "../speakers/api";
 import { createGlobalSearchShortcutHandlers } from "./global-search-shortcut";
 
 let speakersWorkspaceModule: Promise<typeof import("../speakers/SpeakersWorkspace")> | undefined;
@@ -44,6 +45,7 @@ export function renderModPage({
   page,
   locale,
   initialSpeakerId,
+  onSearchSpeaker,
   settings,
   onSave,
   onClearSettingsError,
@@ -52,6 +54,7 @@ export function renderModPage({
   page: Page;
   locale: string;
   initialSpeakerId: string | null;
+  onSearchSpeaker?: (speaker: SpeakerProfileSummary) => void;
   settings?: Settings | null;
   onSave?: SettingsSaveHandler;
   onClearSettingsError?: () => void;
@@ -60,7 +63,11 @@ export function renderModPage({
   if (page === "speakers") {
     return (
       <Suspense fallback={fallback}>
-        <SpeakersWorkspace locale={locale} initialSpeakerId={initialSpeakerId} />
+        <SpeakersWorkspace
+          locale={locale}
+          initialSpeakerId={initialSpeakerId}
+          onSearchSpeaker={onSearchSpeaker}
+        />
       </Suspense>
     );
   }
@@ -114,6 +121,8 @@ export function ModGlobalOverlays({
   conversations,
   globalSearchOpen,
   setGlobalSearchOpen,
+  initialSpeaker,
+  onClearInitialSpeaker,
   onSelectConversation,
   onSelectSubtitle,
   onOpenSpeakerProfile,
@@ -123,6 +132,8 @@ export function ModGlobalOverlays({
   conversations: ConversationSummary[];
   globalSearchOpen: boolean;
   setGlobalSearchOpen: (next: boolean | ((current: boolean) => boolean)) => void;
+  initialSpeaker?: SpeakerProfileSummary | null;
+  onClearInitialSpeaker?: () => void;
   onSelectConversation: (conversationId: string) => void;
   onSelectSubtitle: (conversationId: string, subtitleId: number) => void;
   onOpenSpeakerProfile: (profileId: string) => void;
@@ -149,6 +160,8 @@ export function ModGlobalOverlays({
       open={globalSearchOpen}
       coreReady={coreReady}
       conversations={conversations}
+      initialSpeaker={initialSpeaker}
+      onClearInitialSpeaker={onClearInitialSpeaker}
       onClose={() => setGlobalSearchOpen(false)}
       onSelectConversation={onSelectConversation}
       onSelectSubtitle={onSelectSubtitle}

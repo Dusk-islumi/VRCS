@@ -546,6 +546,7 @@ export function DesktopShell({
               page,
               locale,
               initialSpeakerId: mod.initialSpeakerId,
+              onSearchSpeaker: mod.openGlobalSearchForSpeaker,
               settings: settings.value,
               onSave: settings.save,
               onClearSettingsError: handleClearSettingsError,
@@ -707,6 +708,8 @@ export function DesktopShell({
             conversations={conversations.conversations}
             globalSearchOpen={mod.globalSearchOpen}
             setGlobalSearchOpen={mod.setGlobalSearchOpen}
+            initialSpeaker={mod.globalSearchSpeaker}
+            onClearInitialSpeaker={() => mod.setGlobalSearchSpeaker(null)}
             onSelectConversation={(conversationId) => {
               if (page !== "live") setPage("live");
               selectConversation(conversationId);

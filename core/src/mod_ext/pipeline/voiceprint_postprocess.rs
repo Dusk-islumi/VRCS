@@ -84,6 +84,48 @@ async fn load_speaker_flags(database: &Arc<Mutex<Database>>) -> (bool, bool) {
     (settings.enabled, settings.save_audio_recordings)
 }
 
+pub(crate) async fn check_utterance_blacklisted(
+    database: &Arc<Mutex<Database>>,
+    engine: Option<&Arc<LocalEngineRuntime>>,
+    known_speaker: Option<&SpeakerIdentity>,
+    utterance_audio: Option<&(Vec<f32>, u32)>,
+) -> bool {
+    if output_router::is_blacklisted_speaker(known_speaker) {
+        return true;
+    }
+    let (voiceprint_enabled, _) = load_speaker_flags(database).await;
+    if !voiceprint_enabled || !output_router::has_blacklist_profiles() {
+        return false;
+    }
+    let known_uid = known_speaker.and_then(|s| s.user_id.clone());
+    let has_enough_for_voiceprint = utterance_audio
+        .is_some_and(|(samples, sr)| *sr > 0 && samples.len() * 20 >= (*sr as usize) * 9);
+    let embedding = if has_enough_for_voiceprint
+        && let Some(engine) = engine
+        && let Some((samples, sr)) = utterance_audio
+    {
+        engine.extract_speaker_embedding(samples, *sr).await.ok().flatten()
+    } else {
+        None
+    };
+    if embedding.is_none() && known_uid.as_deref().is_none_or(|u| u.trim().is_empty()) {
+        return false;
+    }
+    let db = Arc::clone(database);
+    tokio::task::spawn_blocking(move || {
+        db.lock()
+            .ok()
+            .and_then(|guard| {
+                guard
+                    .is_speaker_blacklisted(embedding.as_deref(), known_uid.as_deref())
+                    .ok()
+            })
+            .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_audio_and_voiceprint_postprocess_many(
     database: Arc<Mutex<Database>>,

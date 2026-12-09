@@ -55,6 +55,8 @@ export function GlobalSearchModal({
   open,
   coreReady,
   conversations,
+  initialSpeaker = null,
+  onClearInitialSpeaker,
   onClose,
   onSelectConversation,
   onSelectSubtitle,
@@ -63,6 +65,8 @@ export function GlobalSearchModal({
   open: boolean;
   coreReady: boolean;
   conversations: ConversationSummary[];
+  initialSpeaker?: SpeakerProfileSummary | null;
+  onClearInitialSpeaker?: () => void;
   onClose: () => void;
   onSelectConversation: (conversationId: string) => void;
   onSelectSubtitle: (conversationId: string, subtitleId: number) => void;
@@ -87,6 +91,14 @@ export function GlobalSearchModal({
     controllerRef.current?.abort();
     controllerRef.current = null;
   }, []);
+
+  useEffect(() => {
+    if (!open || !initialSpeaker) return;
+    setSelectedSpeaker(initialSpeaker);
+    setQuery("");
+    setSourceFilter("all");
+    onClearInitialSpeaker?.();
+  }, [initialSpeaker, onClearInitialSpeaker, open]);
 
   useEffect(() => {
     if (!open) return;

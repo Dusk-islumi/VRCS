@@ -1,7 +1,7 @@
 import type { AsrSettings } from "../../providers/types";
 import { rawCoreFetch, request } from "../../core-client/transport";
 
-export type SpeakerTier = "saved" | "passerby" | "ignored_world";
+export type SpeakerTier = "saved" | "saved_no_relay" | "passerby" | "ignored_world";
 
 export interface SceneMember {
   display_name: string;

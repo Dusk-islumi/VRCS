@@ -186,7 +186,7 @@ export function BubbleSpeakerPicker({
       setOverrideSpeakerName(res.speaker?.display_name || t("speakers.worldAudioLabel"));
       setOverrideVrcUid(null);
       setCurrentSource("world");
-      setSyncNoticeText(t("speakers.markedAsWorldNotice"));
+      setSyncNoticeText(t("speakers.addedToBlacklistNotice"));
       setSpeakerPickerOpen(false);
     } catch {
       setSpeakerPickerOpen(false);
@@ -292,7 +292,7 @@ export function BubbleSpeakerPicker({
                         onClick={() => void handleMarkAsWorld()}
                       >
                         <Tv size={11} aria-hidden="true" />
-                        <span>{t("speakers.markWorldAction")}</span>
+                        <span>{t("speakers.addToBlacklist")}</span>
                       </button>
                     )}
                   </div>

@@ -1081,6 +1081,25 @@ impl PipelineDependencies {
             }
             return Ok(());
         }
+        let speaker_for_blacklist = self
+            .player
+            .as_ref()
+            .map(|(player, _)| player.read().expect("player identity").clone())
+            .or_else(|| speaker.clone());
+        if self
+            .mod_hooks
+            .is_utterance_blacklisted(
+                &self.database,
+                source,
+                speaker_for_blacklist.as_ref(),
+                utterance_audio.as_ref(),
+            )
+            .await
+        {
+            self.output
+                .asr_cancelled(&plan.active_partial_id, source, "speaker_blacklisted");
+            return Ok(());
+        }
         if native.is_none() && (plan.split_sentences.len() > 1 || !plan.prior_ids.is_empty()) {
             let mut created_ids = plan.prior_ids;
             let mut first_conv = plan.prior_conv;

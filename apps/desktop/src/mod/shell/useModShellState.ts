@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Page } from "../../app/app-types";
 import type { AppWorkspace } from "../../app/useAppWorkspace";
 import type { SettingsCategory } from "../../settings/settings-types";
+import type { SpeakerProfileSummary } from "../speakers/api";
 
 export interface ModShellStateParams {
   page: Page;
@@ -29,7 +30,13 @@ export function useModShellState({
   const { settings, selection, subtitles } = workspace;
 
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [globalSearchSpeaker, setGlobalSearchSpeaker] = useState<SpeakerProfileSummary | null>(null);
   const [initialSpeakerId, setInitialSpeakerId] = useState<string | null>(null);
+
+  const openGlobalSearchForSpeaker = useCallback((speaker: SpeakerProfileSummary) => {
+    setGlobalSearchSpeaker(speaker);
+    setGlobalSearchOpen(true);
+  }, []);
   const [learningSettingsPendingOpen, setLearningSettingsPendingOpen] = useState(false);
 
   const openGlossary = useCallback(() => {
@@ -78,6 +85,9 @@ export function useModShellState({
   return {
     globalSearchOpen,
     setGlobalSearchOpen,
+    globalSearchSpeaker,
+    setGlobalSearchSpeaker,
+    openGlobalSearchForSpeaker,
     initialSpeakerId,
     setInitialSpeakerId,
     learningSettingsPendingOpen,
