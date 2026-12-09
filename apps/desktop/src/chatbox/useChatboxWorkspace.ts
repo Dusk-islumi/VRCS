@@ -30,6 +30,7 @@ export function useChatboxWorkspace(
   settings: Settings | null,
   roomScopeId: string | null = null,
   languageSession?: ActiveLanguageSession,
+  manualRouting?: { oscAllowed: boolean; unitextAllowed: boolean },
 ) {
   const { t } = useTranslation();
   const available = settings !== null;
@@ -52,20 +53,26 @@ export function useChatboxWorkspace(
   const preferredTarget = effectiveTranslation?.microphone_targets[0]?.target_language ?? "ja";
   const oscEnabled = Boolean(settings?.osc?.enabled);
   const unitextEnabled = Boolean(settings?.unitext?.enabled);
-  const sendOsc = oscEnabled && (!unitextEnabled || draft.output_target !== "unitext");
-  const sendUnitext = unitextEnabled && (!oscEnabled || draft.output_target !== "osc");
+  const sendOsc = manualRouting
+    ? oscEnabled && manualRouting.oscAllowed
+    : oscEnabled && (!unitextEnabled || draft.output_target !== "unitext");
+  const sendUnitext = manualRouting
+    ? unitextEnabled && manualRouting.unitextAllowed
+    : unitextEnabled && (!oscEnabled || draft.output_target !== "osc");
   const enforceOscLimit = sendOsc || !sendUnitext;
   const oscMessageFormat = settings?.osc?.message_format ?? "original_newline_translation";
   const oscCustomFormat = settings?.osc?.custom_format ?? null;
+  const useSettingsRouting = manualRouting !== undefined;
   const resolvedDraft = useMemo(() => {
     const { follow_translation_settings, ...input } = draft;
     return {
       ...input,
+      output_target: useSettingsRouting ? ("both" as const) : input.output_target,
       target_language: follow_translation_settings ? preferredTarget : input.target_language,
       message_format: oscMessageFormat,
       custom_format: oscMessageFormat === "custom" ? oscCustomFormat : null,
     };
-  }, [draft, oscCustomFormat, oscMessageFormat, preferredTarget]);
+  }, [draft, oscCustomFormat, oscMessageFormat, preferredTarget, useSettingsRouting]);
   const resolvedDraftRef = useRef(resolvedDraft);
   resolvedDraftRef.current = resolvedDraft;
   const targetRef = useRef(resolvedDraft.target_language);
@@ -329,6 +336,8 @@ export function useChatboxWorkspace(
     open: available && preferencesReady && open,
     draft,
     preferredTarget,
+    manualOscEnabled: sendOsc,
+    manualUnitextEnabled: sendUnitext,
     setDraft: changeDraft,
     preview,
     busy,
@@ -350,6 +359,8 @@ export function useChatboxWorkspace(
     preferredTarget,
     preview,
     send,
+    sendOsc,
+    sendUnitext,
     show,
     translate,
     translationStale,

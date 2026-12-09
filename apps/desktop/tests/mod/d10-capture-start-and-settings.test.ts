@@ -272,8 +272,8 @@ test("D10 & D09 settings section keeps upstream select, renders exact D10 note u
   assert.ok(html.includes("世界名称显示格式"));
   assert.ok(html.includes("切世界自动开会话"));
   assert.ok(html.includes("会话结束自动生成概览总结"));
-  assert.ok(html.includes("保留原声录音（7 天留存）"));
-  assert.ok(html.includes("置顶对话自动保留原始录音"));
+  assert.ok(html.includes("本地暂存原声（加密 · 到期自动销毁）"));
+  assert.ok(html.includes("清理原声"));
   assert.ok(html.includes("右侧导航时间轴"));
 
   // Toggling "切世界自动开会话" calls PUT /api/speakers/settings with auto_new_conversation: false

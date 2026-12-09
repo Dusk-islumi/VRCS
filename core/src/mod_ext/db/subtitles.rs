@@ -9,8 +9,6 @@ use crate::db::Database;
 use crate::error::AppResult;
 use crate::models::SpeakerIdentity;
 
-pub(crate) const AUDIO_RETENTION_DAYS: i64 = 7;
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AudioKeepUpdate {
     pub(crate) subtitle_ids: Vec<i64>,
@@ -326,13 +324,14 @@ impl Database {
         &mut self,
         retention_days: i64,
     ) -> AppResult<ExpiredAudioClearPlan> {
+        let expire_all = retention_days <= 0;
         let cutoff = Utc::now() - Duration::days(retention_days.max(1));
         let retain_pinned_audio = self.mod_conversation_settings()?.retain_pinned_audio;
 
         let transaction = self
             .conn_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let query = if retain_pinned_audio {
+        let query = if retain_pinned_audio && !expire_all {
             "SELECT id, audio_path, created_at
              FROM subtitles
              WHERE audio_path IS NOT NULL
@@ -364,7 +363,7 @@ impl Database {
         let mut expired_ids = Vec::new();
         let mut candidate_paths = HashSet::new();
         for (id, audio_path, created_at) in candidates {
-            if is_older_than_cutoff(&created_at, cutoff) {
+            if expire_all || is_older_than_cutoff(&created_at, cutoff) {
                 expired_ids.push(id);
                 let trimmed = audio_path.trim().to_owned();
                 if !trimmed.is_empty() {
@@ -413,6 +412,44 @@ impl Database {
             cleared_subtitles,
             files_to_delete,
             retained_shared_files,
+        })
+    }
+
+    /// Privacy purge helper: clears ALL cached audio references (including kept flags) while
+    /// keeping every voiceprint embedding, speaker profile, subtitle text, and translation intact.
+    pub(crate) fn clear_all_cached_audio_references(&mut self) -> AppResult<ExpiredAudioClearPlan> {
+        let transaction = self
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut stmt = transaction.prepare(
+            "SELECT id, audio_path
+             FROM subtitles
+             WHERE audio_path IS NOT NULL AND trim(audio_path) <> ''",
+        )?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        if rows.is_empty() {
+            return Ok(ExpiredAudioClearPlan::default());
+        }
+        let mut candidate_paths = HashSet::new();
+        for (_, audio_path) in &rows {
+            let trimmed = audio_path.trim();
+            if !trimmed.is_empty() {
+                candidate_paths.insert(trimmed.to_owned());
+            }
+        }
+        let cleared_subtitles = transaction.execute(
+            "UPDATE subtitles SET audio_path = NULL, audio_kept = 0
+             WHERE audio_path IS NOT NULL AND trim(audio_path) <> ''",
+            [],
+        )?;
+        transaction.commit()?;
+        Ok(ExpiredAudioClearPlan {
+            cleared_subtitles,
+            files_to_delete: candidate_paths.into_iter().collect(),
+            retained_shared_files: 0,
         })
     }
 

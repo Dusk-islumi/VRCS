@@ -15,6 +15,7 @@ struct DisplayEntry {
     source_utterance_id: Option<String>,
     subtitle_id: Option<i64>,
     source: String,
+    speaker: Option<SpeakerIdentity>,
     speaker_id: Option<String>,
     speaker_name: Option<String>,
     speaker_color: u8,
@@ -146,6 +147,7 @@ impl UniTextLayout {
                 source_utterance_id: None,
                 subtitle_id,
                 source: source.to_owned(),
+                speaker: speaker.cloned(),
                 speaker_id: speaker.map(|s| s.id.clone()),
                 speaker_name,
                 speaker_color,
@@ -195,12 +197,13 @@ impl UniTextLayout {
         speaker: Option<&SpeakerIdentity>,
         original: String,
         translation: String,
-    ) {
+    ) -> bool {
         let match_id = source_utterance_id.unwrap_or(utterance_id);
         let speaker_name = speaker_label(source, speaker, self.self_player_name.as_deref());
         let speaker_color = speaker_palette_color(source, speaker);
         let translated = (!translation.trim().is_empty()).then_some(translation);
 
+        let mut changed = false;
         let has_translation = if let Some(existing) = self.entries.iter_mut().find(|e| {
             e.utterance_id.as_deref() == Some(utterance_id)
                 || e.utterance_id.as_deref() == Some(match_id)
@@ -212,12 +215,14 @@ impl UniTextLayout {
             if let Some(src_id) = source_utterance_id {
                 existing.source_utterance_id = Some(src_id.to_owned());
             }
-            apply_speaker(existing, speaker);
-            if !original.trim().is_empty() {
+            changed |= apply_speaker(existing, speaker);
+            if !original.trim().is_empty() && existing.original != original {
                 existing.original = original;
+                changed = true;
             }
-            if translated.is_some() {
+            if translated.is_some() && existing.translation != translated {
                 existing.translation = translated;
+                changed = true;
             }
             existing.translation.is_some()
         } else {
@@ -231,6 +236,7 @@ impl UniTextLayout {
                 source_utterance_id: source_utterance_id.map(str::to_owned),
                 subtitle_id: None,
                 source: source.to_owned(),
+                speaker: speaker.cloned(),
                 speaker_id: speaker.map(|s| s.id.clone()),
                 speaker_name,
                 speaker_color,
@@ -242,10 +248,18 @@ impl UniTextLayout {
                 let drop_count = self.entries.len() - MAX_ENTRIES;
                 self.entries.drain(0..drop_count);
             }
+            changed = true;
             has_trans
         };
-        self.status = if has_translation { 0 } else { 2 };
-        self.layout_dirty = true;
+        let next_status = if has_translation { 0 } else { 2 };
+        if self.status != next_status {
+            self.status = next_status;
+            changed = true;
+        }
+        if changed {
+            self.layout_dirty = true;
+        }
+        changed
     }
 
     pub(crate) fn upsert_manual_chatbox(
@@ -264,6 +278,7 @@ impl UniTextLayout {
             source_utterance_id: None,
             subtitle_id: None,
             source: "chatbox".into(),
+            speaker: None,
             speaker_id: None,
             speaker_name: self.self_player_name.clone(),
             speaker_color: speaker_palette_color("chatbox", None),
@@ -279,12 +294,42 @@ impl UniTextLayout {
         self.layout_dirty = true;
     }
 
+    pub(crate) fn subtitle_source_speaker(
+        &self,
+        subtitle_id: i64,
+    ) -> Option<(&str, Option<&SpeakerIdentity>)> {
+        self.entries
+            .iter()
+            .find(|e| e.subtitle_id == Some(subtitle_id))
+            .map(|e| (e.source.as_str(), e.speaker.as_ref()))
+    }
+
+    #[cfg(test)]
     pub(crate) fn update_speaker(&mut self, speaker: &SpeakerIdentity) -> bool {
+        self.update_speaker_filtered(speaker, |_, _| true)
+    }
+
+    pub(crate) fn update_speaker_filtered<F>(
+        &mut self,
+        speaker: &SpeakerIdentity,
+        mut allow: F,
+    ) -> bool
+    where
+        F: FnMut(&str, Option<&SpeakerIdentity>) -> bool,
+    {
         let mut changed = false;
-        for entry in &mut self.entries {
+        let before = self.entries.len();
+        self.entries.retain_mut(|entry| {
             if entry.speaker_id.as_deref() == Some(speaker.id.as_str()) {
                 changed |= apply_speaker(entry, Some(speaker));
+                if !allow(&entry.source, entry.speaker.as_ref()) {
+                    return false;
+                }
             }
+            true
+        });
+        if self.entries.len() != before {
+            changed = true;
         }
         if changed {
             self.layout_dirty = true;
@@ -564,6 +609,21 @@ fn apply_speaker(entry: &mut DisplayEntry, speaker: Option<&SpeakerIdentity>) ->
         return false;
     };
     entry.speaker_id = Some(speaker.id.clone());
+    let merged_display_name = trimmed_display_name(speaker)
+        .or_else(|| entry.speaker.as_ref().and_then(trimmed_display_name));
+    let merged_user_id = speaker
+        .user_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| entry.speaker.as_ref().and_then(|s| s.user_id.clone()));
+    entry.speaker = Some(SpeakerIdentity {
+        id: speaker.id.clone(),
+        index: speaker.index,
+        display_name: merged_display_name,
+        user_id: merged_user_id,
+    });
     let next_name = trimmed_display_name(speaker)
         .or_else(|| entry.speaker_name.clone())
         .or_else(|| Some(format!("#{}", speaker.index.saturating_add(1))));
@@ -610,6 +670,11 @@ fn speaker_palette_color(source: &str, speaker: Option<&SpeakerIdentity>) -> u8 
         Some(s) => SPEAKER_COLORS[(s.index as usize) % SPEAKER_COLORS.len()],
         None => 2,
     }
+}
+
+pub(crate) fn has_distinct_translation(original: &str, translation: &str) -> bool {
+    let trans = compact_whitespace(translation);
+    !trans.is_empty() && trans != compact_whitespace(original)
 }
 
 fn compact_whitespace(input: &str) -> String {

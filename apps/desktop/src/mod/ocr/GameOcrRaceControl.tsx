@@ -8,19 +8,14 @@ import {
   Download,
   Eye,
   FlaskConical,
-  Languages,
   Monitor,
   Play,
   RefreshCw,
   ScanText,
-  Sparkles,
   Square,
   X,
 } from "lucide-react";
 
-import { useLiveDisplayMode, type LiveDisplayMode } from "../subtitles/live-display-mode";
-import { LiveConversationAudioControl } from "../speakers/LiveConversationAudioControl";
-import { LiveOscRelayControl } from "../osc/LiveOscRelayControl";
 import {
   gameOcrApi,
   type GameOcrPreview,
@@ -33,8 +28,6 @@ const REGION_PRESETS: Array<{ key: string; region: OcrRegion }> = [
   { key: "bottomWide", region: { x: 0.06, y: 0.72, width: 0.88, height: 0.24 } },
   { key: "topBand", region: { x: 0.12, y: 0.04, width: 0.76, height: 0.18 } },
 ];
-
-const MODE_ORDER: LiveDisplayMode[] = ["smooth", "settled", "instant"];
 
 function clampRegion(r: OcrRegion): OcrRegion {
   const x = Math.min(0.95, Math.max(0, r.x));
@@ -604,58 +597,6 @@ export function GameOcrRaceControl() {
         </div>,
         document.body,
       )}
-    </div>
-  );
-}
-
-export function LiveModToolbarControls({
-  translationMode,
-  onToggleTranslation,
-  conversationId,
-  onConversationSpeakersUpdated,
-}: {
-  translationMode?: "disabled" | "manual" | "automatic";
-  onToggleTranslation?: () => void;
-  conversationId?: string | null;
-  onConversationSpeakersUpdated?: () => void;
-} = {}) {
-  const { t } = useTranslation();
-  const [displayMode, setDisplayMode] = useLiveDisplayMode();
-  const cycleDisplayMode = () => {
-    const idx = MODE_ORDER.indexOf(displayMode);
-    const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
-    setDisplayMode(next);
-  };
-  const autoTranslateOn = translationMode === "automatic";
-
-  return (
-    <div className="live-mod-controls">
-      {onToggleTranslation && (
-        <button
-          type="button"
-          className={`live-mod-pill ${autoTranslateOn ? "active" : ""}`}
-          data-tooltip={t(autoTranslateOn ? "gameOcr.quickTranslateOnTip" : "gameOcr.quickTranslateOffTip")}
-          onClick={onToggleTranslation}
-        >
-          <Languages size={13} />
-          <span>{t(autoTranslateOn ? "gameOcr.quickTranslateOn" : "gameOcr.quickTranslateOff")}</span>
-        </button>
-      )}
-      <LiveConversationAudioControl
-        conversationId={conversationId}
-        onConversationUpdated={onConversationSpeakersUpdated}
-      />
-      <LiveOscRelayControl />
-      <button
-        type="button"
-        className={`live-mod-pill ${displayMode !== "instant" ? "active" : ""}`}
-        data-tooltip={t(`live.displayMode.${displayMode}Tip`)}
-        onClick={cycleDisplayMode}
-      >
-        <Sparkles size={13} />
-        <span>{t(`live.displayMode.${displayMode}`)}</span>
-      </button>
-      <GameOcrRaceControl />
     </div>
   );
 }

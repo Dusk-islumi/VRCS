@@ -1,11 +1,12 @@
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use rosc::{OscBundle, OscMessage, OscPacket, OscTime, OscType};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -19,11 +20,34 @@ use super::transport::CHATBOX_ADDRESS;
 const MAX_BUNDLE_DEPTH: usize = 8;
 const CHATBOX_QUEUE_CAPACITY: usize = 16;
 const DUPLICATE_WINDOW: Duration = Duration::from_millis(1_000);
+const CHATBOX_ADDRESS_BYTES: &[u8] = b"/chatbox/input\0";
+
+#[derive(Debug, Default)]
+struct InboundAtomicCounters {
+    received_packets: AtomicU64,
+    intercepted_chatbox_messages: AtomicU64,
+    forwarded_packets: AtomicU64,
+    dropped_messages: AtomicU64,
+    decode_errors: AtomicU64,
+}
+
+impl InboundAtomicCounters {
+    #[inline]
+    fn snapshot(&self) -> (u64, u64, u64, u64, u64) {
+        (
+            self.received_packets.load(Ordering::Relaxed),
+            self.intercepted_chatbox_messages.load(Ordering::Relaxed),
+            self.forwarded_packets.load(Ordering::Relaxed),
+            self.dropped_messages.load(Ordering::Relaxed),
+            self.decode_errors.load(Ordering::Relaxed),
+        )
+    }
+}
 
 pub(crate) type InboundChatboxCallback =
     Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug)]
 pub struct OscInboundRuntimeStatus {
     pub enabled: bool,
     pub state: &'static str,
@@ -35,9 +59,87 @@ pub struct OscInboundRuntimeStatus {
     pub decode_errors: u64,
     pub last_received_at: Option<String>,
     pub last_error: Option<String>,
+    counters: Option<Arc<InboundAtomicCounters>>,
+}
+
+impl Clone for OscInboundRuntimeStatus {
+    fn clone(&self) -> Self {
+        let (received, intercepted, forwarded, dropped, decode_errors) = self.live_counts();
+        Self {
+            enabled: self.enabled,
+            state: self.state,
+            listen_address: self.listen_address.clone(),
+            received_packets: received,
+            intercepted_chatbox_messages: intercepted,
+            forwarded_packets: forwarded,
+            dropped_messages: dropped,
+            decode_errors,
+            last_received_at: self.last_received_at.clone(),
+            last_error: self.last_error.clone(),
+            counters: None,
+        }
+    }
+}
+
+impl Serialize for OscInboundRuntimeStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            enabled: bool,
+            state: &'static str,
+            listen_address: &'a Option<String>,
+            received_packets: u64,
+            intercepted_chatbox_messages: u64,
+            forwarded_packets: u64,
+            dropped_messages: u64,
+            decode_errors: u64,
+            last_received_at: &'a Option<String>,
+            last_error: &'a Option<String>,
+        }
+        let (received, intercepted, forwarded, dropped, decode_errors) = self.live_counts();
+        Wire {
+            enabled: self.enabled,
+            state: self.state,
+            listen_address: &self.listen_address,
+            received_packets: received,
+            intercepted_chatbox_messages: intercepted,
+            forwarded_packets: forwarded,
+            dropped_messages: dropped,
+            decode_errors,
+            last_received_at: &self.last_received_at,
+            last_error: &self.last_error,
+        }
+        .serialize(serializer)
+    }
 }
 
 impl OscInboundRuntimeStatus {
+    #[inline]
+    fn live_counts(&self) -> (u64, u64, u64, u64, u64) {
+        if let Some(counters) = &self.counters {
+            counters.snapshot()
+        } else {
+            (
+                self.received_packets,
+                self.intercepted_chatbox_messages,
+                self.forwarded_packets,
+                self.dropped_messages,
+                self.decode_errors,
+            )
+        }
+    }
+
+    fn sync_from_counters(&mut self) {
+        if let Some(counters) = &self.counters {
+            let (received, intercepted, forwarded, dropped, decode_errors) = counters.snapshot();
+            self.received_packets = received;
+            self.intercepted_chatbox_messages = intercepted;
+            self.forwarded_packets = forwarded;
+            self.dropped_messages = dropped;
+            self.decode_errors = decode_errors;
+        }
+    }
+
     pub fn disabled() -> Self {
         Self {
             enabled: false,
@@ -50,10 +152,14 @@ impl OscInboundRuntimeStatus {
             decode_errors: 0,
             last_received_at: None,
             last_error: None,
+            counters: None,
         }
     }
 
-    pub fn listening(address: SocketAddr) -> Self {
+    fn listening_with_counters(
+        address: SocketAddr,
+        counters: Arc<InboundAtomicCounters>,
+    ) -> Self {
         Self {
             enabled: true,
             state: "listening",
@@ -65,6 +171,7 @@ impl OscInboundRuntimeStatus {
             decode_errors: 0,
             last_received_at: None,
             last_error: None,
+            counters: Some(counters),
         }
     }
 
@@ -80,11 +187,12 @@ impl OscInboundRuntimeStatus {
             decode_errors: 0,
             last_received_at: None,
             last_error: Some(error),
+            counters: None,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OscInboundRules {
     pub intercept_chatbox_input: bool,
     pub forward_unmatched: bool,
@@ -142,8 +250,9 @@ impl OscInboundServer {
         status: Arc<RwLock<OscInboundRuntimeStatus>>,
         shutdown: watch::Receiver<bool>,
     ) -> Self {
+        let counters = Arc::new(InboundAtomicCounters::default());
         *status.write().expect("OSC inbound status lock") =
-            OscInboundRuntimeStatus::listening(address);
+            OscInboundRuntimeStatus::listening_with_counters(address, Arc::clone(&counters));
 
         let (rules_tx, rules_rx) = watch::channel(OscInboundRules::from_config(config));
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -155,6 +264,7 @@ impl OscInboundServer {
             address.port(),
             rules_rx,
             chatbox_tx,
+            counters,
             Arc::clone(&status),
             stop_rx.clone(),
             shutdown.clone(),
@@ -351,6 +461,47 @@ fn parse_immediate_chatbox_input(message: &OscMessage) -> Option<String> {
     Some(text.clone())
 }
 
+#[inline]
+fn bytes_contain_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0];
+    let last_start = haystack.len() - needle.len();
+    let mut i = 0;
+    while i <= last_start {
+        if let Some(rel) = haystack[i..=last_start].iter().position(|&b| b == first) {
+            let pos = i + rel;
+            if &haystack[pos..pos + needle.len()] == needle {
+                return true;
+            }
+            i = pos + 1;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+/// Zero-allocation fast prefilter for 60–90 Hz OSC inbound traffic.
+/// Only packets starting with `/chatbox/input\0` or `#bundle\0` containing `/chatbox/input\0`
+/// need full `rosc` decoding; all other datagrams forward verbatim with 0 heap allocations.
+#[inline]
+fn packet_needs_chatbox_decode(raw: &[u8], intercept_chatbox_input: bool) -> bool {
+    if !intercept_chatbox_input {
+        return false;
+    }
+    if raw.starts_with(CHATBOX_ADDRESS_BYTES) {
+        return true;
+    }
+    raw.len() >= 16 + CHATBOX_ADDRESS_BYTES.len()
+        && raw.starts_with(b"#bundle\0")
+        && bytes_contain_subslice(&raw[16..], CHATBOX_ADDRESS_BYTES)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_listener(
     socket: UdpSocket,
@@ -358,6 +509,7 @@ async fn run_listener(
     listen_port: u16,
     rules_rx: watch::Receiver<OscInboundRules>,
     chatbox_tx: mpsc::Sender<String>,
+    counters: Arc<InboundAtomicCounters>,
     status: Arc<RwLock<OscInboundRuntimeStatus>>,
     mut stop: watch::Receiver<bool>,
     mut shutdown: watch::Receiver<bool>,
@@ -390,7 +542,7 @@ async fn run_listener(
             }
         };
 
-        let rules = rules_rx.borrow().clone();
+        let rules = *rules_rx.borrow();
         let now = Instant::now();
         let refresh_stamp = last_received_stamp
             .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1));
@@ -398,11 +550,9 @@ async fn run_listener(
             last_received_stamp = Some(now);
         }
 
+        counters.received_packets.fetch_add(1, Ordering::Relaxed);
         let raw = &buf[..len];
-        let needs_decode = rules.intercept_chatbox_input
-            && (raw.starts_with(b"/chatbox/input\0") || raw.starts_with(b"#bundle\0"));
-        if !needs_decode {
-            let mut forwarded = false;
+        if !packet_needs_chatbox_decode(raw, rules.intercept_chatbox_input) {
             let mut send_error = None;
             if rules.forward_unmatched {
                 if rules.forward_port == listen_port {
@@ -413,7 +563,9 @@ async fn run_listener(
                 } else {
                     let target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, rules.forward_port);
                     match forward_socket.send_to(raw, target).await {
-                        Ok(_) => forwarded = true,
+                        Ok(_) => {
+                            counters.forwarded_packets.fetch_add(1, Ordering::Relaxed);
+                        }
                         Err(error) => {
                             tracing::warn!(%error, %target, "OSC inbound passthrough send failed");
                             send_error = Some(error.to_string());
@@ -421,36 +573,30 @@ async fn run_listener(
                     }
                 }
             }
-            let mut guard = status.write().expect("OSC inbound status lock");
-            guard.received_packets += 1;
-            if refresh_stamp {
-                guard.last_received_at = Some(now_iso8601());
-            }
-            if forwarded {
-                guard.forwarded_packets += 1;
-            }
-            if let Some(err) = send_error {
-                guard.last_error = Some(err);
+            if refresh_stamp || send_error.is_some() {
+                let mut guard = status.write().expect("OSC inbound status lock");
+                guard.sync_from_counters();
+                if refresh_stamp {
+                    guard.last_received_at = Some(now_iso8601());
+                }
+                if let Some(err) = send_error {
+                    guard.last_error = Some(err);
+                }
             }
             continue;
         }
 
-        {
+        if refresh_stamp {
             let mut guard = status.write().expect("OSC inbound status lock");
-            guard.received_packets += 1;
-            if refresh_stamp {
-                guard.last_received_at = Some(now_iso8601());
-            }
+            guard.sync_from_counters();
+            guard.last_received_at = Some(now_iso8601());
         }
 
         let routed = match route_datagram(raw, &rules) {
             Ok(routed) => routed,
             Err(error) => {
                 tracing::debug!(%error, "Dropped malformed OSC inbound packet");
-                status
-                    .write()
-                    .expect("OSC inbound status lock")
-                    .decode_errors += 1;
+                counters.decode_errors.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
         };
@@ -465,10 +611,7 @@ async fn run_listener(
                 let target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, rules.forward_port);
                 match forward_socket.send_to(&forward_bytes, target).await {
                     Ok(_) => {
-                        status
-                            .write()
-                            .expect("OSC inbound status lock")
-                            .forwarded_packets += 1;
+                        counters.forwarded_packets.fetch_add(1, Ordering::Relaxed);
                     }
                     Err(error) => {
                         tracing::warn!(%error, %target, "OSC inbound passthrough send failed");
@@ -494,21 +637,21 @@ async fn run_listener(
             last_intercepted = Some((normalized, now));
             match chatbox_tx.try_send(text) {
                 Ok(()) => {
-                    status
-                        .write()
-                        .expect("OSC inbound status lock")
-                        .intercepted_chatbox_messages += 1;
+                    counters
+                        .intercepted_chatbox_messages
+                        .fetch_add(1, Ordering::Relaxed);
                 }
                 Err(_) => {
                     tracing::warn!("OSC inbound Chatbox queue is full; dropping message");
-                    status
-                        .write()
-                        .expect("OSC inbound status lock")
-                        .dropped_messages += 1;
+                    counters.dropped_messages.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
     }
+    status
+        .write()
+        .expect("OSC inbound status lock")
+        .sync_from_counters();
 }
 
 async fn run_chatbox_worker(
@@ -702,6 +845,141 @@ mod tests {
         assert_eq!(snapshot.state, "listening");
         assert_eq!(snapshot.intercepted_chatbox_messages, 1);
         assert_eq!(snapshot.forwarded_packets, 1);
+
+        server.stop().await;
+    }
+
+    #[test]
+    fn bundle_prefilter_skips_decode_for_non_chatbox_and_detects_nested_chatbox() {
+        let non_chatbox_bundle = encode(OscPacket::Bundle(OscBundle {
+            timetag: OscTime {
+                seconds: 0,
+                fractional: 1,
+            },
+            content: vec![
+                OscPacket::Message(OscMessage {
+                    addr: "/avatar/parameters/JawOpen".into(),
+                    args: vec![OscType::Float(0.4)],
+                }),
+                OscPacket::Message(OscMessage {
+                    addr: "/avatar/parameters/EyeClosedL".into(),
+                    args: vec![OscType::Float(0.0)],
+                }),
+                OscPacket::Message(OscMessage {
+                    addr: "/avatar/parameters/EyeClosedR".into(),
+                    args: vec![OscType::Float(0.0)],
+                }),
+                OscPacket::Message(OscMessage {
+                    addr: "/avatar/parameters/TongueOut".into(),
+                    args: vec![OscType::Float(0.1)],
+                }),
+            ],
+        }));
+        assert!(!packet_needs_chatbox_decode(&non_chatbox_bundle, true));
+
+        let mixed_bundle = encode(OscPacket::Bundle(OscBundle {
+            timetag: OscTime {
+                seconds: 0,
+                fractional: 1,
+            },
+            content: vec![
+                OscPacket::Message(OscMessage {
+                    addr: "/avatar/parameters/JawOpen".into(),
+                    args: vec![OscType::Float(0.4)],
+                }),
+                OscPacket::Bundle(OscBundle {
+                    timetag: OscTime {
+                        seconds: 0,
+                        fractional: 1,
+                    },
+                    content: vec![OscPacket::Message(OscMessage {
+                        addr: "/chatbox/input".into(),
+                        args: vec![OscType::String("nested".into()), OscType::Bool(true)],
+                    })],
+                }),
+            ],
+        }));
+        assert!(packet_needs_chatbox_decode(&mixed_bundle, true));
+        assert!(!packet_needs_chatbox_decode(&mixed_bundle, false));
+
+        let direct_chat = encode(OscPacket::Message(OscMessage {
+            addr: "/chatbox/input".into(),
+            args: vec![OscType::String("hi".into()), OscType::Bool(true)],
+        }));
+        assert!(packet_needs_chatbox_decode(&direct_chat, true));
+        assert!(!packet_needs_chatbox_decode(&direct_chat, false));
+
+        let typing = encode(OscPacket::Message(OscMessage {
+            addr: "/chatbox/typing".into(),
+            args: vec![OscType::Bool(true)],
+        }));
+        assert!(!packet_needs_chatbox_decode(&typing, true));
+    }
+
+    #[tokio::test]
+    async fn non_chatbox_bundle_forwards_verbatim_and_updates_atomic_status_counters() {
+        let vrchat = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let vrchat_port = vrchat.local_addr().unwrap().port();
+        let free_probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let inbound_port = free_probe.local_addr().unwrap().port();
+        drop(free_probe);
+
+        let mut config = OscConfig {
+            port: vrchat_port,
+            ..OscConfig::default()
+        };
+        config.inbound.enabled = true;
+        config.inbound.port = inbound_port;
+
+        let callback: InboundChatboxCallback =
+            Arc::new(|_| Box::pin(async move { Ok(()) }));
+        let status = Arc::new(RwLock::new(OscInboundRuntimeStatus::disabled()));
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server = OscInboundServer::start(&config, callback, Arc::clone(&status), shutdown_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let face_bundle = encode(OscPacket::Bundle(OscBundle {
+            timetag: OscTime {
+                seconds: 0,
+                fractional: 1,
+            },
+            content: vec![
+                OscPacket::Message(OscMessage {
+                    addr: "/avatar/parameters/JawOpen".into(),
+                    args: vec![OscType::Float(0.25)],
+                }),
+                OscPacket::Message(OscMessage {
+                    addr: "/avatar/parameters/Smile".into(),
+                    args: vec![OscType::Float(0.8)],
+                }),
+            ],
+        }));
+        for _ in 0..3 {
+            client.send_to(&face_bundle, server.address).await.unwrap();
+        }
+
+        let mut buf = [0u8; 512];
+        for _ in 0..3 {
+            let (len, _) =
+                tokio::time::timeout(Duration::from_secs(2), vrchat.recv_from(&mut buf))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(&buf[..len], face_bundle.as_slice());
+        }
+
+        let snapshot = status.read().unwrap().clone();
+        assert_eq!(snapshot.received_packets, 3);
+        assert_eq!(snapshot.forwarded_packets, 3);
+        assert_eq!(snapshot.intercepted_chatbox_messages, 0);
+        assert_eq!(snapshot.decode_errors, 0);
+
+        let json = serde_json::to_value(&*status.read().unwrap()).unwrap();
+        assert_eq!(json["received_packets"], 3);
+        assert_eq!(json["forwarded_packets"], 3);
 
         server.stop().await;
     }

@@ -9,6 +9,7 @@ export const DEFAULT_SPEAKER_SETTINGS: SpeakerSettings = {
   enabled: true,
   match_threshold: 0.42,
   save_audio_recordings: true,
+  audio_retention_days: 3,
   auto_new_conversation: true,
   microphone_asr_engine: "auto_chinese",
   microphone_asr: null,
@@ -80,10 +81,17 @@ export function getCachedModSettings(): SpeakerSettings | null {
  * Never accepts partial objects to prevent fabricated defaults from polluting other settings.
  */
 export function publishModSettings(next: SpeakerSettings): SpeakerSettings {
+  const audioRetentionDays =
+    typeof next.audio_retention_days === "number"
+      ? next.audio_retention_days
+      : next.save_audio_recordings
+        ? 3
+        : 0;
   const snapshot: SpeakerSettings = {
     enabled: next.enabled,
     match_threshold: next.match_threshold,
-    save_audio_recordings: next.save_audio_recordings,
+    save_audio_recordings: audioRetentionDays > 0,
+    audio_retention_days: audioRetentionDays,
     auto_new_conversation: next.auto_new_conversation,
     microphone_asr_engine: next.microphone_asr_engine,
     ...(next.microphone_asr !== undefined ? { microphone_asr: next.microphone_asr } : {}),

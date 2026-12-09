@@ -32,6 +32,7 @@ export function LocalTranslationPanel({
   embedded = false,
   hideRuntimeRow = false,
   runtimeAvailable,
+  isSelected = false,
   localTranslation,
   globalGpuPreference = "auto",
   onUpdateLocalTranslation,
@@ -42,6 +43,7 @@ export function LocalTranslationPanel({
   embedded?: boolean;
   hideRuntimeRow?: boolean;
   runtimeAvailable?: boolean;
+  isSelected?: boolean;
   localTranslation?: Settings["local_translation"];
   globalGpuPreference?: string;
   onUpdateLocalTranslation?: (next: Settings["local_translation"]) => void;
@@ -191,25 +193,59 @@ export function LocalTranslationPanel({
               </button>}
           </div>
         </article>}
-        <article className={`model-row model-status-${model.status}`}>
+        <article className={`model-row model-status-${model.status}${isSelected || runtime.status === "ready" ? " is-in-use" : ""}`}>
           <div className="model-row-body">
             <div className="model-row-title">
               <strong>PLaMo 3 Translate 0.8B Q4_K_M</strong>
-              {runtime.status === "ready" ? (
+              {(isSelected || runtime.status === "ready") && (
                 <span className="model-active-chip">
-                  {t("settings.recognition.inUse")} · {runtime.device.toUpperCase()}
-                  {runtime.device === "gpu" && runtime.device_name ? ` · ${runtime.device_name}` : ""}
+                  {t("settings.recognition.inUse")}
+                  {runtime.status === "ready" ? ` · ${runtime.device.toUpperCase()}` : ""}
+                  {runtime.status === "ready" && runtime.device === "gpu" && runtime.device_name ? ` · ${runtime.device_name}` : ""}
                 </span>
-              ) : model.status === "installed" ? (
-                <span className="model-active-chip">{t("settings.recognition.qwenStatus.installed")}</span>
-              ) : null}
+              )}
               <span className="model-size">{formatBytes(model!.total_bytes, locale)}</span>
             </div>
             <ModelCapabilityBadges
               tags={["local", "cpuGpu", "supportsContext", "multilingual", "highAccuracy"]}
               ratings={{ accuracy: 5, speed: 3, memory: 3 }}
             />
-            <p>{t("modModels.descriptions.plamo_3_0_8b")}</p>
+            <p>
+              {license.attribution && (
+                <>
+                  <span className="mod-plamo-attribution">{license.attribution}</span>
+                  {" · "}
+                </>
+              )}
+              {t("modModels.descriptions.plamo_3_0_8b")}
+            </p>
+            {model.status !== "installed" && (
+              <label className="mod-plamo-inline-consent">
+                <input
+                  type="checkbox"
+                  checked={accepted}
+                  disabled={disabled || downloading}
+                  onChange={(event) => setAccepted(event.target.checked)}
+                />
+                <span>
+                  {t("modModels.plamoInstallConsentPrefix")}{" "}
+                  <a
+                    href={license.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(event) => {
+                      if (!isTauri()) return;
+                      event.preventDefault();
+                      setActionMessage("");
+                      void invoke("open_project_link", { target: license.url })
+                        .catch(() => setActionMessage(t("settings.about.openFailed")));
+                    }}
+                  >
+                    {license.name}
+                  </a>
+                </span>
+              </label>
+            )}
             {model.status !== "installed" && model.status !== "not_downloaded" && (
               <p className="settings-field-note">{t(`settings.translation.localStatus.${model.status}`)}</p>
             )}
@@ -247,21 +283,6 @@ export function LocalTranslationPanel({
               </button>}
           </div>
         </article>
-        {model.status !== "installed" && <label className="local-license-consent">
-          <input type="checkbox" checked={accepted} disabled={disabled || downloading}
-            onChange={(event) => setAccepted(event.target.checked)} />
-          <span>
-            {t("settings.translation.localLicenseConsent")}{" "}
-            <a href={license.url} target="_blank" rel="noopener noreferrer"
-              onClick={(event) => {
-                if (!isTauri()) return;
-                event.preventDefault();
-                setActionMessage("");
-                void invoke("open_project_link", { target: license.url })
-                  .catch(() => setActionMessage(t("settings.about.openFailed")));
-              }}>{license.name}</a>
-          </span>
-        </label>}
       </div>}
     {localTranslation && onUpdateLocalTranslation && (
       <div className="local-translation-device-grid">
@@ -303,9 +324,6 @@ export function LocalTranslationPanel({
     {runtime?.fallback && (
       <p className="model-manager-feedback" role="status">{t("settings.recognition.qwenCpuFallback")}</p>
     )}
-    {license && <p className="local-model-license-note">
-      {license.attribution}
-    </p>}
     {(statusError || actionMessage || (hideRuntimeRow && runtime?.error)) && (
       <InlineAlert tone="error" compact className="model-manager-feedback is-error">
         {statusError || actionMessage || localizedError({

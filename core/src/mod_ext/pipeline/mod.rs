@@ -7,6 +7,8 @@ mod world_audio_gate;
 
 pub(crate) use audio_buffer::UtteranceAudioBuffer;
 pub(crate) use hooks::ModPipelineHooks;
+pub(crate) use voiceprint_postprocess::invalidate_speaker_flags_cache;
 pub(crate) use world_audio_gate::{
-    PlayerVoiceActivityGate, WORLD_AUDIO_SPEAKER_ID, capture_scene_context,
+    BLACKLISTED_SPEAKER_ID, PlayerVoiceActivityGate, WORLD_AUDIO_SPEAKER_ID,
+    blacklisted_speaker_identity, capture_scene_context, world_audio_speaker_identity,
 };

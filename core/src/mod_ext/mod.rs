@@ -8,6 +8,7 @@ pub(crate) mod db;
 pub(crate) mod game_ocr;
 pub(crate) mod local_engine;
 pub(crate) mod osc_relay;
+pub(crate) mod output_router;
 pub(crate) mod pipeline;
 pub(crate) mod room_format;
 pub(crate) mod runtime;

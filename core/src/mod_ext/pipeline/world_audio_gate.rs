@@ -9,6 +9,7 @@ use crate::room_context::RoomContextSnapshot;
 use crate::vrcx::VrcxIntegration;
 
 pub(crate) const WORLD_AUDIO_SPEAKER_ID: &str = "vrc:world-audio";
+pub(crate) const BLACKLISTED_SPEAKER_ID: &str = "vrc:blacklisted";
 
 /// 方案 1 双路门控：记录网络分玩家语音包的最新活跃时间与近期文本，
 /// 让并行采集的系统/VRChat 音频自动抑制正在发言的真实玩家，只放行纯世界地图/影片/NPC 声音。
@@ -111,6 +112,15 @@ pub(crate) fn world_audio_speaker_identity() -> SpeakerIdentity {
     }
 }
 
+pub(crate) fn blacklisted_speaker_identity() -> SpeakerIdentity {
+    SpeakerIdentity {
+        id: BLACKLISTED_SPEAKER_ID.to_owned(),
+        index: 998,
+        display_name: Some("已屏蔽声纹".into()),
+        user_id: None,
+    }
+}
+
 pub(crate) fn capture_scene_context(
     vrcx: Option<&VrcxIntegration>,
     room: &RoomContextSnapshot,
@@ -141,6 +151,7 @@ pub(crate) fn capture_scene_context(
                 display_name: name,
                 user_id: uid,
                 is_self: m.is_self,
+                is_friend: m.is_friend,
             });
         }
     }
@@ -165,6 +176,7 @@ pub(crate) fn capture_scene_context(
             display_name: name.to_owned(),
             user_id: m.user_id.clone(),
             is_self: false,
+            is_friend: false,
         });
     }
     (world_name, members)

@@ -27,11 +27,13 @@ export function CustomLocalModelsPanel({
   disabled,
   hideRuntimeRow = false,
   runtimeAvailable,
+  embedded = false,
 }: {
   locale: string;
   disabled: boolean;
   hideRuntimeRow?: boolean;
   runtimeAvailable?: boolean;
+  embedded?: boolean;
 }) {
   const { t } = useTranslation();
   const [state, setState] = useState<LocalLlamaModelsState | null>(null);
@@ -179,12 +181,17 @@ export function CustomLocalModelsPanel({
   const models = state?.models ?? [];
 
   return (
-    <section className="model-section custom-llama-models" aria-labelledby="custom-llama-heading">
-      <div className="section-heading">
-        <div>
-          <Cpu size={18} />
-          <h3 id="custom-llama-heading">{t("settings.localLlama.title")}</h3>
-        </div>
+    <section
+      className={`model-section custom-llama-models${embedded ? " is-embedded" : ""}`}
+      aria-labelledby={embedded ? undefined : "custom-llama-heading"}
+    >
+      <div className={embedded ? "mod-custom-llama-toolbar" : "section-heading"}>
+        {!embedded && (
+          <div>
+            <Cpu size={18} />
+            <h3 id="custom-llama-heading">{t("settings.localLlama.title")}</h3>
+          </div>
+        )}
         <div className="settings-inline-actions custom-llama-header-actions">
           {runtime && runtime.status === "ready" && (
             <button
@@ -320,7 +327,7 @@ export function CustomLocalModelsPanel({
               return (
                 <article
                   key={model.id}
-                  className={`model-row model-status-${model.status === "missing" ? "error" : "installed"}`}
+                  className={`model-row model-status-${model.status === "missing" ? "error" : "installed"}${active ? " is-in-use" : ""}`}
                 >
                   <div className="model-row-body">
                     <div className="model-row-title">

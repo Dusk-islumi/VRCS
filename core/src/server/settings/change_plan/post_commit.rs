@@ -15,6 +15,8 @@ pub(super) struct PostCommitUpdates {
     local_inference_changed: bool,
     local_translation_changed: bool,
     ocr_device_changed: bool,
+    osc_changed: bool,
+    unitext_changed: bool,
 }
 
 impl PostCommitUpdates {
@@ -29,6 +31,9 @@ impl PostCommitUpdates {
             local_translation_changed: candidate.local_translation != current.local_translation,
             ocr_device_changed: candidate.ocr.device != current.ocr.device
                 || candidate.ocr.gpu_device != current.ocr.gpu_device,
+            osc_changed: candidate.osc != current.osc,
+            unitext_changed: candidate.unitext != current.unitext
+                || candidate.vrchat_player_id != current.vrchat_player_id,
             vision_changed: candidate.vision != current.vision
                 || candidate.features != current.features
                 || current.vision.profile_id.as_ref().is_some_and(|id| {
@@ -117,21 +122,27 @@ impl PostCommitUpdates {
         if self.storage_quota_changed {
             apply_storage_quota(state, candidate.storage.subtitle_history_max_bytes).await;
         }
-        state.integrations.osc.update_config(
-            if state.capture.capture_requested.load(Ordering::SeqCst) {
-                effective_candidate.osc.clone()
-            } else {
-                crate::config::apply_feature_gates(candidate).osc
-            },
-        );
-        state.integrations.unitext.update_config(
-            effective_candidate.unitext.clone(),
-            effective_candidate.vrchat_player_id.clone(),
-        );
-        state.integrations.vrchat_mute_sync.update_enabled(
-            effective_candidate.osc.mute_sync_enabled
-                || effective_candidate.unitext.mute_sync_enabled,
-        );
+        if self.osc_changed {
+            state.integrations.osc.update_config(
+                if state.capture.capture_requested.load(Ordering::SeqCst) {
+                    effective_candidate.osc.clone()
+                } else {
+                    crate::config::apply_feature_gates(candidate).osc
+                },
+            );
+        }
+        if self.unitext_changed {
+            state.integrations.unitext.update_config(
+                effective_candidate.unitext.clone(),
+                effective_candidate.vrchat_player_id.clone(),
+            );
+        }
+        if self.osc_changed || self.unitext_changed {
+            state.integrations.vrchat_mute_sync.update_enabled(
+                effective_candidate.osc.mute_sync_enabled
+                    || effective_candidate.unitext.mute_sync_enabled,
+            );
+        }
         if self.vrcx_changed {
             let token = credentials::blocking(credentials::read_vrcx_token)
                 .await
@@ -267,5 +278,30 @@ mod tests {
         assert!(updates.vrcx_changed);
         assert!(!updates.vr_overlay_changed);
         assert!(!updates.vision_changed);
+        assert!(!updates.osc_changed);
+        assert!(!updates.unitext_changed);
+    }
+
+    #[test]
+    fn osc_and_unitext_updates_trigger_only_when_their_configs_change() {
+        let current = AppConfig::default();
+
+        let mut osc_only = current.clone();
+        osc_only.osc.preserve_original_text = !osc_only.osc.preserve_original_text;
+        let osc_updates = PostCommitUpdates::between(&current, &osc_only);
+        assert!(osc_updates.osc_changed);
+        assert!(!osc_updates.unitext_changed);
+
+        let mut unitext_only = current.clone();
+        unitext_only.unitext.clear_after_seconds += 5;
+        let unitext_updates = PostCommitUpdates::between(&current, &unitext_only);
+        assert!(!unitext_updates.osc_changed);
+        assert!(unitext_updates.unitext_changed);
+
+        let mut player_id_only = current.clone();
+        player_id_only.vrchat_player_id = "Alice".into();
+        let player_updates = PostCommitUpdates::between(&current, &player_id_only);
+        assert!(!player_updates.osc_changed);
+        assert!(player_updates.unitext_changed);
     }
 }

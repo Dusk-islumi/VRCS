@@ -1,10 +1,21 @@
 import type { AsrSettings } from "../../providers/types";
 import { rawCoreFetch, request } from "../../core-client/transport";
 
+export type SpeakerTier = "saved" | "passerby" | "ignored_world";
+
 export interface SceneMember {
   display_name: string;
   user_id?: string | null;
   is_self?: boolean;
+  is_friend?: boolean;
+}
+
+export interface SessionMemberCandidate {
+  display_name: string;
+  user_id?: string | null;
+  is_friend: boolean;
+  already_matched: boolean;
+  matched_profile_id?: string | null;
 }
 
 export interface MicrophoneAsrOverride {
@@ -19,6 +30,7 @@ export interface SpeakerSettings {
   enabled: boolean;
   match_threshold: number;
   save_audio_recordings: boolean;
+  audio_retention_days: number;
   auto_new_conversation: boolean;
   microphone_asr_engine: string;
   microphone_asr?: MicrophoneAsrOverride | null;
@@ -32,6 +44,7 @@ export interface SpeakerProfileSummary {
   vrchat_user_id: string | null;
   notes: string;
   color: string;
+  tier: SpeakerTier;
   sample_count: number;
   has_voiceprint: boolean;
   utterance_count: number;
@@ -42,6 +55,12 @@ export interface SpeakerProfileSummary {
   last_seen_at: string;
 }
 
+export interface SpeakerTierCounts {
+  saved: number;
+  passerby: number;
+  ignored_world: number;
+}
+
 export interface LiveSceneInfo {
   vrcx_state: string;
   world_name: string | null;
@@ -50,10 +69,31 @@ export interface LiveSceneInfo {
 
 export interface SpeakersListResponse {
   profiles: SpeakerProfileSummary[];
+  counts?: SpeakerTierCounts;
   settings: SpeakerSettings;
   model_id: string;
   model_installed: boolean;
   scene: LiveSceneInfo;
+}
+
+export interface SubtitlePickerContextResponse {
+  subtitle_id: number;
+  conversation_id: string;
+  current_source: string;
+  world_name: string | null;
+  current_profile: SpeakerProfileSummary | null;
+  session_members: SessionMemberCandidate[];
+  saved_profiles: SpeakerProfileSummary[];
+  model_id: string;
+  model_installed: boolean;
+}
+
+export interface MarkWorldResponse {
+  marked_world: boolean;
+  speaker?: { id: string; index: number; display_name?: string | null; user_id?: string | null } | null;
+  ignored_profile_id?: string | null;
+  updated_subtitle_ids?: number[];
+  updated_count?: number;
 }
 
 export interface SpeakerWorldStat {
@@ -124,6 +164,7 @@ export interface ConversationAudioSpeaker {
   profile_id: string | null;
   display_name: string;
   color: string;
+  tier?: SpeakerTier | null;
   is_self: boolean;
   clip_count: number;
   utterance_count: number;
@@ -163,42 +204,11 @@ export interface ConsolidateSpeakersReport {
   threshold_used: number;
 }
 
-function filenameFromDisposition(header: string | null, fallback: string): string {
-  if (header) {
-    const match = /filename="([^"]+)"/i.exec(header);
-    if (match?.[1]) return match[1];
-  }
-  return fallback;
-}
-
-async function downloadWavResponse(resp: Response, fallbackFilename: string): Promise<string> {
-  if (!resp.ok) {
-    let detail = `Audio export failed (${resp.status})`;
-    try {
-      const payload = (await resp.json()) as { detail?: string; message?: string; error?: { message?: string } };
-      detail = payload.error?.message || payload.detail || payload.message || detail;
-    } catch {
-      // ignore body parse failure
-    }
-    throw new Error(detail);
-  }
-  const filename = filenameFromDisposition(resp.headers.get("Content-Disposition"), fallbackFilename);
-  const blob = await resp.blob();
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-  return filename;
-}
-
 export const speakersApi = {
-  list: (query?: string) => {
+  list: (query?: string, tier?: SpeakerTier | "all") => {
     const params = new URLSearchParams();
     if (query?.trim()) params.set("q", query.trim());
+    if (tier) params.set("tier", tier);
     const qs = params.toString();
     return request<SpeakersListResponse>(`/api/speakers${qs ? `?${qs}` : ""}`);
   },
@@ -213,7 +223,10 @@ export const speakersApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  update: (id: string, patch: { display_name?: string; vrchat_user_id?: string; notes?: string; color?: string }) =>
+  update: (
+    id: string,
+    patch: { display_name?: string; vrchat_user_id?: string; notes?: string; color?: string; tier?: SpeakerTier },
+  ) =>
     request<SpeakerProfileSummary>(`/api/speakers/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
@@ -232,6 +245,14 @@ export const speakersApi = {
       method: "POST",
       body: JSON.stringify(threshold !== undefined ? { threshold } : {}),
     }),
+  clearPasserby: () =>
+    request<{ removed_count: number }>("/api/speakers/passerby/clear", {
+      method: "POST",
+    }),
+  purgeCachedAudio: () =>
+    request<{ cleared_subtitles: number; deleted_files: number }>("/api/speakers/audio/purge", {
+      method: "POST",
+    }),
   timeline: (
     id: string,
     options?: { world?: string; q?: string; limit?: number; before_id?: number },
@@ -246,6 +267,10 @@ export const speakersApi = {
       `/api/speakers/${encodeURIComponent(id)}/timeline${qs ? `?${qs}` : ""}`,
     );
   },
+  subtitlePickerContext: (subtitleId: number) =>
+    request<SubtitlePickerContextResponse>(
+      `/api/speakers/subtitles/${subtitleId}/picker-context`,
+    ),
   assignSubtitle: (
     subtitleId: number,
     target:
@@ -269,9 +294,21 @@ export const speakersApi = {
       },
     );
   },
+  markSubtitleWorld: (subtitleId: number, ignoreCluster = true) =>
+    request<MarkWorldResponse>(
+      `/api/speakers/subtitles/${subtitleId}/mark-world`,
+      {
+        method: "POST",
+        body: JSON.stringify({ ignore_cluster: ignoreCluster }),
+      },
+    ),
   conversationAudioSummary: (conversationId: string) =>
     request<ConversationAudioSummary>(
       `/api/speakers/conversations/${encodeURIComponent(conversationId)}/audio/summary`,
+    ),
+  conversationSessionMembers: (conversationId: string) =>
+    request<{ members: SessionMemberCandidate[] }>(
+      `/api/speakers/conversations/${encodeURIComponent(conversationId)}/members`,
     ),
   reassignConversationSpeaker: (
     conversationId: string,
@@ -289,38 +326,14 @@ export const speakersApi = {
         body: JSON.stringify(payload),
       },
     ),
-  downloadConversationAudio: async (
-    conversationId: string,
-    options?: { speakerIds?: string[]; gapMs?: number; filename?: string },
-  ): Promise<string> => {
-    const params = new URLSearchParams();
-    if (options?.speakerIds && options.speakerIds.length > 0) {
-      params.set("speaker_ids", options.speakerIds.join(","));
-    }
-    if (options?.gapMs !== undefined) {
-      params.set("gap_ms", String(options.gapMs));
-    }
-    const qs = params.toString();
-    const resp = await rawCoreFetch(
-      `/api/speakers/conversations/${encodeURIComponent(conversationId)}/audio/export${qs ? `?${qs}` : ""}`,
-      { headers: { Accept: "audio/wav" } },
-    );
-    return downloadWavResponse(resp, options?.filename ?? "conversation.wav");
-  },
-  downloadSpeakerAudio: async (
-    profileId: string,
-    options?: { world?: string; gapMs?: number; filename?: string },
-  ): Promise<string> => {
-    const params = new URLSearchParams();
-    if (options?.world) params.set("world", options.world);
-    if (options?.gapMs !== undefined) params.set("gap_ms", String(options.gapMs));
-    const qs = params.toString();
-    const resp = await rawCoreFetch(
-      `/api/speakers/${encodeURIComponent(profileId)}/audio/export${qs ? `?${qs}` : ""}`,
-      { headers: { Accept: "audio/wav" } },
-    );
-    return downloadWavResponse(resp, options?.filename ?? "speaker_voice.wav");
-  },
+  markConversationSpeakerWorld: (conversationId: string, fromKey: string) =>
+    request<MarkWorldResponse>(
+      `/api/speakers/conversations/${encodeURIComponent(conversationId)}/mark-world`,
+      {
+        method: "POST",
+        body: JSON.stringify({ from_key: fromKey }),
+      },
+    ),
   listWorlds: (query?: string) => {
     const params = new URLSearchParams();
     if (query?.trim()) params.set("q", query.trim());

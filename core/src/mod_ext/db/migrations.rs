@@ -9,7 +9,7 @@ const LEGACY_MOD_MAX_USER_VERSION: u32 = 16;
 
 /// Independent VRCS-mod schema version tracked in `mod_schema_version`, completely
 /// decoupled from upstream `PRAGMA user_version`.
-pub(crate) const LATEST_MOD_SCHEMA_VERSION: u32 = 9;
+pub(crate) const LATEST_MOD_SCHEMA_VERSION: u32 = 10;
 
 const MOD_SCHEMA_VERSION_DDL: &str = "
 CREATE TABLE IF NOT EXISTS mod_schema_version (
@@ -315,6 +315,48 @@ pub(crate) fn migrate_mod_schema(conn: &mut Connection) -> AppResult<()> {
             "TEXT",
         )?;
         set_mod_version(&transaction, 9)?;
+        transaction.commit()?;
+    }
+
+    // Mod v10: two-tier speaker library (`saved` / `passerby` / `ignored_world`) and
+    // privacy-first configurable encrypted audio retention (`0 | 1 | 3 | 7` days, default 3).
+    if version < 10 {
+        let transaction = conn.transaction()?;
+        ensure_column(
+            &transaction,
+            "speaker_profiles",
+            "tier",
+            "TEXT NOT NULL DEFAULT 'passerby'",
+        )?;
+        transaction.execute(
+            "UPDATE speaker_profiles
+             SET tier = 'saved'
+             WHERE vrchat_user_id IS NOT NULL
+                OR TRIM(notes) <> ''
+                OR (
+                    display_name NOT GLOB '发言人 #[0-9]*'
+                    AND display_name NOT GLOB '路人 #[0-9]*'
+                    AND LOWER(display_name) NOT GLOB 'speaker #[0-9]*'
+                )",
+            [],
+        )?;
+        ensure_column(
+            &transaction,
+            "speaker_settings",
+            "audio_retention_days",
+            "INTEGER NOT NULL DEFAULT 3",
+        )?;
+        transaction.execute(
+            "UPDATE speaker_settings
+             SET audio_retention_days = CASE WHEN save_audio_recordings = 0 THEN 0 ELSE 3 END
+             WHERE singleton = 1",
+            [],
+        )?;
+        transaction.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_speaker_profiles_tier
+                 ON speaker_profiles(tier, last_seen_at DESC);",
+        )?;
+        set_mod_version(&transaction, 10)?;
         transaction.commit()?;
     }
 

@@ -43,6 +43,8 @@ pub(super) async fn preview(
         state.integrations.unitext.is_enabled(),
         input.output_target,
     );
+    let send_osc = send_osc && state.integrations.osc.allows_source("manual");
+    let send_unitext = send_unitext && state.integrations.unitext.allows_source("manual");
     let enforce_osc_limit = send_osc || !send_unitext;
     let preview =
         preview_chatbox_with_limit(&input, enforce_osc_limit).map_err(validation_error)?;
@@ -170,8 +172,10 @@ pub(crate) async fn process_osc_inbound_chatbox(
     let (send_osc, send_unitext) = resolve_outputs(
         state.integrations.osc.is_enabled(),
         state.integrations.unitext.is_enabled(),
-        prefs.output_target,
+        ChatboxOutputTarget::Both,
     );
+    let send_osc = send_osc && state.integrations.osc.allows_source("osc_inbound");
+    let send_unitext = send_unitext && state.integrations.unitext.allows_source("osc_inbound");
     if !send_osc && !send_unitext {
         return Err("Enable OSC or UniText in Settings before sending".into());
     }
@@ -223,7 +227,7 @@ pub(crate) async fn process_osc_inbound_chatbox(
         source_language,
         target_language,
         send_mode,
-        output_target: prefs.output_target,
+        output_target: ChatboxOutputTarget::Both,
         message_format: osc_config.message_format,
         custom_format: (osc_config.message_format == ChatboxMessageFormat::Custom)
             .then_some(osc_config.custom_format)
@@ -268,6 +272,8 @@ async fn send_input_with_outcome(
         state.integrations.unitext.is_enabled(),
         input.output_target,
     );
+    let send_osc = send_osc && state.integrations.osc.allows_source(source);
+    let send_unitext = send_unitext && state.integrations.unitext.allows_source(source);
     let enforce_osc_limit = send_osc || !send_unitext;
     let preview = match preview_chatbox_with_limit(&input, enforce_osc_limit) {
         Ok(preview) => preview,
@@ -310,7 +316,7 @@ async fn send_input_with_outcome(
             let res = state
                 .integrations
                 .osc
-                .send_manual(preview.text.clone())
+                .send_manual_with_source(preview.text.clone(), source)
                 .await;
             osc_sent = res.is_ok();
             res
@@ -319,22 +325,27 @@ async fn send_input_with_outcome(
             state
                 .integrations
                 .unitext
-                .send_manual(
+                .send_manual_with_source(
                     message_id.clone(),
                     unitext_payload.0,
                     unitext_payload.1,
                     unitext_payload.2,
+                    source,
                 )
                 .await
         }
         (true, true) => {
             let (osc_res, unitext_res) = tokio::join!(
-                state.integrations.osc.send_manual(preview.text.clone()),
-                state.integrations.unitext.send_manual(
+                state
+                    .integrations
+                    .osc
+                    .send_manual_with_source(preview.text.clone(), source),
+                state.integrations.unitext.send_manual_with_source(
                     message_id.clone(),
                     unitext_payload.0,
                     unitext_payload.1,
                     unitext_payload.2,
+                    source,
                 ),
             );
             osc_sent = osc_res.is_ok();
@@ -692,5 +703,107 @@ mod tests {
 
         handle.shutdown().await.unwrap();
         llm_server.abort();
+    }
+
+    #[tokio::test]
+    async fn unitext_only_manual_disabled_in_routing_returns_409_and_records_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        let db_path = dir.path().join("vrcs.db");
+        let mut config = crate::config::AppConfig::default();
+        config.storage.database_path = db_path.to_string_lossy().into_owned();
+        config.audio.output.mode = "disabled".into();
+        config.audio.microphone.mode = "disabled".into();
+        config.osc.enabled = false;
+        config.unitext.enabled = true;
+        config.unitext.tier = "standard".into();
+        crate::config::save_config(&config_path, &config).unwrap();
+
+        let handle = crate::start(crate::CoreOptions {
+            config_path,
+            host: Some("127.0.0.1".into()),
+            port: Some(0),
+            session_token: Some("test-token".into()),
+            vad_model_path: None,
+            asr_model_dir: None,
+        })
+        .await
+        .unwrap();
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", handle.address());
+
+        // Disable manual source in UniText routing while OSC is off and UniText is on.
+        let mut relay = crate::mod_ext::output_router::OscRelaySettings::default();
+        relay.unitext.include_manual = false;
+        client
+            .put(format!("{base}/api/osc/relay"))
+            .bearer_auth("test-token")
+            .json(&relay)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+
+        // Preview must treat manual UniText output as inactive and enforce OSC 144-char limit.
+        let long_text = "a".repeat(CHATBOX_LIMIT + 10);
+        let preview_body: Value = client
+            .post(format!("{base}/api/chatbox/preview"))
+            .bearer_auth("test-token")
+            .json(&json!({
+                "original": long_text,
+                "send_mode": "original",
+                "output_target": "unitext",
+                "message_format": "original_newline_translation",
+                "overflow_policy": "block"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(preview_body["sendable"], false);
+        assert_eq!(preview_body["limit"], CHATBOX_LIMIT);
+
+        // Sending manual chatbox must return 409 Conflict (chatbox.output_disabled), NOT 200 "sent".
+        let resp = client
+            .post(format!("{base}/api/chatbox/messages"))
+            .bearer_auth("test-token")
+            .json(&json!({
+                "original": "hello nowhere",
+                "send_mode": "original",
+                "output_target": "unitext",
+                "message_format": "original_newline_translation",
+                "overflow_policy": "smart_truncate"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["code"], "chatbox.output_disabled");
+
+        handle.shutdown().await.unwrap();
+
+        // Verify history recorded status="failed", error_code="chatbox.output_disabled",
+        // and no conversation subtitle was created.
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let (status, error_code): (String, Option<String>) = conn
+            .query_row(
+                "SELECT status, error_code FROM chatbox_messages ORDER BY id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "failed");
+        assert_eq!(error_code.as_deref(), Some("chatbox.output_disabled"));
+        let subtitle_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM subtitles", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(subtitle_count, 0);
     }
 }

@@ -1,6 +1,7 @@
 //! VRCS-mod SQLite extensions: independent mod schema migrations, speaker voiceprint
 //! repository, extended subtitle search, and conversation/subtitle metadata helpers.
 
+pub(crate) mod audio_vault;
 pub(crate) mod conversation_settings;
 pub(crate) mod conversations;
 pub(crate) mod migrations;

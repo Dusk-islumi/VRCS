@@ -331,7 +331,7 @@ impl ModPipelineHooks {
         known_speaker: Option<SpeakerIdentity>,
         utterance_audio: Option<(Vec<f32>, u32)>,
     ) {
-        let (scene_world_name, _) = capture_scene_context(self.vrcx.as_ref(), room_snapshot);
+        let (scene_world_name, scene_members) = capture_scene_context(self.vrcx.as_ref(), room_snapshot);
         spawn_audio_and_voiceprint_postprocess_many(
             database,
             self.local_engine.clone(),
@@ -342,6 +342,7 @@ impl ModPipelineHooks {
             run_voiceprint,
             known_speaker,
             scene_world_name,
+            scene_members,
             utterance_audio,
         );
     }

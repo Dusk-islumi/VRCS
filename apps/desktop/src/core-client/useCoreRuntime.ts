@@ -21,7 +21,50 @@ export interface CoreHealthController {
   refreshQuietly: () => Promise<Health | null>;
 }
 
-function shellHealthKey(health: Health | null): string | null {
+function stableOscHealth(osc: Health["osc"]) {
+  if (!osc) return null;
+  return {
+    enabled: osc.enabled,
+    target: osc.target,
+    status: osc.status,
+    last_error: osc.last_error,
+    send_gate: osc.send_gate,
+  };
+}
+
+function stableUniTextHealth(unitext: Health["unitext"]) {
+  if (!unitext) return null;
+  return {
+    enabled: unitext.enabled,
+    status: unitext.status,
+    target: unitext.target,
+    detected_tier: unitext.detected_tier,
+    active_tier: unitext.active_tier,
+    last_error: unitext.last_error,
+  };
+}
+
+export function settingsHealthKey(health: Health | null): string | null {
+  if (!health) return null;
+  return JSON.stringify({
+    ...health,
+    network_players: undefined,
+    osc: health.osc ? stableOscHealth(health.osc) : undefined,
+    unitext: health.unitext ? stableUniTextHealth(health.unitext) : undefined,
+    osc_inbound: health.osc_inbound
+      ? {
+          enabled: health.osc_inbound.enabled,
+          state: health.osc_inbound.state,
+          listen_address: health.osc_inbound.listen_address,
+          last_error: health.osc_inbound.last_error,
+        }
+      : undefined,
+    player_audio: health.player_audio ? { ...health.player_audio, players: undefined } : undefined,
+    network_capture: health.network_capture ? { ...health.network_capture, players: undefined } : undefined,
+  });
+}
+
+export function shellHealthKey(health: Health | null): string | null {
   if (!health) return null;
   return JSON.stringify({
     status: health.status,
@@ -39,8 +82,8 @@ function shellHealthKey(health: Health | null): string | null {
     vad_backend: health.vad_backend,
     vad_model_version: health.vad_model_version,
     last_error: health.last_error,
-    osc: health.osc,
-    unitext: health.unitext ?? null,
+    osc: stableOscHealth(health.osc),
+    unitext: stableUniTextHealth(health.unitext),
     vrchat_mute_sync: health.vrchat_mute_sync,
     language_session: health.language_session,
     room_scope_id: health.room_context?.scope_id ?? null,

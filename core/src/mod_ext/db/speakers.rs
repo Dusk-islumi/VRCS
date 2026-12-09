@@ -28,6 +28,42 @@ pub(crate) const DEFAULT_MATCH_THRESHOLD: f32 = 0.42;
 pub(crate) const MIN_MATCH_THRESHOLD: f32 = 0.28;
 pub(crate) const MAX_MATCH_THRESHOLD: f32 = 0.75;
 
+pub(crate) const TIER_SAVED: &str = "saved";
+pub(crate) const TIER_SAVED_NO_RELAY: &str = "saved_no_relay";
+pub(crate) const TIER_PASSERBY: &str = "passerby";
+pub(crate) const TIER_IGNORED_WORLD: &str = "ignored_world";
+
+pub(crate) const DEFAULT_AUDIO_RETENTION_DAYS: i64 = 3;
+
+pub(crate) fn is_saved_tier(tier: &str) -> bool {
+    tier == TIER_SAVED || tier == TIER_SAVED_NO_RELAY
+}
+
+pub(crate) fn sanitize_speaker_tier(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "saved" => TIER_SAVED,
+        "saved_no_relay" => TIER_SAVED_NO_RELAY,
+        "ignored_world" => TIER_IGNORED_WORLD,
+        _ => TIER_PASSERBY,
+    }
+}
+
+pub(crate) fn sanitize_audio_retention_days(days: i64) -> i64 {
+    if days <= 0 {
+        0
+    } else if days <= 1 {
+        1
+    } else if days <= 4 {
+        3
+    } else {
+        7
+    }
+}
+
+fn default_audio_retention_days() -> i64 {
+    DEFAULT_AUDIO_RETENTION_DAYS
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ConsolidateSpeakersReport {
     pub merged_count: usize,
@@ -43,6 +79,8 @@ pub struct SceneMember {
     pub user_id: Option<String>,
     #[serde(default)]
     pub is_self: bool,
+    #[serde(default)]
+    pub is_friend: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,6 +134,8 @@ pub struct SpeakerSettings {
     pub match_threshold: f32,
     #[serde(default = "default_true")]
     pub save_audio_recordings: bool,
+    #[serde(default = "default_audio_retention_days")]
+    pub audio_retention_days: i64,
     #[serde(default = "default_true")]
     pub auto_new_conversation: bool,
     #[serde(default = "default_mic_asr_engine")]
@@ -114,6 +154,7 @@ impl Default for SpeakerSettings {
             enabled: true,
             match_threshold: DEFAULT_MATCH_THRESHOLD,
             save_audio_recordings: true,
+            audio_retention_days: DEFAULT_AUDIO_RETENTION_DAYS,
             auto_new_conversation: true,
             microphone_asr_engine: default_mic_asr_engine(),
             microphone_asr: None,
@@ -130,6 +171,7 @@ pub struct SpeakerProfileSummary {
     pub vrchat_user_id: Option<String>,
     pub notes: String,
     pub color: String,
+    pub tier: String,
     pub sample_count: i64,
     pub has_voiceprint: bool,
     pub utterance_count: i64,
@@ -138,6 +180,44 @@ pub struct SpeakerProfileSummary {
     pub created_at: String,
     pub updated_at: String,
     pub last_seen_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SpeakerTierCounts {
+    pub saved: usize,
+    pub passerby: usize,
+    pub ignored_world: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionMemberCandidate {
+    pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    pub is_friend: bool,
+    pub already_matched: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_profile_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SubtitlePickerContext {
+    pub subtitle_id: i64,
+    pub conversation_id: String,
+    pub current_source: String,
+    pub world_name: Option<String>,
+    pub current_profile: Option<SpeakerProfileSummary>,
+    pub session_members: Vec<SessionMemberCandidate>,
+    pub saved_profiles: Vec<SpeakerProfileSummary>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MarkWorldOutcome {
+    pub affected_subtitle_ids: Vec<i64>,
+    pub ignored_profile_id: Option<String>,
+    pub identity: SpeakerIdentity,
+    pub audio_path: Option<String>,
+    pub world_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -156,6 +236,9 @@ pub struct SpeakerProfilePatch {
     pub vrchat_user_id: Option<String>,
     pub notes: Option<String>,
     pub color: Option<String>,
+    /// 可选切换声纹层级：`saved`（熟人库）/ `passerby`（路人池）/ `ignored_world`（世界/视频屏蔽）。
+    #[serde(default)]
+    pub tier: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -223,6 +306,7 @@ struct RawProfile {
     display_name: String,
     vrchat_user_id: Option<String>,
     notes: String,
+    tier: String,
     embedding: Option<Vec<f32>>,
     sample_count: i64,
     last_world_name: Option<String>,
@@ -326,7 +410,9 @@ fn merge_centroids(
 
 fn is_auto_generated_name(name: &str) -> bool {
     let trimmed = name.trim();
-    trimmed.starts_with("发言人 #") || trimmed.starts_with("Speaker #")
+    trimmed.starts_with("发言人 #")
+        || trimmed.starts_with("路人 #")
+        || trimmed.starts_with("Speaker #")
 }
 
 fn clean_opt_text(value: Option<&str>, max_chars: usize) -> Option<String> {
@@ -393,6 +479,7 @@ pub struct ConversationAudioSpeaker {
     pub profile_id: Option<String>,
     pub display_name: String,
     pub color: String,
+    pub tier: Option<String>,
     pub is_self: bool,
     pub clip_count: usize,
     pub utterance_count: usize,
@@ -433,9 +520,9 @@ pub(crate) fn encode_pcm16_wav_bytes(samples: &[f32], sample_rate: u32) -> Vec<u
     wav
 }
 
-/// 读取本地保存的标准 PCM16 WAV 文件为单声道 f32 采样与采样率。
+/// 读取本地保存的加密 `.vrcsa`（或旧版明文 PCM16 WAV）录音为单声道 f32 采样与采样率。
 pub(crate) fn read_wav_pcm_f32(path: &std::path::Path) -> std::io::Result<(Vec<f32>, u32)> {
-    let bytes = std::fs::read(path)?;
+    let bytes = super::audio_vault::read_decrypted_wav_bytes(None, path)?;
     if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -503,6 +590,7 @@ pub(crate) fn read_wav_pcm_f32(path: &std::path::Path) -> std::io::Result<(Vec<f
     Ok((samples, sample_rate))
 }
 
+#[cfg(test)]
 fn linear_resample(samples: &[f32], src_sr: u32, dst_sr: u32) -> Vec<f32> {
     if samples.is_empty() || src_sr == dst_sr || src_sr == 0 || dst_sr == 0 {
         return samples.to_vec();
@@ -520,7 +608,8 @@ fn linear_resample(samples: &[f32], src_sr: u32, dst_sr: u32) -> Vec<f32> {
     out
 }
 
-/// 将多段录音按时间顺序无缝拼接为单个标准 16kHz PCM16 单声道 WAV 文件（句间自动留自然静音间隔）。
+/// 仅用于测试验证多段音频解码拼接（生产环境已出于隐私移除录音导出）。
+#[cfg(test)]
 pub(crate) fn stitch_wav_files(
     paths: &[std::path::PathBuf],
     target_sr: u32,
@@ -558,6 +647,7 @@ pub(crate) fn stitch_wav_files(
     Ok(encode_pcm16_wav_bytes(&merged, sr))
 }
 
+/// 将短时缓存的原声以本机 ChaCha20-Poly1305 轻量加密为 `.vrcsa` 存入本地目录（仅软件内回听与声纹校准，到期自动删除）。
 pub(crate) fn save_utterance_wav(
     recordings_dir: &std::path::Path,
     conversation_id: &str,
@@ -583,30 +673,11 @@ pub(crate) fn save_utterance_wav(
         .collect();
     let dir = recordings_dir.join(&safe_conv);
     std::fs::create_dir_all(&dir)?;
-    let filename = format!("utt_{subtitle_id}.wav");
+    let filename = format!("utt_{subtitle_id}.vrcsa");
     let full_path = dir.join(&filename);
-    let data_bytes = (samples.len() * 2) as u32;
-    let riff_size = 36u32.saturating_add(data_bytes);
-    let byte_rate = sample_rate.saturating_mul(2);
-    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&riff_size.to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&sample_rate.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_bytes.to_le_bytes());
-    for &sample in samples {
-        let clamped = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        wav.extend_from_slice(&clamped.to_le_bytes());
-    }
-    std::fs::write(&full_path, wav)?;
+    let wav = encode_pcm16_wav_bytes(samples, sample_rate);
+    let sealed = super::audio_vault::seal_audio_bytes(recordings_dir, &wav)?;
+    std::fs::write(&full_path, sealed)?;
     Ok(format!("{safe_conv}/{filename}"))
 }
 
@@ -616,17 +687,21 @@ impl Database {
             .conn()
             .query_row(
                 "SELECT enabled, match_threshold, save_audio_recordings, auto_new_conversation,
-                        microphone_asr_engine, auto_generate_summary, microphone_asr_json
+                        microphone_asr_engine, auto_generate_summary, microphone_asr_json,
+                        audio_retention_days
                  FROM speaker_settings WHERE singleton = 1",
                 [],
                 |row| {
                     let raw_mic: String = row.get(4)?;
                     let raw_override: Option<String> = row.get(6)?;
+                    let raw_days: i64 = row.get(7)?;
+                    let retention_days = sanitize_audio_retention_days(raw_days);
                     Ok(SpeakerSettings {
                         enabled: row.get::<_, i64>(0)? != 0,
                         match_threshold: (row.get::<_, f64>(1)? as f32)
                             .clamp(MIN_MATCH_THRESHOLD, MAX_MATCH_THRESHOLD),
-                        save_audio_recordings: row.get::<_, i64>(2)? != 0,
+                        save_audio_recordings: retention_days > 0,
+                        audio_retention_days: retention_days,
                         auto_new_conversation: row.get::<_, i64>(3)? != 0,
                         microphone_asr_engine: sanitize_mic_asr_engine(&raw_mic),
                         microphone_asr: raw_override
@@ -642,12 +717,30 @@ impl Database {
     }
 
     pub fn update_speaker_settings(&self, settings: SpeakerSettings) -> AppResult<SpeakerSettings> {
+        let prev = self.speaker_settings().unwrap_or_default();
+        let incoming_days = sanitize_audio_retention_days(settings.audio_retention_days);
+        let effective_days = if incoming_days != prev.audio_retention_days {
+            incoming_days
+        } else if settings.save_audio_recordings != prev.save_audio_recordings {
+            if settings.save_audio_recordings {
+                if prev.audio_retention_days > 0 {
+                    prev.audio_retention_days
+                } else {
+                    DEFAULT_AUDIO_RETENTION_DAYS
+                }
+            } else {
+                0
+            }
+        } else {
+            incoming_days
+        };
         let clamped = SpeakerSettings {
             enabled: settings.enabled,
             match_threshold: settings
                 .match_threshold
                 .clamp(MIN_MATCH_THRESHOLD, MAX_MATCH_THRESHOLD),
-            save_audio_recordings: settings.save_audio_recordings,
+            save_audio_recordings: effective_days > 0,
+            audio_retention_days: effective_days,
             auto_new_conversation: settings.auto_new_conversation,
             microphone_asr_engine: sanitize_mic_asr_engine(&settings.microphone_asr_engine),
             microphone_asr: settings.microphone_asr.map(MicrophoneAsrOverride::sanitized),
@@ -661,8 +754,8 @@ impl Database {
             .transpose()
             .map_err(|err| AppError::internal(format!("Could not serialize microphone ASR override: {err}")))?;
         self.conn().execute(
-            "INSERT INTO speaker_settings(singleton, enabled, match_threshold, save_audio_recordings, auto_new_conversation, microphone_asr_engine, auto_generate_summary, microphone_asr_json)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO speaker_settings(singleton, enabled, match_threshold, save_audio_recordings, auto_new_conversation, microphone_asr_engine, auto_generate_summary, microphone_asr_json, audio_retention_days)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(singleton) DO UPDATE SET
                  enabled = excluded.enabled,
                  match_threshold = excluded.match_threshold,
@@ -670,7 +763,8 @@ impl Database {
                  auto_new_conversation = excluded.auto_new_conversation,
                  microphone_asr_engine = excluded.microphone_asr_engine,
                  auto_generate_summary = excluded.auto_generate_summary,
-                 microphone_asr_json = excluded.microphone_asr_json",
+                 microphone_asr_json = excluded.microphone_asr_json,
+                 audio_retention_days = excluded.audio_retention_days",
             params![
                 i64::from(clamped.enabled),
                 clamped.match_threshold as f64,
@@ -679,6 +773,7 @@ impl Database {
                 clamped.microphone_asr_engine,
                 i64::from(clamped.auto_generate_summary),
                 override_json,
+                clamped.audio_retention_days,
             ],
         )?;
         Ok(clamped)
@@ -719,54 +814,76 @@ impl Database {
         &self,
         query: Option<&str>,
     ) -> AppResult<Vec<SpeakerProfileSummary>> {
+        self.list_speaker_profiles_by_tier(query, None)
+    }
+
+    pub fn list_speaker_profiles_by_tier(
+        &self,
+        query: Option<&str>,
+        tier: Option<&str>,
+    ) -> AppResult<Vec<SpeakerProfileSummary>> {
         let filter = query
             .map(str::trim)
             .filter(|q| !q.is_empty())
             .map(|q| format!("%{}%", q.to_lowercase()));
-
-        let sql = if filter.is_some() {
-            "SELECT p.id, p.display_name, p.vrchat_user_id, p.notes, p.color,
-                    p.sample_count, p.embedding IS NOT NULL,
-                    COALESCE(stats.utterance_count, 0),
-                    COALESCE(stats.world_count, 0),
-                    COALESCE(p.last_world_name, stats.latest_world),
-                    p.created_at, p.updated_at, p.last_seen_at
-             FROM speaker_profiles AS p
-             LEFT JOIN (
-                 SELECT speaker_profile_id,
-                        COUNT(*) AS utterance_count,
-                        COUNT(DISTINCT world_name) AS world_count,
-                        MAX(world_name) AS latest_world
-                 FROM subtitles
-                 WHERE speaker_profile_id IS NOT NULL
-                 GROUP BY speaker_profile_id
-             ) AS stats ON stats.speaker_profile_id = p.id
-             WHERE lower(p.display_name) LIKE ?1
-                OR lower(COALESCE(p.vrchat_user_id, '')) LIKE ?1
-                OR lower(p.notes) LIKE ?1
-                OR lower(COALESCE(p.last_world_name, '')) LIKE ?1
-             ORDER BY p.last_seen_at DESC, p.created_at DESC"
-        } else {
-            "SELECT p.id, p.display_name, p.vrchat_user_id, p.notes, p.color,
-                    p.sample_count, p.embedding IS NOT NULL,
-                    COALESCE(stats.utterance_count, 0),
-                    COALESCE(stats.world_count, 0),
-                    COALESCE(p.last_world_name, stats.latest_world),
-                    p.created_at, p.updated_at, p.last_seen_at
-             FROM speaker_profiles AS p
-             LEFT JOIN (
-                 SELECT speaker_profile_id,
-                        COUNT(*) AS utterance_count,
-                        COUNT(DISTINCT world_name) AS world_count,
-                        MAX(world_name) AS latest_world
-                 FROM subtitles
-                 WHERE speaker_profile_id IS NOT NULL
-                 GROUP BY speaker_profile_id
-             ) AS stats ON stats.speaker_profile_id = p.id
-             ORDER BY p.last_seen_at DESC, p.created_at DESC"
+        let tier_filter = tier.map(str::trim).filter(|t| !t.is_empty() && *t != "all");
+        let tier_clause = match tier_filter {
+            Some(TIER_SAVED) => "p.tier IN ('saved', 'saved_no_relay')",
+            Some(TIER_SAVED_NO_RELAY) => "p.tier = 'saved_no_relay'",
+            Some(TIER_PASSERBY) => "p.tier = 'passerby'",
+            Some(TIER_IGNORED_WORLD) => "p.tier = 'ignored_world'",
+            _ => "p.tier <> 'ignored_world'",
         };
 
-        let mut stmt = self.conn().prepare(sql)?;
+        let sql = if filter.is_some() {
+            format!(
+                "SELECT p.id, p.display_name, p.vrchat_user_id, p.notes, p.color, p.tier,
+                        p.sample_count, p.embedding IS NOT NULL,
+                        COALESCE(stats.utterance_count, 0),
+                        COALESCE(stats.world_count, 0),
+                        COALESCE(p.last_world_name, stats.latest_world),
+                        p.created_at, p.updated_at, p.last_seen_at
+                 FROM speaker_profiles AS p
+                 LEFT JOIN (
+                     SELECT speaker_profile_id,
+                            COUNT(*) AS utterance_count,
+                            COUNT(DISTINCT world_name) AS world_count,
+                            MAX(world_name) AS latest_world
+                     FROM subtitles
+                     WHERE speaker_profile_id IS NOT NULL
+                     GROUP BY speaker_profile_id
+                 ) AS stats ON stats.speaker_profile_id = p.id
+                 WHERE {tier_clause}
+                   AND (lower(p.display_name) LIKE ?1
+                        OR lower(COALESCE(p.vrchat_user_id, '')) LIKE ?1
+                        OR lower(p.notes) LIKE ?1
+                        OR lower(COALESCE(p.last_world_name, '')) LIKE ?1)
+                 ORDER BY p.last_seen_at DESC, p.created_at DESC"
+            )
+        } else {
+            format!(
+                "SELECT p.id, p.display_name, p.vrchat_user_id, p.notes, p.color, p.tier,
+                        p.sample_count, p.embedding IS NOT NULL,
+                        COALESCE(stats.utterance_count, 0),
+                        COALESCE(stats.world_count, 0),
+                        COALESCE(p.last_world_name, stats.latest_world),
+                        p.created_at, p.updated_at, p.last_seen_at
+                 FROM speaker_profiles AS p
+                 LEFT JOIN (
+                     SELECT speaker_profile_id,
+                            COUNT(*) AS utterance_count,
+                            COUNT(DISTINCT world_name) AS world_count,
+                            MAX(world_name) AS latest_world
+                     FROM subtitles
+                     WHERE speaker_profile_id IS NOT NULL
+                     GROUP BY speaker_profile_id
+                 ) AS stats ON stats.speaker_profile_id = p.id
+                 WHERE {tier_clause}
+                 ORDER BY p.last_seen_at DESC, p.created_at DESC"
+            )
+        };
+
+        let mut stmt = self.conn().prepare(&sql)?;
         let mapper = |row: &rusqlite::Row<'_>| {
             Ok(SpeakerProfileSummary {
                 id: row.get(0)?,
@@ -774,14 +891,15 @@ impl Database {
                 vrchat_user_id: row.get(2)?,
                 notes: row.get(3)?,
                 color: row.get(4)?,
-                sample_count: row.get(5)?,
-                has_voiceprint: row.get::<_, i64>(6)? != 0,
-                utterance_count: row.get(7)?,
-                world_count: row.get(8)?,
-                last_world_name: row.get(9)?,
-                created_at: row.get(10)?,
-                updated_at: row.get(11)?,
-                last_seen_at: row.get(12)?,
+                tier: row.get(5)?,
+                sample_count: row.get(6)?,
+                has_voiceprint: row.get::<_, i64>(7)? != 0,
+                utterance_count: row.get(8)?,
+                world_count: row.get(9)?,
+                last_world_name: row.get(10)?,
+                created_at: row.get(11)?,
+                updated_at: row.get(12)?,
+                last_seen_at: row.get(13)?,
             })
         };
         let rows = if let Some(pattern) = filter {
@@ -793,10 +911,52 @@ impl Database {
         Ok(rows)
     }
 
+    pub fn speaker_tier_counts(&self) -> AppResult<SpeakerTierCounts> {
+        let mut counts = SpeakerTierCounts::default();
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT tier, COUNT(*) FROM speaker_profiles GROUP BY tier")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (tier, count) = row?;
+            let n = count.max(0) as usize;
+            match tier.as_str() {
+                TIER_SAVED | TIER_SAVED_NO_RELAY => counts.saved += n,
+                TIER_IGNORED_WORLD => counts.ignored_world = n,
+                _ => counts.passerby += n,
+            }
+        }
+        Ok(counts)
+    }
+
+    pub(crate) fn sync_output_router_speaker_policies(&self) {
+        let mut no_relay = HashSet::new();
+        if let Ok(mut stmt) = self
+            .conn()
+            .prepare("SELECT id FROM speaker_profiles WHERE tier = 'saved_no_relay'")
+            && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
+        {
+            for id in rows.flatten() {
+                no_relay.insert(id);
+            }
+        }
+        let has_blacklist = self
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM speaker_profiles WHERE tier = 'ignored_world')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
+        crate::mod_ext::output_router::sync_speaker_policy_cache(no_relay, has_blacklist);
+    }
+
     pub fn speaker_profile(&self, id: &str) -> AppResult<Option<SpeakerProfileSummary>> {
         self.conn()
             .query_row(
-                "SELECT p.id, p.display_name, p.vrchat_user_id, p.notes, p.color,
+                "SELECT p.id, p.display_name, p.vrchat_user_id, p.notes, p.color, p.tier,
                         p.sample_count, p.embedding IS NOT NULL,
                         COALESCE(stats.utterance_count, 0),
                         COALESCE(stats.world_count, 0),
@@ -821,14 +981,15 @@ impl Database {
                         vrchat_user_id: row.get(2)?,
                         notes: row.get(3)?,
                         color: row.get(4)?,
-                        sample_count: row.get(5)?,
-                        has_voiceprint: row.get::<_, i64>(6)? != 0,
-                        utterance_count: row.get(7)?,
-                        world_count: row.get(8)?,
-                        last_world_name: row.get(9)?,
-                        created_at: row.get(10)?,
-                        updated_at: row.get(11)?,
-                        last_seen_at: row.get(12)?,
+                        tier: row.get(5)?,
+                        sample_count: row.get(6)?,
+                        has_voiceprint: row.get::<_, i64>(7)? != 0,
+                        utterance_count: row.get(8)?,
+                        world_count: row.get(9)?,
+                        last_world_name: row.get(10)?,
+                        created_at: row.get(11)?,
+                        updated_at: row.get(12)?,
+                        last_seen_at: row.get(13)?,
                     })
                 },
             )
@@ -852,6 +1013,11 @@ impl Database {
             .chars()
             .take(1000)
             .collect::<String>();
+        let tier = if is_auto_generated_name(&name) && user_id.is_none() && notes.is_empty() {
+            TIER_PASSERBY
+        } else {
+            TIER_SAVED
+        };
         let count: i64 =
             self.conn()
                 .query_row("SELECT COUNT(*) FROM speaker_profiles", [], |row| {
@@ -863,10 +1029,10 @@ impl Database {
         let now = now_iso8601();
         self.conn().execute(
             "INSERT INTO speaker_profiles(
-                id, display_name, vrchat_user_id, notes, color, embedding,
+                id, display_name, vrchat_user_id, notes, color, tier, embedding,
                 sample_count, last_world_name, created_at, updated_at, last_seen_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0, NULL, ?6, ?6, ?6)",
-            params![id, name, user_id, notes, chosen_color, now],
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 0, NULL, ?7, ?7, ?7)",
+            params![id, name, user_id, notes, chosen_color, tier, now],
         )?;
         self.speaker_profile(&id)?
             .ok_or_else(|| AppError::internal("Created speaker profile missing"))
@@ -897,6 +1063,21 @@ impl Database {
             Some(raw) => clean_opt_text(Some(&raw), 32).unwrap_or(existing.color.clone()),
             None => existing.color.clone(),
         };
+        let tier = match patch.tier {
+            Some(raw) => sanitize_speaker_tier(&raw).to_owned(),
+            None => {
+                // 手动起名/加备注/绑账号时自动从路人池转正入熟人库
+                if existing.tier == TIER_PASSERBY
+                    && (!is_auto_generated_name(&display_name)
+                        || vrchat_user_id.is_some()
+                        || !notes.trim().is_empty())
+                {
+                    TIER_SAVED.to_owned()
+                } else {
+                    existing.tier.clone()
+                }
+            }
+        };
         let now = now_iso8601();
         let ordinal = self.profile_ordinal(id)?;
         let identity = identity_for_profile(id, &display_name, vrchat_user_id.as_deref(), ordinal);
@@ -906,15 +1087,16 @@ impl Database {
         let tx = self.conn().unchecked_transaction()?;
         tx.execute(
             "UPDATE speaker_profiles
-             SET display_name = ?1, vrchat_user_id = ?2, notes = ?3, color = ?4, updated_at = ?5
-             WHERE id = ?6",
-            params![display_name, vrchat_user_id, notes, color, now, id],
+             SET display_name = ?1, vrchat_user_id = ?2, notes = ?3, color = ?4, tier = ?5, updated_at = ?6
+             WHERE id = ?7",
+            params![display_name, vrchat_user_id, notes, color, tier, now, id],
         )?;
         tx.execute(
             "UPDATE subtitles SET speaker = ?1 WHERE speaker_profile_id = ?2",
             params![identity_json, id],
         )?;
         tx.commit()?;
+        self.sync_output_router_speaker_policies();
 
         let updated = self
             .speaker_profile(id)?
@@ -930,6 +1112,7 @@ impl Database {
         )?;
         let deleted = tx.execute("DELETE FROM speaker_profiles WHERE id = ?1", params![id])?;
         tx.commit()?;
+        self.sync_output_router_speaker_policies();
         Ok(deleted > 0)
     }
 
@@ -965,6 +1148,16 @@ impl Database {
             (t, s) => format!("{t}\n{s}"),
         };
         let merged_world = target.last_world_name.or(source.last_world_name);
+        let merged_tier = if target.tier == TIER_SAVED_NO_RELAY || source.tier == TIER_SAVED_NO_RELAY
+        {
+            TIER_SAVED_NO_RELAY
+        } else if target.tier == TIER_SAVED || source.tier == TIER_SAVED {
+            TIER_SAVED
+        } else if target.tier == TIER_IGNORED_WORLD && source.tier == TIER_IGNORED_WORLD {
+            TIER_IGNORED_WORLD
+        } else {
+            TIER_PASSERBY
+        };
         let now = now_iso8601();
         let ordinal = self.profile_ordinal(target_id)?;
         let identity = identity_for_profile(
@@ -981,14 +1174,16 @@ impl Database {
             "UPDATE speaker_profiles
              SET vrchat_user_id = ?1,
                  notes = ?2,
-                 embedding = ?3,
-                 sample_count = ?4,
-                 last_world_name = ?5,
-                 updated_at = ?6
-             WHERE id = ?7",
+                 tier = ?3,
+                 embedding = ?4,
+                 sample_count = ?5,
+                 last_world_name = ?6,
+                 updated_at = ?7
+             WHERE id = ?8",
             params![
                 merged_uid,
                 merged_notes,
+                merged_tier,
                 merged_embedding.as_deref().map(encode_embedding),
                 merged_count,
                 merged_world,
@@ -1064,7 +1259,7 @@ impl Database {
 
         let mut stmt = self.conn().prepare(
             "SELECT s.id, s.source, s.speaker_profile_id, s.audio_path,
-                    p.display_name, p.color, (p.embedding IS NOT NULL), COALESCE(p.sample_count, 0)
+                    p.display_name, p.color, p.tier, (p.embedding IS NOT NULL), COALESCE(p.sample_count, 0)
              FROM subtitles AS s
              LEFT JOIN speaker_profiles AS p ON p.id = s.speaker_profile_id
              WHERE s.conversation_id = ?1
@@ -1076,6 +1271,7 @@ impl Database {
             profile_id: Option<String>,
             display_name: String,
             color: String,
+            tier: Option<String>,
             is_self: bool,
             clips: std::collections::HashSet<String>,
             utterance_count: usize,
@@ -1094,23 +1290,25 @@ impl Database {
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, Option<String>>(5)?,
-                row.get::<_, Option<i64>>(6)?.unwrap_or(0) != 0,
-                row.get::<_, i64>(7)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
+                row.get::<_, i64>(8)?,
             ))
         })?;
 
         for row in rows {
-            let (source, pid, audio_path, pname, pcolor, has_vp, sample_count) = row?;
+            let (source, pid, audio_path, pname, pcolor, ptier, has_vp, sample_count) = row?;
             let audio_clean = audio_path.filter(|p| !p.trim().is_empty());
             if let Some(ref ap) = audio_clean {
                 all_clips.insert(ap.clone());
             }
-            let (key, profile_id, display_name, color, is_self) = if source == "microphone" {
+            let (key, profile_id, display_name, color, tier, is_self) = if source == "microphone" {
                 (
                     "microphone".to_owned(),
                     None,
                     "我自己 (Microphone)".to_owned(),
                     "#0EA5E9".to_owned(),
+                    None,
                     true,
                 )
             } else if let Some(id) = pid {
@@ -1119,6 +1317,7 @@ impl Database {
                     Some(id),
                     pname.unwrap_or_else(|| "Speaker".into()),
                     pcolor.unwrap_or_else(|| "#38BDF8".into()),
+                    ptier,
                     false,
                 )
             } else {
@@ -1127,6 +1326,7 @@ impl Database {
                     None,
                     "未归属对方".to_owned(),
                     "#94A3B8".to_owned(),
+                    None,
                     false,
                 )
             };
@@ -1137,6 +1337,7 @@ impl Database {
                     profile_id,
                     display_name,
                     color,
+                    tier,
                     is_self,
                     clips: std::collections::HashSet::new(),
                     utterance_count: 0,
@@ -1159,6 +1360,7 @@ impl Database {
                     profile_id: acc.profile_id,
                     display_name: acc.display_name,
                     color: acc.color,
+                    tier: acc.tier,
                     is_self: acc.is_self,
                     clip_count: acc.clips.len(),
                     utterance_count: acc.utterance_count,
@@ -1240,7 +1442,8 @@ impl Database {
         Ok((conv_title, paths))
     }
 
-    /// 收集某位人物的全部录音路径（可选按世界过滤），用于人物档案页一键导出整份音频。
+    /// 仅用于测试验证单人录音路径收集。
+    #[cfg(test)]
     pub fn speaker_audio_paths(
         &self,
         profile_id: &str,
@@ -1430,22 +1633,23 @@ impl Database {
     fn raw_profile_by_display_name(&self, name: &str) -> AppResult<Option<RawProfile>> {
         self.conn()
             .query_row(
-                "SELECT id, display_name, vrchat_user_id, notes, embedding, sample_count, last_world_name
+                "SELECT id, display_name, vrchat_user_id, notes, tier, embedding, sample_count, last_world_name
                  FROM speaker_profiles
-                 WHERE LOWER(display_name) = LOWER(?1)
-                 ORDER BY sample_count DESC, updated_at DESC
+                 WHERE LOWER(display_name) = LOWER(?1) AND tier <> 'ignored_world'
+                 ORDER BY (tier = 'saved') DESC, sample_count DESC, updated_at DESC
                  LIMIT 1",
                 params![name],
                 |row| {
-                    let blob: Option<Vec<u8>> = row.get(4)?;
+                    let blob: Option<Vec<u8>> = row.get(5)?;
                     Ok(RawProfile {
                         id: row.get(0)?,
                         display_name: row.get(1)?,
                         vrchat_user_id: row.get(2)?,
                         notes: row.get(3)?,
+                        tier: row.get(4)?,
                         embedding: blob.as_deref().and_then(decode_embedding),
-                        sample_count: row.get(5)?,
-                        last_world_name: row.get(6)?,
+                        sample_count: row.get(6)?,
+                        last_world_name: row.get(7)?,
                         recent_seconds: None,
                     })
                 },
@@ -1501,7 +1705,8 @@ impl Database {
                 .as_deref()
                 .is_some_and(|n| n != existing.display_name);
             let uid_changed = clean_uid.is_some() && clean_uid != existing.vrchat_user_id;
-            if name_changed || uid_changed {
+            let needs_promote = !is_saved_tier(&existing.tier);
+            if name_changed || uid_changed || needs_promote {
                 let (updated, identity) = self
                     .update_speaker_profile(
                         pid,
@@ -1510,6 +1715,7 @@ impl Database {
                             vrchat_user_id: clean_uid,
                             notes: None,
                             color: None,
+                            tier: needs_promote.then(|| TIER_SAVED.to_owned()),
                         },
                     )?
                     .ok_or_else(|| AppError::validation("Speaker profile not found"))?;
@@ -1530,20 +1736,23 @@ impl Database {
             return Ok(None);
         }
 
-        // 2) 优先按 VRChat User ID 精确命中已有档案（同时可把自动编号改名为最新显示名）
+        // 2) 优先按 VRChat User ID 精确命中已有档案（同时可把自动编号改名为最新显示名并转正为熟人）
         if let Some(ref uid) = clean_uid
             && let Some(existing) = self.raw_profile_by_vrchat_uid(uid)?
         {
-            if let Some(ref name) = clean_name
-                && is_auto_generated_name(&existing.display_name)
-                && name != &existing.display_name
+            let rename_target = clean_name
+                .as_ref()
+                .filter(|name| is_auto_generated_name(&existing.display_name) && *name != &existing.display_name)
+                .cloned();
+            if (rename_target.is_some() || !is_saved_tier(&existing.tier))
                 && let Some((updated, identity)) = self.update_speaker_profile(
                     &existing.id,
                     SpeakerProfilePatch {
-                        display_name: Some(name.clone()),
+                        display_name: rename_target,
                         vrchat_user_id: None,
                         notes: None,
                         color: None,
+                        tier: (!is_saved_tier(&existing.tier)).then(|| TIER_SAVED.to_owned()),
                     },
                 )?
             {
@@ -1562,22 +1771,25 @@ impl Database {
             return Ok(Some((summary, identity, false)));
         }
 
-        // 3) 按显示名匹配已有声纹档案（若携带新 VRC User ID 则顺便同步绑定上去）
+        // 3) 按显示名匹配已有声纹档案（若携带新 VRC User ID 则顺便同步绑定并转正为熟人）
         if let Some(ref name) = clean_name
             && let Some(existing) = self.raw_profile_by_display_name(name)?
             && (clean_uid.is_none()
                 || existing.vrchat_user_id.is_none()
                 || existing.vrchat_user_id == clean_uid)
         {
-            if clean_uid.is_some()
-                && existing.vrchat_user_id.is_none()
+            let bind_uid = (clean_uid.is_some() && existing.vrchat_user_id.is_none())
+                .then(|| clean_uid.clone())
+                .flatten();
+            if (bind_uid.is_some() || !is_saved_tier(&existing.tier))
                 && let Some((updated, identity)) = self.update_speaker_profile(
                     &existing.id,
                     SpeakerProfilePatch {
                         display_name: None,
-                        vrchat_user_id: clean_uid,
+                        vrchat_user_id: bind_uid,
                         notes: None,
                         color: None,
+                        tier: (!is_saved_tier(&existing.tier)).then(|| TIER_SAVED.to_owned()),
                     },
                 )?
             {
@@ -1614,6 +1826,7 @@ impl Database {
                     vrchat_user_id: clean_uid.clone(),
                     notes: None,
                     color: None,
+                    tier: Some(TIER_SAVED.to_owned()),
                 },
             )? {
                 return Ok(Some((updated, identity, true)));
@@ -1667,7 +1880,16 @@ impl Database {
                     profile.vrchat_user_id.as_deref(),
                     ordinal,
                 );
-                self.attach_subtitle_speaker_profile(subtitle_id, pid, &identity)?;
+                let speaker_json =
+                    serde_json::to_string(&identity).expect("serializable speaker identity");
+                self.conn().execute(
+                    "UPDATE subtitles
+                     SET speaker_profile_id = ?1,
+                         speaker = ?2,
+                         source = CASE WHEN source = 'world' THEN 'speaker' ELSE source END
+                     WHERE id = ?3",
+                    params![pid, speaker_json, subtitle_id],
+                )?;
                 Ok(Some(identity))
             }
             None => {
@@ -1697,13 +1919,37 @@ impl Database {
         )
     }
 
-    /// 时长自适应 + 近期上下文加权 + 防短句碎片化建档 + 质心稳定后自动吸收碎片的增强声纹匹配器。
+    /// 时长自适应 + VRCX-0 好友/在室成员先验 + 世界视频屏蔽声纹 + 双层库（熟人/路人池）增强声纹匹配器。
     pub fn match_or_enroll_speaker_with_duration(
         &self,
         embedding: Option<&[f32]>,
         known_vrchat_user_id: Option<&str>,
         known_display_name: Option<&str>,
         world_name: Option<&str>,
+        audio_duration_sec: Option<f32>,
+    ) -> AppResult<Option<SpeakerMatchResult>> {
+        self.match_or_enroll_speaker_with_context(
+            embedding,
+            known_vrchat_user_id,
+            known_display_name,
+            false,
+            world_name,
+            &[],
+            &[],
+            audio_duration_sec,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn match_or_enroll_speaker_with_context(
+        &self,
+        embedding: Option<&[f32]>,
+        known_vrchat_user_id: Option<&str>,
+        known_display_name: Option<&str>,
+        known_is_friend: bool,
+        world_name: Option<&str>,
+        room_member_user_ids: &[String],
+        friend_user_ids: &[String],
         audio_duration_sec: Option<f32>,
     ) -> AppResult<Option<SpeakerMatchResult>> {
         let settings = self.speaker_settings()?;
@@ -1723,13 +1969,31 @@ impl Database {
         let clean_world = clean_opt_text(world_name, 128);
         let now = now_iso8601();
 
-        // 1) 优先按确定的 VRChat User ID 匹配（VRCX-0 / Player Audio 轨道直接知道是谁）
+        let is_friend_uid = |uid: &str| -> bool {
+            friend_user_ids
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(uid))
+        };
+        let is_in_room_uid = |uid: &str| -> bool {
+            room_member_user_ids
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(uid))
+        };
+        let known_is_friend_effective =
+            known_is_friend || known_uid.as_deref().is_some_and(is_friend_uid);
+
+        // 1) 优先按确定的 VRChat User ID 匹配（VRCX-0 / 网络分轨 Player Audio 直接知道是谁）
         if let Some(uid) = known_uid.as_deref()
             && let Some(existing) = self.raw_profile_by_vrchat_uid(uid)?
         {
             let next_name = match known_name.as_deref() {
                 Some(name) if is_auto_generated_name(&existing.display_name) => name.to_owned(),
                 _ => existing.display_name.clone(),
+            };
+            let next_tier = if known_is_friend_effective && !is_saved_tier(&existing.tier) {
+                TIER_SAVED
+            } else {
+                existing.tier.as_str()
             };
             let (next_emb, next_count) = match (existing.embedding.as_deref(), incoming.as_deref())
             {
@@ -1744,14 +2008,16 @@ impl Database {
             self.conn().execute(
                 "UPDATE speaker_profiles
                  SET display_name = ?1,
-                     embedding = ?2,
-                     sample_count = ?3,
-                     last_world_name = COALESCE(?4, last_world_name),
-                     updated_at = ?5,
-                     last_seen_at = ?5
-                 WHERE id = ?6",
+                     tier = ?2,
+                     embedding = ?3,
+                     sample_count = ?4,
+                     last_world_name = COALESCE(?5, last_world_name),
+                     updated_at = ?6,
+                     last_seen_at = ?6
+                 WHERE id = ?7",
                 params![
                     next_name,
+                    next_tier,
                     next_emb.as_deref().map(encode_embedding),
                     next_count,
                     clean_world,
@@ -1778,15 +2044,72 @@ impl Database {
             }));
         }
 
-        // 2) 使用声纹余弦相似度 + 活跃对话上下文加权匹配已有档案
+        // 2) 使用声纹余弦相似度 + 在室成员/近期上下文加权匹配已有档案（先拦截世界/视频屏蔽声纹）
         let mut had_existing_candidates = false;
         let mut best_gray_zone: Option<(RawProfile, f32)> = None;
         if let Some(inc) = incoming.as_deref() {
             let candidates = self.all_raw_profiles_with_embedding()?;
-            had_existing_candidates = !candidates.is_empty();
+
+            // 2a) 若未指定真实玩家 ID，先比对永久声纹黑名单（跨世界永久生效，拦截唱歌/噪音/视频人声）
+            if known_uid.is_none() {
+                let blacklist_thr = base_threshold.max(0.46);
+                let mut best_ignored: Option<(RawProfile, f32)> = None;
+                for candidate in candidates
+                    .iter()
+                    .filter(|c| c.tier == TIER_IGNORED_WORLD)
+                {
+                    if let Some(vec) = candidate.embedding.as_deref() {
+                        let sim = cosine_similarity(vec, inc);
+                        if sim >= blacklist_thr
+                            && best_ignored
+                                .as_ref()
+                                .is_none_or(|(_, best_sim)| sim > *best_sim)
+                        {
+                            best_ignored = Some((
+                                RawProfile {
+                                    id: candidate.id.clone(),
+                                    display_name: candidate.display_name.clone(),
+                                    vrchat_user_id: candidate.vrchat_user_id.clone(),
+                                    notes: candidate.notes.clone(),
+                                    tier: candidate.tier.clone(),
+                                    embedding: None,
+                                    sample_count: candidate.sample_count,
+                                    last_world_name: candidate.last_world_name.clone(),
+                                    recent_seconds: candidate.recent_seconds,
+                                },
+                                sim,
+                            ));
+                        }
+                    }
+                }
+                if let Some((ignored, sim)) = best_ignored {
+                    let _ = self.conn().execute(
+                        "UPDATE speaker_profiles
+                         SET last_world_name = COALESCE(?1, last_world_name),
+                             last_seen_at = ?2
+                         WHERE id = ?3",
+                        params![clean_world, now, &ignored.id],
+                    );
+                    if let Some(summary) = self.speaker_profile(&ignored.id)? {
+                        return Ok(Some(SpeakerMatchResult {
+                            profile: summary,
+                            confidence: sim,
+                            created: false,
+                            matched_by: "ignored_world",
+                            identity: crate::mod_ext::pipeline::blacklisted_speaker_identity(),
+                        }));
+                    }
+                }
+            }
+
+            let active_candidates: Vec<RawProfile> = candidates
+                .into_iter()
+                .filter(|c| c.tier != TIER_IGNORED_WORLD)
+                .collect();
+            had_existing_candidates = !active_candidates.is_empty();
             // 存储 (profile, raw_score, boosted_score)
             let mut best: Option<(RawProfile, f32, f32)> = None;
-            for candidate in candidates {
+            for candidate in active_candidates {
                 if let Some(known) = known_uid.as_deref()
                     && let Some(cand_uid) = candidate.vrchat_user_id.as_deref()
                     && cand_uid != known
@@ -1796,21 +2119,30 @@ impl Database {
                 }
                 if let Some(vec) = candidate.embedding.as_deref() {
                     let raw_score = cosine_similarity(vec, inc);
-                    // 同一活跃会话（最近 180 秒内发过言的稳定/已命名人物）给予小幅先验加权，
-                    // 防止连贯发言中某句带 BGM 或短促语调被拆成新编号；raw_score 下限仍严格拦截不同人。
+                    let eligible_for_prior =
+                        raw_score >= (effective_threshold - 0.045).max(0.26);
+                    // 同一活跃会话（最近 180 秒内发过言的稳定/已命名人物）+ VRCX 当前在室成员给予先验加权
                     let is_recent_active = candidate
                         .recent_seconds
                         .is_some_and(|secs| (0..=180).contains(&secs))
                         && (candidate.sample_count >= 2
+                            || candidate.tier == TIER_SAVED
                             || !is_auto_generated_name(&candidate.display_name)
                             || candidate.vrchat_user_id.is_some());
-                    let bonus = if is_recent_active
-                        && raw_score >= (effective_threshold - 0.045).max(0.26)
-                    {
-                        0.04
-                    } else {
-                        0.0
-                    };
+                    let is_in_room = candidate
+                        .vrchat_user_id
+                        .as_deref()
+                        .is_some_and(is_in_room_uid);
+                    let mut bonus = 0.0f32;
+                    if eligible_for_prior {
+                        if is_recent_active {
+                            bonus += 0.04;
+                        }
+                        if is_in_room {
+                            bonus += 0.035;
+                        }
+                        bonus = bonus.min(0.055);
+                    }
                     let boosted = (raw_score + bonus).min(1.0);
                     if best
                         .as_ref()
@@ -1846,19 +2178,29 @@ impl Database {
                         }
                         _ => matched.display_name.clone(),
                     };
+                    let promote_friend = next_uid.as_deref().is_some_and(is_friend_uid);
+                    let next_tier = if is_saved_tier(&matched.tier) {
+                        matched.tier.as_str()
+                    } else if promote_friend || known_is_friend_effective {
+                        TIER_SAVED
+                    } else {
+                        matched.tier.as_str()
+                    };
                     self.conn().execute(
                         "UPDATE speaker_profiles
                          SET display_name = ?1,
                              vrchat_user_id = ?2,
-                             embedding = ?3,
-                             sample_count = ?4,
-                             last_world_name = COALESCE(?5, last_world_name),
-                             updated_at = ?6,
-                             last_seen_at = ?6
-                         WHERE id = ?7",
+                             tier = ?3,
+                             embedding = ?4,
+                             sample_count = ?5,
+                             last_world_name = COALESCE(?6, last_world_name),
+                             updated_at = ?7,
+                             last_seen_at = ?7
+                         WHERE id = ?8",
                         params![
                             next_name,
                             next_uid,
+                            next_tier,
                             next_emb.as_deref().map(encode_embedding),
                             next_count,
                             clean_world,
@@ -1926,7 +2268,7 @@ impl Database {
             return Ok(None);
         }
 
-        // 4) 防碎片化建档门控：库里已有声纹档案时，不让 <1.35s 的短促拟声词/残句凭空裂出新的「发言人 #N」
+        // 4) 防碎片化建档门控：库里已有声纹档案时，不让 <1.35s 的短促拟声词/残句凭空裂出新的「路人 #N」
         if known_uid.is_none()
             && known_name.is_none()
             && had_existing_candidates
@@ -1935,22 +2277,28 @@ impl Database {
             return Ok(None);
         }
 
-        // 5) 自动建立新说话人档案
+        // 5) 自动建立新说话人档案：VRCX-0 识别为好友自动进「已保存(saved)」，其余陌生人进「未命名发言人(passerby)」
         let next_num = self.next_speaker_number()?;
         let display_name = known_name.unwrap_or_else(|| format!("发言人 #{next_num}"));
+        let tier = if known_is_friend_effective {
+            TIER_SAVED
+        } else {
+            TIER_PASSERBY
+        };
         let color = SPEAKER_COLORS[((next_num - 1) as usize) % SPEAKER_COLORS.len()].to_owned();
         let id = format!("spk_{}", uuid::Uuid::new_v4().simple());
         let sample_count = i64::from(incoming.is_some());
         self.conn().execute(
             "INSERT INTO speaker_profiles(
-                id, display_name, vrchat_user_id, notes, color, embedding,
+                id, display_name, vrchat_user_id, notes, color, tier, embedding,
                 sample_count, last_world_name, created_at, updated_at, last_seen_at
-             ) VALUES (?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?8, ?8)",
+             ) VALUES (?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?9)",
             params![
                 id,
                 display_name,
                 known_uid,
                 color,
+                tier,
                 incoming.as_deref().map(encode_embedding),
                 sample_count,
                 clean_world,
@@ -1976,7 +2324,7 @@ impl Database {
         }))
     }
 
-    /// 质心稳定后自动把冷启动期间产生的同人小碎片自动档案（<=2 样本、未手工命名/未绑 VRC）吸收合并。
+    /// 质心稳定后自动把冷启动期间产生的同人小碎片自动档案（<=2 样本、路人池且未手工命名/未绑 VRC）吸收合并。
     fn absorb_auto_fragments_into(&self, target_id: &str, threshold: f32) -> AppResult<usize> {
         let Some(target) = self.raw_profile(target_id)? else {
             return Ok(0);
@@ -1988,6 +2336,7 @@ impl Database {
         let mut to_merge = Vec::new();
         for cand in candidates {
             if cand.id == target_id
+                || cand.tier != TIER_PASSERBY
                 || cand.sample_count > 2
                 || cand.vrchat_user_id.is_some()
                 || !cand.notes.trim().is_empty()
@@ -2023,11 +2372,12 @@ impl Database {
             .unwrap_or(settings.match_threshold)
             .clamp(MIN_MATCH_THRESHOLD, MAX_MATCH_THRESHOLD);
 
-        // 1) 删除 0 条发言且未手工命名/未绑 VRC/无备注的自动幽灵档案
+        // 1) 删除 0 条发言且处于路人池的空自动编号幽灵档案（不动任何已收藏熟人或世界屏蔽声纹）
         let mut empty_stmt = self.conn().prepare(
             "SELECT p.id, p.display_name
              FROM speaker_profiles AS p
-             WHERE p.vrchat_user_id IS NULL
+             WHERE p.tier = 'passerby'
+               AND p.vrchat_user_id IS NULL
                AND TRIM(p.notes) = ''
                AND NOT EXISTS (SELECT 1 FROM subtitles AS s WHERE s.speaker_profile_id = p.id)",
         )?;
@@ -2085,8 +2435,9 @@ impl Database {
                 if absorbed.contains(&src.id) {
                     continue;
                 }
-                // 只自动折叠未手工命名、未绑 VRC、无备注的「发言人 #N」
-                if src.vrchat_user_id.is_some()
+                // 只自动折叠路人池中未手工命名、未绑 VRC、无备注的自动编号档案
+                if src.tier != TIER_PASSERBY
+                    || src.vrchat_user_id.is_some()
                     || !src.notes.trim().is_empty()
                     || !is_auto_generated_name(&src.display_name)
                 {
@@ -2120,11 +2471,11 @@ impl Database {
             }
         }
 
-        let remaining_count: i64 =
-            self.conn()
-                .query_row("SELECT COUNT(*) FROM speaker_profiles", [], |row| {
-                    row.get(0)
-                })?;
+        let remaining_count: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM speaker_profiles WHERE tier <> 'ignored_world'",
+            [],
+            |row| row.get(0),
+        )?;
 
         Ok(ConsolidateSpeakersReport {
             merged_count,
@@ -2132,6 +2483,427 @@ impl Database {
             remaining_count: remaining_count.max(0) as usize,
             threshold_used: threshold,
         })
+    }
+
+    /// 将单条字幕（及可选的同场路人聚类）剥离为「世界 / 视频声音」，并同步将该路人临时声纹标为忽略。
+    /// 绝不会将「熟人库(saved)」人物降级为屏蔽声纹，仅剥离单句误归属。
+    pub fn mark_subtitle_as_world(
+        &self,
+        subtitle_id: i64,
+        ignore_cluster: bool,
+    ) -> AppResult<MarkWorldOutcome> {
+        let row: Option<(String, Option<String>, Option<String>, Option<String>)> = self
+            .conn()
+            .query_row(
+                "SELECT conversation_id, speaker_profile_id, world_name, audio_path
+                 FROM subtitles WHERE id = ?1",
+                params![subtitle_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((conversation_id, existing_pid, world_name, audio_path)) = row else {
+            return Err(AppError::validation("Subtitle not found"));
+        };
+
+        let world_identity = crate::mod_ext::pipeline::world_audio_speaker_identity();
+        let world_identity_json =
+            serde_json::to_string(&world_identity).expect("serializable world speaker identity");
+        let now = now_iso8601();
+
+        let mut affected_ids = vec![subtitle_id];
+        let mut ignored_profile_id = None;
+
+        if ignore_cluster
+            && let Some(ref pid) = existing_pid
+            && let Some(existing) = self.raw_profile(pid)?
+            && existing.tier == TIER_PASSERBY
+        {
+            for sid in self.profile_subtitle_ids_in_conversation(&conversation_id, pid)? {
+                if !affected_ids.contains(&sid) {
+                    affected_ids.push(sid);
+                }
+            }
+            self.conn().execute(
+                "UPDATE speaker_profiles
+                 SET tier = 'ignored_world',
+                     last_world_name = COALESCE(?1, last_world_name),
+                     updated_at = ?2,
+                     last_seen_at = ?2
+                 WHERE id = ?3",
+                params![world_name, now, pid],
+            )?;
+            ignored_profile_id = Some(pid.clone());
+        }
+
+        let tx = self.conn().unchecked_transaction()?;
+        for &sid in &affected_ids {
+            tx.execute(
+                "UPDATE subtitles
+                 SET source = 'world', speaker_profile_id = NULL, speaker = ?1
+                 WHERE id = ?2",
+                params![world_identity_json, sid],
+            )?;
+        }
+        tx.commit()?;
+        self.sync_output_router_speaker_policies();
+
+        Ok(MarkWorldOutcome {
+            affected_subtitle_ids: affected_ids,
+            ignored_profile_id,
+            identity: world_identity,
+            audio_path,
+            world_name,
+        })
+    }
+
+    /// 将当前对话中某个说话人键（路人档案 ID 或 `unassigned`）整体标记为「世界 / 视频声音」。
+    pub fn mark_conversation_speaker_as_world(
+        &self,
+        conversation_id: &str,
+        from_key: &str,
+    ) -> AppResult<MarkWorldOutcome> {
+        let world_identity = crate::mod_ext::pipeline::world_audio_speaker_identity();
+        let world_identity_json =
+            serde_json::to_string(&world_identity).expect("serializable world speaker identity");
+        let now = now_iso8601();
+
+        let items: Vec<(i64, Option<String>, Option<String>)> = if from_key == "unassigned" {
+            let mut stmt = self.conn().prepare(
+                "SELECT id, world_name, audio_path FROM subtitles
+                 WHERE conversation_id = ?1
+                   AND source <> 'microphone' AND source <> 'world'
+                   AND speaker_profile_id IS NULL
+                 ORDER BY id ASC",
+            )?;
+            let mapped = stmt
+                .query_map(params![conversation_id], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            mapped
+        } else {
+            let mut stmt = self.conn().prepare(
+                "SELECT id, world_name, audio_path FROM subtitles
+                 WHERE conversation_id = ?1 AND speaker_profile_id = ?2
+                 ORDER BY id ASC",
+            )?;
+            let mapped = stmt
+                .query_map(params![conversation_id, from_key], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            mapped
+        };
+
+        let affected_ids: Vec<i64> = items.iter().map(|(id, _, _)| *id).collect();
+        let world_name = items.iter().rev().find_map(|(_, w, _)| w.clone());
+        let audio_path = items
+            .iter()
+            .rev()
+            .find_map(|(_, _, p)| p.clone().filter(|s| !s.trim().is_empty()));
+
+        let mut ignored_profile_id = None;
+        if from_key != "unassigned"
+            && from_key != "microphone"
+            && let Some(existing) = self.raw_profile(from_key)?
+            && existing.tier == TIER_PASSERBY
+        {
+            self.conn().execute(
+                "UPDATE speaker_profiles
+                 SET tier = 'ignored_world',
+                     last_world_name = COALESCE(?1, last_world_name),
+                     updated_at = ?2,
+                     last_seen_at = ?2
+                 WHERE id = ?3",
+                params![world_name, now, from_key],
+            )?;
+            ignored_profile_id = Some(from_key.to_owned());
+        }
+
+        let tx = self.conn().unchecked_transaction()?;
+        for &sid in &affected_ids {
+            tx.execute(
+                "UPDATE subtitles
+                 SET source = 'world', speaker_profile_id = NULL, speaker = ?1
+                 WHERE id = ?2",
+                params![world_identity_json, sid],
+            )?;
+        }
+        tx.commit()?;
+        self.sync_output_router_speaker_policies();
+
+        Ok(MarkWorldOutcome {
+            affected_subtitle_ids: affected_ids,
+            ignored_profile_id,
+            identity: world_identity,
+            audio_path,
+            world_name,
+        })
+    }
+
+    /// 为被标为「世界/视频声音」但尚无路人档案的录音建立一条按世界作用域隔离的屏蔽声纹。
+    pub fn record_ignored_world_embedding(
+        &self,
+        embedding: &[f32],
+        world_name: Option<&str>,
+    ) -> AppResult<Option<String>> {
+        let Some(inc) = l2_normalize(embedding) else {
+            return Ok(None);
+        };
+        let clean_world = clean_opt_text(world_name, 128);
+        let now = now_iso8601();
+
+        // 若同世界已存在极相似的屏蔽声纹，直接融合更新而非无限累积
+        let existing = self.all_raw_profiles_with_embedding()?;
+        for cand in existing
+            .into_iter()
+            .filter(|c| c.tier == TIER_IGNORED_WORLD)
+        {
+            if clean_world.is_some() && cand.last_world_name.as_deref() != clean_world.as_deref() {
+                continue;
+            }
+            if let Some(vec) = cand.embedding.as_deref()
+                && cosine_similarity(vec, &inc) >= 0.48
+            {
+                let next_emb = blend_centroid(vec, cand.sample_count, &inc);
+                self.conn().execute(
+                    "UPDATE speaker_profiles
+                     SET embedding = ?1, sample_count = ?2, updated_at = ?3, last_seen_at = ?3
+                     WHERE id = ?4",
+                    params![encode_embedding(&next_emb), cand.sample_count + 1, now, cand.id],
+                )?;
+                return Ok(Some(cand.id));
+            }
+        }
+
+        let id = format!("spk_{}", uuid::Uuid::new_v4().simple());
+        let label = match clean_world.as_deref() {
+            Some(world) => format!("黑名单声纹 · {world}"),
+            None => "黑名单声纹".to_owned(),
+        };
+        self.conn().execute(
+            "INSERT INTO speaker_profiles(
+                id, display_name, vrchat_user_id, notes, color, tier, embedding,
+                sample_count, last_world_name, created_at, updated_at, last_seen_at
+             ) VALUES (?1, ?2, NULL, '', '#94a3b8', 'ignored_world', ?3, 1, ?4, ?5, ?5, ?5)",
+            params![id, label, encode_embedding(&inc), clean_world, now],
+        )?;
+        self.sync_output_router_speaker_policies();
+        Ok(Some(id))
+    }
+
+    /// 汇总某场对话中历史出现过的全部玩家（支持事后复盘选人），并按「熟人排除法」排序：
+    /// 尚未在本场被声纹/人工匹配到的玩家置顶，好友优先，已匹配过的熟人排后。
+    pub fn conversation_session_members(
+        &self,
+        conversation_id: &str,
+        focus_subtitle_id: Option<i64>,
+        live_members: &[SceneMember],
+    ) -> AppResult<Vec<SessionMemberCandidate>> {
+        let mut matched_by_uid: HashMap<String, String> = HashMap::new();
+        let mut matched_by_name: HashMap<String, String> = HashMap::new();
+        {
+            let mut m_stmt = self.conn().prepare(
+                "SELECT DISTINCT p.id, p.display_name, p.vrchat_user_id
+                 FROM subtitles AS s
+                 INNER JOIN speaker_profiles AS p ON p.id = s.speaker_profile_id
+                 WHERE s.conversation_id = ?1
+                   AND s.source <> 'world'
+                   AND p.tier <> 'ignored_world'",
+            )?;
+            let rows = m_stmt.query_map(params![conversation_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (pid, name, uid) = row?;
+                if let Some(u) = uid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    matched_by_uid
+                        .entry(u.to_ascii_lowercase())
+                        .or_insert_with(|| pid.clone());
+                }
+                let clean_name = name.trim();
+                if !clean_name.is_empty() && !is_auto_generated_name(clean_name) {
+                    matched_by_name
+                        .entry(clean_name.to_lowercase())
+                        .or_insert_with(|| pid.clone());
+                }
+            }
+        }
+
+        let mut raw_snapshots: Vec<Vec<SceneMember>> = Vec::new();
+        if let Some(focus_id) = focus_subtitle_id
+            && let Some(raw) = self
+                .conn()
+                .query_row(
+                    "SELECT room_members FROM subtitles WHERE id = ?1",
+                    params![focus_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+        {
+            let parsed = parse_room_members(Some(raw));
+            if !parsed.is_empty() {
+                raw_snapshots.push(parsed);
+            }
+        }
+
+        {
+            let mut stmt = self.conn().prepare(
+                "SELECT room_members FROM subtitles
+                 WHERE conversation_id = ?1
+                   AND room_members IS NOT NULL AND room_members <> ''
+                 ORDER BY id DESC
+                 LIMIT 300",
+            )?;
+            let rows = stmt.query_map(params![conversation_id], |row| row.get::<_, String>(0))?;
+            for raw in rows {
+                let parsed = parse_room_members(Some(raw?));
+                if !parsed.is_empty() {
+                    raw_snapshots.push(parsed);
+                }
+            }
+        }
+        if !live_members.is_empty() {
+            raw_snapshots.push(live_members.to_vec());
+        }
+
+        let mut dedup: Vec<(usize, SessionMemberCandidate)> = Vec::new();
+        let mut by_uid: HashMap<String, usize> = HashMap::new();
+        let mut by_name: HashMap<String, usize> = HashMap::new();
+
+        for snapshot in raw_snapshots {
+            for member in snapshot {
+                if member.is_self {
+                    continue;
+                }
+                let name = member.display_name.trim().to_owned();
+                if name.is_empty() {
+                    continue;
+                }
+                let uid_norm = normalize_vrchat_user_id(member.user_id.as_deref());
+                let uid_key = uid_norm.as_deref().map(str::to_ascii_lowercase);
+                let name_key = name.to_lowercase();
+
+                let existing_idx = uid_key
+                    .as_deref()
+                    .and_then(|k| by_uid.get(k).copied())
+                    .or_else(|| by_name.get(&name_key).copied());
+
+                if let Some(idx) = existing_idx {
+                    let entry = &mut dedup[idx].1;
+                    if entry.user_id.is_none() && uid_norm.is_some() {
+                        entry.user_id = uid_norm.clone();
+                        if let Some(k) = uid_key {
+                            by_uid.insert(k, idx);
+                        }
+                    }
+                    entry.is_friend |= member.is_friend;
+                    continue;
+                }
+
+                let matched_profile_id = uid_key
+                    .as_deref()
+                    .and_then(|k| matched_by_uid.get(k).cloned())
+                    .or_else(|| matched_by_name.get(&name_key).cloned());
+                let already_matched = matched_profile_id.is_some();
+                let idx = dedup.len();
+                if let Some(k) = uid_key {
+                    by_uid.insert(k, idx);
+                }
+                by_name.insert(name_key, idx);
+                dedup.push((
+                    idx,
+                    SessionMemberCandidate {
+                        display_name: name,
+                        user_id: uid_norm,
+                        is_friend: member.is_friend,
+                        already_matched,
+                        matched_profile_id,
+                    },
+                ));
+            }
+        }
+
+        // 排除法排序：未匹配到的玩家排最前（其中好友更靠前），已匹配到的熟人排后面
+        dedup.sort_by(|(idx_a, a), (idx_b, b)| {
+            a.already_matched
+                .cmp(&b.already_matched)
+                .then_with(|| b.is_friend.cmp(&a.is_friend))
+                .then_with(|| idx_a.cmp(idx_b))
+        });
+
+        Ok(dedup.into_iter().map(|(_, item)| item).collect())
+    }
+
+    pub fn subtitle_picker_context(
+        &self,
+        subtitle_id: i64,
+        live_members: &[SceneMember],
+        active_conversation_id: Option<&str>,
+    ) -> AppResult<Option<SubtitlePickerContext>> {
+        let row: Option<(String, String, Option<String>, Option<String>)> = self
+            .conn()
+            .query_row(
+                "SELECT conversation_id, source, world_name, speaker_profile_id
+                 FROM subtitles WHERE id = ?1",
+                params![subtitle_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((conversation_id, current_source, world_name, speaker_profile_id)) = row else {
+            return Ok(None);
+        };
+        let include_live = active_conversation_id == Some(conversation_id.as_str());
+        let session_members = self.conversation_session_members(
+            &conversation_id,
+            Some(subtitle_id),
+            if include_live { live_members } else { &[] },
+        )?;
+        let saved_profiles = self.list_speaker_profiles_by_tier(None, Some(TIER_SAVED))?;
+        let current_profile = match speaker_profile_id.as_deref() {
+            Some(pid) => self.speaker_profile(pid)?,
+            None => None,
+        };
+        Ok(Some(SubtitlePickerContext {
+            subtitle_id,
+            conversation_id,
+            current_source,
+            world_name,
+            current_profile,
+            session_members,
+            saved_profiles,
+        }))
+    }
+
+    /// 清理路人池中未收藏的临时声纹（保留全部文字字幕、翻译与熟人库）。
+    pub fn clear_passerby_profiles(&self) -> AppResult<usize> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id FROM speaker_profiles WHERE tier = 'passerby'",
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut removed = 0usize;
+        for id in ids {
+            if self.delete_speaker_profile(&id)? {
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 
     pub fn speaker_timeline(
@@ -2425,19 +3197,20 @@ impl Database {
     fn raw_profile(&self, id: &str) -> AppResult<Option<RawProfile>> {
         self.conn()
             .query_row(
-                "SELECT id, display_name, vrchat_user_id, notes, embedding, sample_count, last_world_name
+                "SELECT id, display_name, vrchat_user_id, notes, tier, embedding, sample_count, last_world_name
                  FROM speaker_profiles WHERE id = ?1",
                 params![id],
                 |row| {
-                    let blob: Option<Vec<u8>> = row.get(4)?;
+                    let blob: Option<Vec<u8>> = row.get(5)?;
                     Ok(RawProfile {
                         id: row.get(0)?,
                         display_name: row.get(1)?,
                         vrchat_user_id: row.get(2)?,
                         notes: row.get(3)?,
+                        tier: row.get(4)?,
                         embedding: blob.as_deref().and_then(decode_embedding),
-                        sample_count: row.get(5)?,
-                        last_world_name: row.get(6)?,
+                        sample_count: row.get(6)?,
+                        last_world_name: row.get(7)?,
                         recent_seconds: None,
                     })
                 },
@@ -2449,19 +3222,20 @@ impl Database {
     fn raw_profile_by_vrchat_uid(&self, uid: &str) -> AppResult<Option<RawProfile>> {
         self.conn()
             .query_row(
-                "SELECT id, display_name, vrchat_user_id, notes, embedding, sample_count, last_world_name
+                "SELECT id, display_name, vrchat_user_id, notes, tier, embedding, sample_count, last_world_name
                  FROM speaker_profiles WHERE vrchat_user_id = ?1 LIMIT 1",
                 params![uid],
                 |row| {
-                    let blob: Option<Vec<u8>> = row.get(4)?;
+                    let blob: Option<Vec<u8>> = row.get(5)?;
                     Ok(RawProfile {
                         id: row.get(0)?,
                         display_name: row.get(1)?,
                         vrchat_user_id: row.get(2)?,
                         notes: row.get(3)?,
+                        tier: row.get(4)?,
                         embedding: blob.as_deref().and_then(decode_embedding),
-                        sample_count: row.get(5)?,
-                        last_world_name: row.get(6)?,
+                        sample_count: row.get(6)?,
+                        last_world_name: row.get(7)?,
                         recent_seconds: None,
                     })
                 },
@@ -2472,22 +3246,23 @@ impl Database {
 
     fn all_raw_profiles_with_embedding(&self) -> AppResult<Vec<RawProfile>> {
         let mut stmt = self.conn().prepare(
-            "SELECT id, display_name, vrchat_user_id, notes, embedding, sample_count, last_world_name,
+            "SELECT id, display_name, vrchat_user_id, notes, tier, embedding, sample_count, last_world_name,
                     (CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', substr(last_seen_at, 1, 19)) AS INTEGER))
              FROM speaker_profiles WHERE embedding IS NOT NULL",
         )?;
         let rows = stmt
             .query_map([], |row| {
-                let blob: Option<Vec<u8>> = row.get(4)?;
+                let blob: Option<Vec<u8>> = row.get(5)?;
                 Ok(RawProfile {
                     id: row.get(0)?,
                     display_name: row.get(1)?,
                     vrchat_user_id: row.get(2)?,
                     notes: row.get(3)?,
+                    tier: row.get(4)?,
                     embedding: blob.as_deref().and_then(decode_embedding),
-                    sample_count: row.get(5)?,
-                    last_world_name: row.get(6)?,
-                    recent_seconds: row.get(7).ok(),
+                    sample_count: row.get(6)?,
+                    last_world_name: row.get(7)?,
+                    recent_seconds: row.get(8).ok(),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -2507,15 +3282,18 @@ impl Database {
     fn next_speaker_number(&self) -> AppResult<i64> {
         let mut n = self
             .conn()
-            .query_row("SELECT COUNT(*) FROM speaker_profiles", [], |row| {
-                row.get::<_, i64>(0)
-            })?
+            .query_row(
+                "SELECT COUNT(*) FROM speaker_profiles WHERE tier <> 'ignored_world'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?
             + 1;
         loop {
-            let candidate = format!("发言人 #{n}");
+            let passerby_candidate = format!("路人 #{n}");
+            let legacy_candidate = format!("发言人 #{n}");
             let taken = self.conn().query_row(
-                "SELECT EXISTS(SELECT 1 FROM speaker_profiles WHERE display_name = ?1)",
-                params![candidate],
+                "SELECT EXISTS(SELECT 1 FROM speaker_profiles WHERE display_name = ?1 OR display_name = ?2)",
+                params![passerby_candidate, legacy_candidate],
                 |row| row.get::<_, bool>(0),
             )?;
             if !taken {
@@ -2581,11 +3359,13 @@ mod tests {
                 display_name: "Kazumi".into(),
                 user_id: Some("usr_kazumi".into()),
                 is_self: false,
+                is_friend: true,
             },
             SceneMember {
                 display_name: "Me".into(),
                 user_id: Some("usr_self".into()),
                 is_self: true,
+                is_friend: false,
             },
         ])
         .unwrap();
@@ -2626,6 +3406,7 @@ mod tests {
                     vrchat_user_id: Some("usr_kazumi".into()),
                     notes: Some("爱逛日式世界".into()),
                     color: None,
+                    tier: None,
                 },
             )
             .unwrap()
@@ -2922,5 +3703,159 @@ mod tests {
         assert_eq!(report.remaining_count, 1);
         let remaining = db.speaker_profile(&m1.profile.id).unwrap().unwrap();
         assert_eq!(remaining.utterance_count, 2);
+    }
+
+    #[test]
+    fn two_tier_vrcx_friend_passerby_world_ignore_and_historical_session_picker() {
+        let (dir, db) = temp_db();
+        let rec_dir = dir.path().join("recordings");
+
+        // 1) VRCX-0 friend via Player Audio auto-enters main 'saved' library; non-friend goes to 'passerby'
+        let friend_emb = basis(192, 10);
+        let stranger_emb = basis(192, 20);
+        let video_emb = basis(192, 30);
+
+        let m_friend = db
+            .match_or_enroll_speaker_with_context(
+                Some(&friend_emb),
+                Some("usr_00000000-0000-4000-8000-000000000001"),
+                Some("Mika"),
+                true,
+                Some("Cinema World"),
+                &["usr_00000000-0000-4000-8000-000000000001".into()],
+                &["usr_00000000-0000-4000-8000-000000000001".into()],
+                Some(2.2),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(m_friend.profile.tier, TIER_SAVED);
+
+        let m_stranger = db
+            .match_or_enroll_speaker_with_context(
+                Some(&stranger_emb),
+                Some("usr_00000000-0000-4000-8000-000000000002"),
+                Some("Ken"),
+                false,
+                Some("Cinema World"),
+                &[],
+                &[],
+                Some(2.0),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(m_stranger.profile.tier, TIER_PASSERBY);
+
+        let m_video = db
+            .match_or_enroll_speaker_with_context(
+                Some(&video_emb),
+                None,
+                None,
+                false,
+                Some("Cinema World"),
+                &[],
+                &[],
+                Some(2.5),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(m_video.profile.tier, TIER_PASSERBY);
+        assert!(m_video.profile.display_name.starts_with("发言人 #"));
+
+        // Main library only shows 'saved' (Mika), hiding Ken & video passerby
+        let saved_only = db.list_speaker_profiles_by_tier(None, Some(TIER_SAVED)).unwrap();
+        assert_eq!(saved_only.len(), 1);
+        assert_eq!(saved_only[0].display_name, "Mika");
+
+        // 2) Record subtitles with historical room_members snapshot & encrypted audio (.vrcsa)
+        let members_json = serde_json::to_string(&vec![
+            SceneMember {
+                display_name: "Mika".into(),
+                user_id: Some("usr_00000000-0000-4000-8000-000000000001".into()),
+                is_self: false,
+                is_friend: true,
+            },
+            SceneMember {
+                display_name: "Hana".into(),
+                user_id: Some("usr_00000000-0000-4000-8000-000000000003".into()),
+                is_self: false,
+                is_friend: true,
+            },
+            SceneMember {
+                display_name: "Ken".into(),
+                user_id: Some("usr_00000000-0000-4000-8000-000000000002".into()),
+                is_self: false,
+                is_friend: false,
+            },
+            SceneMember {
+                display_name: "Me".into(),
+                user_id: Some("usr_self".into()),
+                is_self: true,
+                is_friend: false,
+            },
+        ])
+        .unwrap();
+
+        let s_friend = db.add_subtitle(&make_subtitle("Hey everyone")).unwrap();
+        let conv_id = s_friend.conversation_id.clone().unwrap();
+        db.set_subtitle_scene_context(s_friend.id.unwrap(), Some("Cinema World"), Some(&members_json))
+            .unwrap();
+        db.attach_subtitle_speaker_profile(s_friend.id.unwrap(), &m_friend.profile.id, &m_friend.identity)
+            .unwrap();
+
+        let s_video = db.add_subtitle(&make_subtitle("Movie dialogue line")).unwrap();
+        db.set_subtitle_scene_context(s_video.id.unwrap(), Some("Cinema World"), Some(&members_json))
+            .unwrap();
+        db.attach_subtitle_speaker_profile(s_video.id.unwrap(), &m_video.profile.id, &m_video.identity)
+            .unwrap();
+
+        // Save encrypted audio and verify disk bytes are NOT plaintext WAV while read_wav_pcm_f32 decrypts cleanly
+        let enc_rel = save_utterance_wav(&rec_dir, &conv_id, s_video.id.unwrap(), &vec![0.15; 800], 16_000)
+            .unwrap();
+        assert!(enc_rel.ends_with(".vrcsa"));
+        let disk_bytes = std::fs::read(rec_dir.join(&enc_rel)).unwrap();
+        assert_ne!(&disk_bytes[0..4], b"RIFF");
+        let (pcm, sr) = read_wav_pcm_f32(&rec_dir.join(&enc_rel)).unwrap();
+        assert_eq!(sr, 16_000);
+        assert_eq!(pcm.len(), 800);
+
+        // 3) Historical picker context (even AFTER leaving world -> empty live_members!):
+        //    Elimination puts unmatched players (Hana [friend], Ken) BEFORE already-matched Mika!
+        let ctx = db
+            .subtitle_picker_context(s_video.id.unwrap(), &[], None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ctx.saved_profiles.len(), 1);
+        assert_eq!(ctx.session_members.len(), 3);
+        assert_eq!(ctx.session_members[0].display_name, "Hana");
+        assert!(ctx.session_members[0].is_friend);
+        assert!(!ctx.session_members[0].already_matched);
+        assert_eq!(ctx.session_members[1].display_name, "Ken");
+        assert!(!ctx.session_members[1].already_matched);
+        assert_eq!(ctx.session_members[2].display_name, "Mika");
+        assert!(ctx.session_members[2].already_matched);
+
+        // 4) Mark video subtitle as blacklisted -> strips speaker, marks passerby as ignored_world,
+        //    and next utterance with same voice PERMANENTLY resolves as blacklisted even in another world!
+        let mark = db.mark_subtitle_as_world(s_video.id.unwrap(), true).unwrap();
+        assert_eq!(mark.affected_subtitle_ids, vec![s_video.id.unwrap()]);
+        assert_eq!(mark.ignored_profile_id.as_deref(), Some(m_video.profile.id.as_str()));
+        let sub_after = db.subtitle(s_video.id.unwrap()).unwrap().unwrap();
+        assert_eq!(sub_after.source, "world");
+
+        let next_video = db
+            .match_or_enroll_speaker_with_context(
+                Some(&video_emb),
+                None,
+                None,
+                false,
+                Some("Another World"),
+                &[],
+                &[],
+                Some(2.0),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(next_video.matched_by, "ignored_world");
+        assert_eq!(next_video.identity.id, crate::mod_ext::pipeline::BLACKLISTED_SPEAKER_ID);
     }
 }

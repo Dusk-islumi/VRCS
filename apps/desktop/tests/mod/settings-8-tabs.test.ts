@@ -631,6 +631,45 @@ test("ModSettingsPanel renders exact 8 tabs, preserves Vision label, handles abo
   );
   assert.ok(fallbackLearning.html.includes('id="settings-panel-system"'));
   renderer.unmount();
+
+  // 6. Configure Models shortcut: Translation opens API -> Model Assignments ("models"), Recognition opens API -> Providers ("providers")
+  const translationView = renderer.mount(
+    React.createElement(mod.ModSettingsPanel, makePanelProps({ initialCategory: "translation" })),
+  );
+  const translationConfigureBtn = translationView.elements.find(
+    (el) => el.type === "button" && JSON.stringify(el.props.children).includes("配置模型"),
+  );
+  assert.ok(translationConfigureBtn, "Translation section should render 配置模型 button");
+  (translationConfigureBtn.props.onClick as () => void)();
+  const afterTranslationConfigure = renderer.rerender();
+  const translationSubTabs = afterTranslationConfigure.elements.filter(
+    (el) => el.type === "button" && typeof el.props["data-api-subtab"] === "string",
+  );
+  assert.equal(
+    translationSubTabs.find((el) => el.props["data-api-subtab"] === "models")?.props["aria-pressed"],
+    true,
+    "Translation 配置模型 must navigate to API -> 模型分配 (first tab)",
+  );
+  renderer.unmount();
+
+  const recognitionView = renderer.mount(
+    React.createElement(mod.ModSettingsPanel, makePanelProps({ initialCategory: "recognition" })),
+  );
+  const recognitionConfigureBtn = recognitionView.elements.find(
+    (el) => el.type === "button" && JSON.stringify(el.props.children).includes("配置模型"),
+  );
+  assert.ok(recognitionConfigureBtn, "Recognition section should render 配置模型 button");
+  (recognitionConfigureBtn.props.onClick as () => void)();
+  const afterRecognitionConfigure = renderer.rerender();
+  const recognitionSubTabs = afterRecognitionConfigure.elements.filter(
+    (el) => el.type === "button" && typeof el.props["data-api-subtab"] === "string",
+  );
+  assert.equal(
+    recognitionSubTabs.find((el) => el.props["data-api-subtab"] === "providers")?.props["aria-pressed"],
+    true,
+    "Recognition 配置模型 must navigate to API -> 提供商",
+  );
+  renderer.unmount();
 });
 
 test("Sidebar shows Glossary entry in both expanded and collapsed modes when enabled, and GlossaryWorkspace toggles switches through settings save", async (t) => {

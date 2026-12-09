@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  AudioLines,
   Check,
-  Download,
-  LoaderCircle,
   RefreshCw,
+  ShieldCheck,
+  Star,
+  Tv,
   UserPlus,
+  Users,
   Waves,
   X,
 } from "lucide-react";
@@ -16,15 +17,15 @@ import {
   getCachedModSettings,
   publishModSettings,
   subscribeModSettings,
-  updateModSettings,
 } from "../conversations/mod-settings-store";
 import {
   speakersApi,
   type ConversationAudioSpeaker,
   type ConversationAudioSummary,
-  type SceneMember,
+  type SessionMemberCandidate,
   type SpeakerProfileSummary,
   type SpeakerSettings,
+  type SpeakerTierCounts,
 } from "./api";
 
 export function LiveConversationAudioControl({
@@ -38,11 +39,10 @@ export function LiveConversationAudioControl({
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [summary, setSummary] = useState<ConversationAudioSummary | null>(null);
-  const [profiles, setProfiles] = useState<SpeakerProfileSummary[]>([]);
-  const [roomMembers, setRoomMembers] = useState<SceneMember[]>([]);
+  const [savedProfiles, setSavedProfiles] = useState<SpeakerProfileSummary[]>([]);
+  const [tierCounts, setTierCounts] = useState<SpeakerTierCounts>({ saved: 0, passerby: 0, ignored_world: 0 });
+  const [sessionMembers, setSessionMembers] = useState<SessionMemberCandidate[]>([]);
   const [settings, setSettings] = useState<SpeakerSettings | null>(() => getCachedModSettings());
-  const [checkedKeys, setCheckedKeys] = useState<Set<string>>(new Set());
-  const [exportingMode, setExportingMode] = useState<"whole" | "selected" | null>(null);
   const [syncingKey, setSyncingKey] = useState<string | null>(null);
   const [creatingForKey, setCreatingForKey] = useState<string | null>(null);
   const [newSpeakerName, setNewSpeakerName] = useState("");
@@ -56,25 +56,19 @@ export function LiveConversationAudioControl({
     }
     setLoading(true);
     try {
-      const [audioSummary, speakerList] = await Promise.all([
+      const [audioSummary, speakerList, membersResp] = await Promise.all([
         speakersApi.conversationAudioSummary(conversationId),
-        speakersApi.list(),
+        speakersApi.list(undefined, "saved"),
+        speakersApi.conversationSessionMembers(conversationId),
       ]);
       setSummary(audioSummary);
-      setProfiles(speakerList.profiles ?? []);
-      setRoomMembers(
-        (speakerList.scene.members ?? []).filter((m) => !m.is_self && m.display_name.trim()),
-      );
+      setSavedProfiles(speakerList.profiles ?? []);
+      if (speakerList.counts) {
+        setTierCounts(speakerList.counts);
+      }
+      setSessionMembers(membersResp.members ?? []);
       setSettings(speakerList.settings);
       publishModSettings(speakerList.settings);
-      setCheckedKeys((prev) => {
-        const validKeys = new Set(audioSummary.speakers.map((s) => s.key));
-        const next = new Set<string>();
-        prev.forEach((k) => {
-          if (validKeys.has(k)) next.add(k);
-        });
-        return next;
-      });
     } catch (reason) {
       setFeedback({
         tone: "err",
@@ -99,7 +93,6 @@ export function LiveConversationAudioControl({
   }, [open, loadData]);
 
   useEffect(() => {
-    setCheckedKeys(new Set());
     setCreatingForKey(null);
     setNewSpeakerName("");
     setFeedback(null);
@@ -114,89 +107,20 @@ export function LiveConversationAudioControl({
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [open]);
 
-  const toggleKey = (key: string) => {
-    setCheckedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
   const speakerLabel = (sp: ConversationAudioSpeaker) => {
     if (sp.key === "microphone") return t("liveAudio.selfMic");
     if (sp.key === "unassigned") return t("liveAudio.unassigned");
     return sp.display_name;
   };
 
-  const selectedSpeakers = useMemo(
-    () => (summary?.speakers ?? []).filter((s) => checkedKeys.has(s.key)),
-    [summary, checkedKeys],
+  const unmatchedMembers = useMemo(
+    () => sessionMembers.filter((m) => !m.already_matched),
+    [sessionMembers],
   );
-  const selectedClipCount = useMemo(
-    () => selectedSpeakers.reduce((acc, s) => acc + s.clip_count, 0),
-    [selectedSpeakers],
+  const matchedMembers = useMemo(
+    () => sessionMembers.filter((m) => m.already_matched),
+    [sessionMembers],
   );
-  const profilesWithVp = useMemo(
-    () => profiles.filter((p) => p.has_voiceprint).length,
-    [profiles],
-  );
-
-  const handleEnableRecordings = async () => {
-    try {
-      const updated = await updateModSettings({ save_audio_recordings: true });
-      setSettings(updated);
-    } catch (reason) {
-      setFeedback({
-        tone: "err",
-        text: reason instanceof Error ? reason.message : String(reason),
-      });
-    }
-  };
-
-  const handleExportWhole = async () => {
-    if (!conversationId || !summary || summary.total_clips === 0) return;
-    setExportingMode("whole");
-    setFeedback(null);
-    try {
-      await speakersApi.downloadConversationAudio(conversationId);
-      setFeedback({ tone: "ok", text: t("liveAudio.exportedWhole") });
-    } catch (reason) {
-      setFeedback({
-        tone: "err",
-        text: reason instanceof Error ? reason.message : String(reason),
-      });
-    } finally {
-      setExportingMode(null);
-    }
-  };
-
-  const handleExportSelected = async () => {
-    if (!conversationId || selectedSpeakers.length === 0 || selectedClipCount === 0) return;
-    setExportingMode("selected");
-    setFeedback(null);
-    try {
-      const keys = selectedSpeakers.map((s) => s.key);
-      const label = selectedSpeakers.length === 1
-        ? `${speakerLabel(selectedSpeakers[0])}.wav`
-        : "selected_speakers.wav";
-      await speakersApi.downloadConversationAudio(conversationId, {
-        speakerIds: keys,
-        filename: label,
-      });
-      setFeedback({
-        tone: "ok",
-        text: t("liveAudio.exportedSelected", { count: selectedSpeakers.length }),
-      });
-    } catch (reason) {
-      setFeedback({
-        tone: "err",
-        text: reason instanceof Error ? reason.message : String(reason),
-      });
-    } finally {
-      setExportingMode(null);
-    }
-  };
 
   const handleSyncSpeaker = async (
     fromKey: string,
@@ -240,6 +164,46 @@ export function LiveConversationAudioControl({
     }
   };
 
+  const handlePromotePasserby = async (sp: ConversationAudioSpeaker) => {
+    if (!sp.profile_id) return;
+    setSyncingKey(sp.key);
+    setFeedback(null);
+    try {
+      await speakersApi.update(sp.profile_id, { tier: "saved" });
+      await loadData();
+      setFeedback({ tone: "ok", text: t("speakers.promotedToSaved") });
+    } catch (reason) {
+      setFeedback({
+        tone: "err",
+        text: reason instanceof Error ? reason.message : String(reason),
+      });
+    } finally {
+      setSyncingKey(null);
+    }
+  };
+
+  const handleMarkAsWorld = async (sp: ConversationAudioSpeaker) => {
+    if (!conversationId) return;
+    setSyncingKey(sp.key);
+    setFeedback(null);
+    try {
+      const res = await speakersApi.markConversationSpeakerWorld(conversationId, sp.key);
+      if (res.speaker) {
+        publishSpeakerIdentity(res.speaker);
+      }
+      await loadData();
+      onConversationUpdated?.();
+      setFeedback({ tone: "ok", text: t("speakers.markedAsWorldNotice") });
+    } catch (reason) {
+      setFeedback({
+        tone: "err",
+        text: reason instanceof Error ? reason.message : String(reason),
+      });
+    } finally {
+      setSyncingKey(null);
+    }
+  };
+
   const handleSelectTarget = (sp: ConversationAudioSpeaker, value: string) => {
     if (!value) return;
     if (value === "__new__") {
@@ -249,21 +213,28 @@ export function LiveConversationAudioControl({
     }
     if (value.startsWith("profile:")) {
       const pid = value.slice("profile:".length);
-      const target = profiles.find((p) => p.id === pid);
+      const target = savedProfiles.find((p) => p.id === pid);
       void handleSyncSpeaker(sp.key, { to_profile_id: pid }, target?.display_name ?? pid);
       return;
     }
-    if (value.startsWith("vrcx:")) {
-      const idx = Number(value.slice("vrcx:".length));
-      const member = roomMembers[idx];
+    if (value.startsWith("member:")) {
+      const idx = Number(value.slice("member:".length));
+      const member = sessionMembers[idx];
       if (!member) return;
       void handleSyncSpeaker(
         sp.key,
-        { vrchat_user_id: member.user_id ?? undefined, display_name: member.display_name },
+        {
+          ...(member.matched_profile_id ? { to_profile_id: member.matched_profile_id } : {}),
+          vrchat_user_id: member.user_id ?? undefined,
+          display_name: member.display_name,
+        },
         member.display_name,
       );
     }
   };
+
+  const retentionDays = settings?.audio_retention_days ?? 3;
+  const otherSpeakersCount = (summary?.speakers ?? []).filter((s) => !s.is_self).length;
 
   return (
     <div className="game-ocr-popover-wrap" ref={wrapRef}>
@@ -274,10 +245,10 @@ export function LiveConversationAudioControl({
         disabled={!conversationId}
         onClick={() => setOpen((v) => !v)}
       >
-        <AudioLines size={13} />
+        <Users size={13} />
         <span>
           {t("liveAudio.pill")}
-          {summary && summary.total_clips > 0 ? ` · ${summary.total_clips}` : ""}
+          {otherSpeakersCount > 0 ? ` · ${otherSpeakersCount}` : ""}
         </span>
       </button>
 
@@ -314,62 +285,24 @@ export function LiveConversationAudioControl({
 
           <p className="game-ocr-popover-desc">{t("liveAudio.desc")}</p>
 
-          {settings && !settings.save_audio_recordings && (
-            <div className="live-audio-warn">
-              <span>{t("liveAudio.recordingOffHint")}</span>
-              <button
-                type="button"
-                className="primary-button"
-                onClick={() => void handleEnableRecordings()}
-              >
-                {t("liveAudio.enableRecording")}
-              </button>
-            </div>
-          )}
-
           <div className="live-audio-summary-bar">
             <span className="live-audio-summary-text">
-              {t("liveAudio.clipSummary", {
-                clips: summary?.total_clips ?? 0,
-                speakers: summary?.speakers.length ?? 0,
-              })}
+              <ShieldCheck size={13} aria-hidden="true" />{" "}
+              {retentionDays > 0
+                ? t("liveAudio.privacyRetentionBadge", { days: retentionDays })
+                : t("liveAudio.privacyNoAudioBadge")}
             </span>
-            <button
-              type="button"
-              className="primary-button"
-              disabled={!summary || summary.total_clips === 0 || exportingMode !== null}
-              onClick={() => void handleExportWhole()}
-            >
-              {exportingMode === "whole" ? (
-                <LoaderCircle size={13} className="spinning" />
-              ) : (
-                <Download size={13} />
-              )}
-              {exportingMode === "whole" ? t("liveAudio.exporting") : t("liveAudio.exportWhole")}
-            </button>
           </div>
 
           <div className="live-audio-speakers-head">
             <span>{t("liveAudio.speakersHeading")}</span>
-            {summary && summary.speakers.length > 0 && (
-              <div className="live-audio-bulk-links">
-                <button
-                  type="button"
-                  className="live-audio-link-btn"
-                  onClick={() =>
-                    setCheckedKeys(new Set(summary.speakers.filter((s) => s.clip_count > 0).map((s) => s.key)))
-                  }
-                >
-                  {t("liveAudio.selectAll")}
-                </button>
-                <button
-                  type="button"
-                  className="live-audio-link-btn"
-                  onClick={() => setCheckedKeys(new Set())}
-                >
-                  {t("liveAudio.clearAll")}
-                </button>
-              </div>
+            {summary && (
+              <span>
+                {t("liveAudio.clipSummary", {
+                  clips: summary.total_clips,
+                  speakers: summary.speakers.length,
+                })}
+              </span>
             )}
           </div>
 
@@ -378,25 +311,25 @@ export function LiveConversationAudioControl({
               <div className="speaker-quick-empty">{t("liveAudio.noSpeakers")}</div>
             ) : (
               summary.speakers.map((sp) => {
-                const checked = checkedKeys.has(sp.key);
                 const syncing = syncingKey === sp.key;
-                const assignableProfiles = profiles.filter((p) => p.id !== sp.profile_id);
+                const assignableProfiles = savedProfiles.filter((p) => p.id !== sp.profile_id);
+                const isPasserby = !sp.is_self && sp.tier === "passerby";
                 return (
                   <div key={sp.key} className="live-audio-speaker-card">
                     <div className="live-audio-speaker-row">
-                      <label className="live-audio-speaker-check">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={sp.clip_count === 0}
-                          onChange={() => toggleKey(sp.key)}
-                        />
+                      <div className="live-audio-speaker-check">
                         <span className="speaker-quick-dot" style={{ background: sp.color }} />
                         <span className="live-audio-speaker-info">
-                          <span className="live-audio-speaker-name">{speakerLabel(sp)}</span>
+                          <span className="live-audio-speaker-name">
+                            {speakerLabel(sp)}
+                            {!sp.is_self && sp.tier === "saved" && (
+                              <span className="speaker-tier-pill saved">{t("speakers.tierSavedShort")}</span>
+                            )}
+                            {isPasserby && (
+                              <span className="speaker-tier-pill passerby">{t("speakers.tierPasserbyShort")}</span>
+                            )}
+                          </span>
                           <span className="live-audio-speaker-meta">
-                            {t("liveAudio.clipCount", { count: sp.clip_count })}
-                            {" · "}
                             {t("speakers.utteranceCount", { count: sp.utterance_count })}
                             {!sp.is_self && (
                               <span
@@ -409,46 +342,87 @@ export function LiveConversationAudioControl({
                             )}
                           </span>
                         </span>
-                      </label>
+                      </div>
 
                       {!sp.is_self && (
-                        <select
-                          className="timeline-reassign live-audio-sync-select"
-                          value=""
-                          disabled={syncing}
-                          aria-label={t("liveAudio.syncToLibrary")}
-                          onChange={(e) => {
-                            handleSelectTarget(sp, e.target.value);
-                            e.currentTarget.value = "";
-                          }}
-                        >
-                          <option value="">
-                            {syncing ? t("common.loading") : t("liveAudio.syncToLibrary")}
-                          </option>
-                          {roomMembers.length > 0 && (
-                            <optgroup label={t("gameOcr.quickSpeakerRoomMembers")}>
-                              {roomMembers.map((member, idx) => (
-                                <option
-                                  key={member.user_id || member.display_name}
-                                  value={`vrcx:${idx}`}
-                                >
-                                  {member.display_name}
-                                </option>
-                              ))}
-                            </optgroup>
+                        <div className="live-audio-row-actions">
+                          {isPasserby && sp.profile_id && (
+                            <button
+                              type="button"
+                              className="secondary-button live-audio-icon-btn"
+                              disabled={syncing}
+                              title={t("speakers.promoteToSaved")}
+                              onClick={() => void handlePromotePasserby(sp)}
+                            >
+                              <Star size={12} />
+                            </button>
                           )}
-                          {assignableProfiles.length > 0 && (
-                            <optgroup label={t("gameOcr.quickSpeakerProfiles")}>
-                              {assignableProfiles.map((p) => (
-                                <option key={p.id} value={`profile:${p.id}`}>
-                                  {p.display_name}
-                                  {p.sample_count > 0 ? ` (${p.sample_count})` : ""}
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                          <option value="__new__">{t("liveAudio.createAndSyncOption")}</option>
-                        </select>
+                          <button
+                            type="button"
+                            className="secondary-button live-audio-icon-btn"
+                            disabled={syncing}
+                            title={t("speakers.markWorldAction")}
+                            onClick={() => void handleMarkAsWorld(sp)}
+                          >
+                            <Tv size={12} />
+                          </button>
+                          <select
+                            className="timeline-reassign live-audio-sync-select"
+                            value=""
+                            disabled={syncing}
+                            aria-label={t("liveAudio.syncToLibrary")}
+                            onChange={(e) => {
+                              handleSelectTarget(sp, e.target.value);
+                              e.currentTarget.value = "";
+                            }}
+                          >
+                            <option value="">
+                              {syncing ? t("common.loading") : t("liveAudio.syncToLibrary")}
+                            </option>
+                            {unmatchedMembers.length > 0 && (
+                              <optgroup label={t("speakers.pickerUnmatchedSessionMembers")}>
+                                {unmatchedMembers.map((member) => {
+                                  const idx = sessionMembers.indexOf(member);
+                                  return (
+                                    <option
+                                      key={`u:${member.user_id || member.display_name}`}
+                                      value={`member:${idx}`}
+                                    >
+                                      {member.display_name}
+                                      {member.is_friend ? ` (${t("speakers.friendBadge")})` : ""}
+                                    </option>
+                                  );
+                                })}
+                              </optgroup>
+                            )}
+                            {matchedMembers.length > 0 && (
+                              <optgroup label={t("speakers.pickerMatchedSessionMembers")}>
+                                {matchedMembers.map((member) => {
+                                  const idx = sessionMembers.indexOf(member);
+                                  return (
+                                    <option
+                                      key={`m:${member.user_id || member.display_name}`}
+                                      value={`member:${idx}`}
+                                    >
+                                      {member.display_name}
+                                    </option>
+                                  );
+                                })}
+                              </optgroup>
+                            )}
+                            {assignableProfiles.length > 0 && (
+                              <optgroup label={t("speakers.pickerSavedLibrary")}>
+                                {assignableProfiles.map((p) => (
+                                  <option key={p.id} value={`profile:${p.id}`}>
+                                    {p.display_name}
+                                    {p.sample_count > 0 ? ` (${p.sample_count})` : ""}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            <option value="__new__">{t("liveAudio.createAndSyncOption")}</option>
+                          </select>
+                        </div>
                       )}
                     </div>
 
@@ -498,28 +472,10 @@ export function LiveConversationAudioControl({
           </div>
 
           <div className="live-audio-footer">
-            <button
-              type="button"
-              className="secondary-button live-audio-export-selected-btn"
-              disabled={selectedSpeakers.length === 0 || selectedClipCount === 0 || exportingMode !== null}
-              onClick={() => void handleExportSelected()}
-            >
-              {exportingMode === "selected" ? (
-                <LoaderCircle size={13} className="spinning" />
-              ) : (
-                <Download size={13} />
-              )}
-              {exportingMode === "selected"
-                ? t("liveAudio.exporting")
-                : t("liveAudio.exportSelected", {
-                    count: selectedSpeakers.length,
-                    clips: selectedClipCount,
-                  })}
-            </button>
             <div className="live-audio-library-status">
-              {t("liveAudio.libraryStatus", {
-                total: profiles.length,
-                withVp: profilesWithVp,
+              {t("liveAudio.libraryTierStatus", {
+                saved: tierCounts.saved,
+                passerby: tierCounts.passerby,
               })}
             </div>
           </div>

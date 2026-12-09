@@ -14,7 +14,6 @@ import { useSettingsDraft, type SettingsSaveHandler } from "../../settings/hooks
 import { applyModelDefaults } from "../../settings/model-selection";
 import type { ApiSettingsTab } from "../../settings/sections/ApiSettingsSection";
 import { CaptureSettingsSection } from "../../settings/sections/CaptureSettingsSection";
-import { ConnectionSettingsSection } from "../../settings/sections/ConnectionSettingsSection";
 import { OcrSettingsSection } from "../../settings/sections/OcrSettingsSection";
 import { RecognitionSettingsSection } from "../../settings/sections/RecognitionSettingsSection";
 import { TranslationSettingsSection } from "../../settings/sections/TranslationSettingsSection";
@@ -30,6 +29,7 @@ import {
   type ModApiSettingsTab,
   type ModProvidersFocus,
 } from "./ModApiAndModelsSection";
+import { ModConnectionsSection } from "./ModConnectionsSection";
 import { ModSettingsTabBar } from "./ModSettingsTabBar";
 import { ModSystemSettingsSection } from "./ModSystemSettingsSection";
 import {
@@ -247,6 +247,11 @@ export function ModSettingsPanel({
     removeQwenModel: asr.removeQwenModel,
   };
 
+  const openProviders = () => {
+    setApiTab("providers");
+    setProvidersFocus(null);
+    setRequestedCategory("api");
+  };
   const openLocalModels = () => {
     setApiTab("providers");
     setProvidersFocus("local");
@@ -342,6 +347,7 @@ export function ModSettingsPanel({
           models={recognitionModels}
           actions={recognitionActions}
           onManageLocalModels={openLocalModels}
+          onConfigureModels={openProviders}
         />
       )}
 
@@ -351,6 +357,7 @@ export function ModSettingsPanel({
           apiProfiles={apiProfileCatalog.profiles}
           applySettings={applySettings}
           onOpenModelAssignments={openModelAssignments}
+          onConfigureModels={openModelAssignments}
         />
       )}
 
@@ -374,7 +381,7 @@ export function ModSettingsPanel({
       )}
 
       {activeCategory === "connections" && (
-        <ConnectionSettingsSection
+        <ModConnectionsSection
           features={settings.features}
           draft={draft}
           health={health}

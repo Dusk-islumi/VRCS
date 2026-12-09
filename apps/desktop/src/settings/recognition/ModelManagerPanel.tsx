@@ -123,14 +123,11 @@ export function ModelManagerPanel({
             const busy = model.status === "downloading" || model.status === "verifying";
             const selectedModel = model.id === qwen.selectedId;
             const meta = QWEN_ASR_MODEL_META[model.id];
-            return <article className={`model-row model-status-${model.status}`} key={model.id}>
+            return <article className={`model-row model-status-${model.status}${selectedModel ? " is-in-use" : ""}`} key={model.id}>
               <div className="model-row-body">
                 <div className="model-row-title">
                   <strong>{managedQwenModelLabel(model.id)}</strong>
                   {selectedModel && <span className="model-active-chip">{t("settings.recognition.inUse")}</span>}
-                  {!selectedModel && model.status === "installed" && (
-                    <span className="model-active-chip">{t("settings.recognition.qwenStatus.installed")}</span>
-                  )}
                   <span className="model-size">{formatBytes(model.total_bytes, locale)}</span>
                 </div>
                 {meta && <ModelCapabilityBadges tags={meta.tags} ratings={meta.ratings} />}

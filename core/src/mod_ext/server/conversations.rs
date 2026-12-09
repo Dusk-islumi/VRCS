@@ -16,7 +16,7 @@ use crate::mod_ext::db::conversations::{
     ConversationSummaryRecord, ManualConversationOutcome, SegmentsPrepareOutcome,
     SummaryPrepareOutcome, VrchatRoomSyncOutcome,
 };
-use crate::mod_ext::db::subtitles::{AUDIO_RETENTION_DAYS, AudioKeepError};
+use crate::mod_ext::db::subtitles::AudioKeepError;
 use crate::mod_ext::room_format::detect_current_vrchat_room;
 use crate::mod_ext::segments;
 use crate::mod_ext::summary;
@@ -411,15 +411,19 @@ pub(super) async fn audio_retention(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     validate_conversation_id(&id)?;
-    let clips = state
+    let (clips, retention_days) = state
         .content
-        .db_read_call(move |db| db.conversation_audio_retention(&id))
+        .db_read_call(move |db| {
+            let retention_days = db.speaker_settings()?.audio_retention_days;
+            let clips = db.conversation_audio_retention(&id)?;
+            Ok((clips, retention_days))
+        })
         .await
-        .map_err(|error| api_domain_error(error, "mod.audio_retention_failed"))?
-        .ok_or_else(conversation_not_found)?;
+        .map_err(|error| api_domain_error(error, "mod.audio_retention_failed"))?;
+    let clips = clips.ok_or_else(conversation_not_found)?;
 
     Ok(Json(json!({
-        "retention_days": AUDIO_RETENTION_DAYS,
+        "retention_days": retention_days,
         "clips": clips,
     })))
 }
@@ -1233,7 +1237,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(ret_before["retention_days"], 7);
+        assert_eq!(ret_before["retention_days"], 3);
         assert_eq!(
             ret_before["clips"][sub1_id.to_string()],
             json!({ "has_audio": true, "kept": false })

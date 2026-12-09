@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { ChevronDown, LoaderCircle } from "lucide-react";
 
 import { useHealthSelector } from "../core-client/health-store";
+import { settingsHealthKey } from "../core-client/useCoreRuntime";
 import type { Health } from "../core-client/types";
 import { ALIBABA_FREE_TIER_ERROR, AlibabaQuotaHelp } from "../providers/AlibabaQuotaHelp";
 
@@ -81,16 +82,6 @@ function preloadPage(page: Page) {
   if (page === "learning") void loadLearningWorkspace().catch(() => undefined);
   if (page === "settings") void loadSettingsPanel().catch(() => undefined);
   preloadModPage(page);
-}
-
-function settingsHealthKey(health: Health | null): string | null {
-  if (!health) return null;
-  return JSON.stringify({
-    ...health,
-    network_players: undefined,
-    player_audio: health.player_audio ? { ...health.player_audio, players: undefined } : undefined,
-    network_capture: health.network_capture ? { ...health.network_capture, players: undefined } : undefined,
-  });
 }
 
 function isSettingsHealthEqual(previous: Health | null, next: Health | null): boolean {
@@ -436,8 +427,8 @@ export function DesktopShell({
               feedback={chatbox.feedback}
               translationStale={chatbox.translationStale}
               settingsReady={settings.value !== null}
-              oscEnabled={settings.value?.osc.enabled ?? false}
-              unitextEnabled={settings.value?.unitext?.enabled ?? false}
+              oscEnabled={chatbox.manualOscEnabled}
+              unitextEnabled={chatbox.manualUnitextEnabled}
               messageFormat={settings.value?.osc.message_format}
               customFormat={settings.value?.osc.custom_format ?? null}
               languageCodes={providers.translationLanguageCodes}

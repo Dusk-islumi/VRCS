@@ -53,6 +53,14 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
             "/api/speakers/consolidate",
             post(speakers::consolidate_speakers),
         )
+        .route(
+            "/api/speakers/passerby/clear",
+            post(speakers::clear_passerby_speakers),
+        )
+        .route(
+            "/api/speakers/audio/purge",
+            post(speakers::purge_cached_audio),
+        )
         .route("/api/speakers/worlds", get(speakers::list_worlds))
         .route(
             "/api/speakers/worlds/timeline",
@@ -63,8 +71,16 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
             post(speakers::identify_test).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
         .route(
+            "/api/speakers/subtitles/{subtitle_id}/picker-context",
+            get(speakers::subtitle_picker_context),
+        )
+        .route(
             "/api/speakers/subtitles/{subtitle_id}/assign",
             post(speakers::assign_subtitle),
+        )
+        .route(
+            "/api/speakers/subtitles/{subtitle_id}/mark-world",
+            post(speakers::mark_subtitle_world),
         )
         .route(
             "/api/speakers/subtitles/{subtitle_id}/audio",
@@ -75,12 +91,16 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
             get(speakers::conversation_audio_summary),
         )
         .route(
-            "/api/speakers/conversations/{conversation_id}/audio/export",
-            get(speakers::export_conversation_audio),
+            "/api/speakers/conversations/{conversation_id}/members",
+            get(speakers::conversation_session_members),
         )
         .route(
             "/api/speakers/conversations/{conversation_id}/reassign",
             post(speakers::reassign_conversation_speaker),
+        )
+        .route(
+            "/api/speakers/conversations/{conversation_id}/mark-world",
+            post(speakers::mark_conversation_speaker_world),
         )
         .route("/api/game-ocr/status", get(game_ocr::status))
         .route("/api/game-ocr/config", put(game_ocr::update_config))
@@ -102,10 +122,6 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .route(
             "/api/speakers/{id}/timeline",
             get(speakers::speaker_timeline),
-        )
-        .route(
-            "/api/speakers/{id}/audio/export",
-            get(speakers::export_speaker_audio),
         )
         .route(
             "/api/mod/conversations/meta",

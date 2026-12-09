@@ -60,6 +60,8 @@ pub struct VrcxMemberContext {
     pub user_id: String,
     pub display_name: String,
     pub is_self: bool,
+    #[serde(default)]
+    pub is_friend: bool,
     pub languages: Vec<String>,
 }
 
@@ -83,6 +85,8 @@ struct WireMember {
     display_name: String,
     #[serde(default)]
     is_self: bool,
+    #[serde(default)]
+    is_friend: bool,
     #[serde(default)]
     languages: Vec<String>,
 }
@@ -153,6 +157,24 @@ impl VrcxIntegration {
 
     pub(crate) fn room_snapshot(&self) -> Option<VrcxRoomContext> {
         self.shared.room.read().expect("VRCX room lock").clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_friend_user_id(&self, user_id: &str) -> bool {
+        let trimmed = user_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.shared
+            .room
+            .read()
+            .expect("VRCX room lock")
+            .as_ref()
+            .is_some_and(|room| {
+                room.members
+                    .iter()
+                    .any(|m| m.is_friend && m.user_id.eq_ignore_ascii_case(trimmed))
+            })
     }
 
     pub(crate) fn subscribe_world(&self) -> watch::Receiver<(Option<String>, Option<String>)> {
@@ -467,23 +489,35 @@ fn parse_room_snapshot(value: &Value) -> Result<Option<VrcxRoomContext>, String>
 }
 
 fn update_joined(shared: &Arc<Shared>, value: &Value, app_version: &str, protocol: u32) {
-    let Some(raw_member) = value.get("member").cloned() else {
-        return;
-    };
-    let member: WireMember = match serde_json::from_value(raw_member) {
-        Ok(member) => member,
-        Err(error) => {
-            tracing::warn!(%error, "Ignoring malformed VRCX joined member payload");
-            return;
+    let mut joined: Vec<VrcxMemberContext> = Vec::new();
+    if let Some(raw_members) = value.get("members").and_then(Value::as_array) {
+        for raw_member in raw_members {
+            match serde_json::from_value::<WireMember>(raw_member.clone()) {
+                Ok(member) => joined.push(VrcxMemberContext::from(member)),
+                Err(error) => {
+                    tracing::warn!(%error, "Ignoring malformed VRCX joined member entry");
+                }
+            }
         }
-    };
-    let member = VrcxMemberContext::from(member);
+    } else if let Some(raw_member) = value.get("member").cloned() {
+        match serde_json::from_value::<WireMember>(raw_member) {
+            Ok(member) => joined.push(VrcxMemberContext::from(member)),
+            Err(error) => {
+                tracing::warn!(%error, "Ignoring malformed VRCX joined member payload");
+            }
+        }
+    }
+    if joined.is_empty() {
+        return;
+    }
     let snapshot = {
         let mut guard = shared.room.write().expect("VRCX room lock");
         let Some(room) = guard.as_mut() else { return };
-        room.members
-            .retain(|existing| existing.user_id != member.user_id);
-        room.members.push(member);
+        for member in joined {
+            room.members
+                .retain(|existing| existing.user_id != member.user_id);
+            room.members.push(member);
+        }
         room.clone()
     };
     set_shared_status(
@@ -493,13 +527,20 @@ fn update_joined(shared: &Arc<Shared>, value: &Value, app_version: &str, protoco
 }
 
 fn update_left(shared: &Arc<Shared>, value: &Value, app_version: &str, protocol: u32) {
-    let Some(user_id) = value.get("userId").and_then(Value::as_str) else {
+    let mut left_ids: Vec<&str> = Vec::new();
+    if let Some(raw_ids) = value.get("userIds").and_then(Value::as_array) {
+        left_ids.extend(raw_ids.iter().filter_map(Value::as_str));
+    } else if let Some(user_id) = value.get("userId").and_then(Value::as_str) {
+        left_ids.push(user_id);
+    }
+    if left_ids.is_empty() {
         return;
-    };
+    }
     let snapshot = {
         let mut guard = shared.room.write().expect("VRCX room lock");
         let Some(room) = guard.as_mut() else { return };
-        room.members.retain(|member| member.user_id != user_id);
+        room.members
+            .retain(|member| !left_ids.iter().any(|uid| *uid == member.user_id));
         room.clone()
     };
     set_shared_status(
@@ -619,6 +660,7 @@ impl From<WireMember> for VrcxMemberContext {
             user_id: member.user_id,
             display_name: member.display_name,
             is_self: member.is_self,
+            is_friend: member.is_friend,
             languages: member.languages,
         }
     }
@@ -637,12 +679,14 @@ mod tests {
                     user_id: "usr-1".into(),
                     display_name: "Alice".into(),
                     is_self: true,
+                    is_friend: false,
                     languages: vec!["en".into(), "ja".into()],
                 },
                 VrcxMemberContext {
                     user_id: "usr-2".into(),
                     display_name: "Bob".into(),
                     is_self: false,
+                    is_friend: true,
                     languages: Vec::new(),
                 },
             ],
@@ -746,5 +790,55 @@ mod tests {
         assert_eq!(room.world_name, "World");
         assert_eq!(room.location, "private location");
         assert_eq!(room.members[0].display_name, "Alice");
+        assert!(!room.members[0].is_friend);
+    }
+
+    #[test]
+    fn parses_is_friend_and_batch_joined_left_messages() {
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let integration = VrcxIntegration::new(shutdown_rx);
+        let snapshot_msg = json!({
+            "type": "room.snapshot",
+            "room": {
+                "worldName": "Cozy Hub",
+                "location": "wrld_1:123~friends(usr_self)",
+                "members": [
+                    { "userId": "usr_self", "displayName": "Me", "isSelf": true, "isFriend": false },
+                    { "userId": "usr_friend", "displayName": "Mika", "isSelf": false, "isFriend": true }
+                ]
+            }
+        });
+        let parsed = parse_room_snapshot(&snapshot_msg).unwrap().unwrap();
+        assert!(parsed.members[1].is_friend);
+        *integration.shared.room.write().unwrap() = Some(parsed);
+        assert!(integration.is_friend_user_id("USR_FRIEND"));
+        assert!(!integration.is_friend_user_id("usr_self"));
+
+        // VRCX-0 official wire shape sends `members: [...]` on room.joined and `userIds: [...]` on room.left
+        update_joined(
+            &integration.shared,
+            &json!({
+                "type": "room.joined",
+                "members": [
+                    { "userId": "usr_stranger", "displayName": "Ken", "isSelf": false, "isFriend": false },
+                    { "userId": "usr_friend2", "displayName": "Hana", "isSelf": false, "isFriend": true }
+                ]
+            }),
+            "0.2.0",
+            1,
+        );
+        assert!(integration.is_friend_user_id("usr_friend2"));
+        assert!(!integration.is_friend_user_id("usr_stranger"));
+        assert_eq!(integration.room_snapshot().unwrap().members.len(), 4);
+
+        update_left(
+            &integration.shared,
+            &json!({ "type": "room.left", "userIds": ["usr_stranger"] }),
+            "0.2.0",
+            1,
+        );
+        let remaining = integration.room_snapshot().unwrap().members;
+        assert_eq!(remaining.len(), 3);
+        assert!(!remaining.iter().any(|m| m.user_id == "usr_stranger"));
     }
 }

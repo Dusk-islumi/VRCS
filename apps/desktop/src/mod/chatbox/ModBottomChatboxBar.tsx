@@ -107,7 +107,13 @@ export function ModBottomChatboxBar({
   const [disabledSendError, setDisabledSendError] = useState(false);
 
   const outputEnabled = oscEnabled || unitextEnabled;
-  const bothOutputsEnabled = oscEnabled && unitextEnabled;
+  const outputRouteLabel = oscEnabled && unitextEnabled
+    ? "Chatbox · UniText"
+    : oscEnabled
+      ? "Chatbox"
+      : unitextEnabled
+        ? "UniText"
+        : null;
   const collapsed = resolveChatboxBarCollapsed({
     storedCollapsed,
     settingsReady,
@@ -272,21 +278,15 @@ export function ModBottomChatboxBar({
         {detailsExpanded && (
           <div className="chatbox-details" id="mod-chatbox-details">
             <header className="chatbox-details-header">
-              <h2>{t("chatbox.detailsTitle")}</h2>
-              <div className="chatbox-details-controls">
-                {bothOutputsEnabled && (
-                  <SegmentedControl
-                    label={t("chatbox.outputTarget")}
-                    value={draft.output_target}
-                    disabled={controlsDisabled}
-                    options={[
-                      { value: "osc", label: t("chatbox.outputTargets.osc") },
-                      { value: "unitext", label: t("chatbox.outputTargets.unitext") },
-                      { value: "both", label: t("chatbox.outputTargets.both") },
-                    ]}
-                    onChange={(output_target) => update({ output_target })}
-                  />
+              <h2>
+                {t("chatbox.detailsTitle")}
+                {outputRouteLabel && (
+                  <span className="mod-chatbox-route-badge" data-chatbox-route-badge="true">
+                    {outputRouteLabel}
+                  </span>
                 )}
+              </h2>
+              <div className="chatbox-details-controls">
                 <SegmentedControl
                   label={t("chatbox.sendMode")}
                   value={draft.send_mode}

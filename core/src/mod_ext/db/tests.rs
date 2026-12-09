@@ -124,13 +124,19 @@ fn fresh_database_sets_upstream_latest_and_latest_mod_schema_version() {
     let db = Database::open(&path).unwrap();
 
     assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
-    assert_eq!(LATEST_MOD_SCHEMA_VERSION, 9);
+    assert_eq!(LATEST_MOD_SCHEMA_VERSION, 10);
     assert_eq!(
         current_mod_schema_version(db.conn()).unwrap(),
         Some(LATEST_MOD_SCHEMA_VERSION)
     );
     assert!(table_exists(db.conn(), "speaker_profiles"));
+    assert!(column_exists(db.conn(), "speaker_profiles", "tier"));
     assert!(table_exists(db.conn(), "speaker_settings"));
+    assert!(column_exists(
+        db.conn(),
+        "speaker_settings",
+        "audio_retention_days"
+    ));
     assert!(table_exists(db.conn(), "osc_relay_settings"));
     assert!(table_exists(db.conn(), "mod_conversation_meta"));
     assert!(column_exists(db.conn(), "subtitles", "speaker_profile_id"));
@@ -1444,7 +1450,10 @@ fn mod_v8_database_upgrades_to_v9_and_adds_missing_region_room_and_merge_columns
     for _ in 0..2 {
         let db = Database::open(&path).unwrap();
         assert_eq!(read_user_version(db.conn()), EXPECTED_UPSTREAM_SCHEMA_VERSION);
-        assert_eq!(current_mod_schema_version(db.conn()).unwrap(), Some(9));
+        assert_eq!(
+            current_mod_schema_version(db.conn()).unwrap(),
+            Some(LATEST_MOD_SCHEMA_VERSION)
+        );
         assert!(column_exists(db.conn(), "mod_conversation_worlds", "region"));
         assert!(column_exists(
             db.conn(),

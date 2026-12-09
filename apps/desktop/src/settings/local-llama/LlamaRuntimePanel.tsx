@@ -12,12 +12,14 @@ export function LlamaRuntimePanel({
   disabled,
   onDownload,
   onCancelDownload,
+  embedded = false,
 }: {
   runtime: QwenRuntimeStatus | null;
   locale: string;
   disabled: boolean;
   onDownload: () => Promise<void>;
   onCancelDownload: () => Promise<void>;
+  embedded?: boolean;
 }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
@@ -37,13 +39,18 @@ export function LlamaRuntimePanel({
   const updateAvailable = Boolean(installation?.update_available);
 
   return (
-    <section className="model-section" aria-labelledby="llama-runtime-heading">
-      <div className="section-heading">
-        <div>
-          <Box size={18} />
-          <h3 id="llama-runtime-heading">{t("settings.localLlama.runtimeSectionTitle")}</h3>
+    <section
+      className={`model-section${embedded ? " is-embedded" : ""}`}
+      aria-labelledby={embedded ? undefined : "llama-runtime-heading"}
+    >
+      {!embedded && (
+        <div className="section-heading">
+          <div>
+            <Box size={18} />
+            <h3 id="llama-runtime-heading">{t("settings.localLlama.runtimeSectionTitle")}</h3>
+          </div>
         </div>
-      </div>
+      )}
 
       {!runtime || !installation ? (
         <div className="model-list-pending" role="status">

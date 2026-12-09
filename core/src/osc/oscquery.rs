@@ -201,6 +201,65 @@ pub(crate) async fn connect_ws_and_listen(port: u16, paths: &[&str]) -> Result<O
     Ok(ws)
 }
 
+/// Result of a lightweight `GET /avatar/change?VALUE` OSCQuery probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AvatarChangeProbe {
+    /// Server is healthy and returned the current avatar ID (or empty/none while loading).
+    AvatarId(Option<String>),
+    /// Endpoint is not supported (e.g. 404/400/501 or unexpected JSON shape); fall back to `/avatar`.
+    Unsupported,
+    /// Network failure or 5xx response indicating the OSCQuery server is unavailable.
+    Unavailable(String),
+}
+
+/// Extracts the avatar ID string from a lightweight OSCQuery `/avatar/change?VALUE`
+/// (or `/avatar/change`) JSON response.
+pub(crate) fn parse_avatar_change_value(payload: &Value) -> Option<String> {
+    let val = if let Some(obj) = payload.as_object() {
+        let v = obj.get("VALUE")?;
+        v.as_array().and_then(|arr| arr.first()).unwrap_or(v)
+    } else if let Some(arr) = payload.as_array() {
+        arr.first()?
+    } else {
+        payload
+    };
+    val.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+pub(crate) async fn fetch_avatar_change_id(
+    client: &reqwest::Client,
+    port: u16,
+) -> AvatarChangeProbe {
+    let response = match client
+        .get(format!("http://127.0.0.1:{port}/avatar/change?VALUE"))
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(error) => return AvatarChangeProbe::Unavailable(error.to_string()),
+    };
+    let status = response.status();
+    if status.is_client_error() || status == reqwest::StatusCode::NOT_IMPLEMENTED {
+        return AvatarChangeProbe::Unsupported;
+    }
+    if !status.is_success() {
+        return AvatarChangeProbe::Unavailable(format!("HTTP {status}"));
+    }
+    match response.json::<Value>().await {
+        Ok(value) => {
+            if value.get("VALUE").is_some() || value.is_string() || value.is_array() {
+                AvatarChangeProbe::AvatarId(parse_avatar_change_value(&value))
+            } else {
+                AvatarChangeProbe::Unsupported
+            }
+        }
+        Err(_) => AvatarChangeProbe::Unsupported,
+    }
+}
+
 pub(crate) struct OscQueryAdvertisement {
     daemon: ServiceDaemon,
     fullname: String,
@@ -293,4 +352,28 @@ fn root_node_json() -> Value {
             "avatar": avatar_node_json(),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_avatar_change_value_handles_object_array_and_empty_forms() {
+        assert_eq!(
+            parse_avatar_change_value(&json!({ "VALUE": ["avtr_abc123"] })).as_deref(),
+            Some("avtr_abc123")
+        );
+        assert_eq!(
+            parse_avatar_change_value(&json!({ "FULL_PATH": "/avatar/change", "VALUE": ["  avtr_xyz  "] })).as_deref(),
+            Some("avtr_xyz")
+        );
+        assert_eq!(
+            parse_avatar_change_value(&json!({ "VALUE": "avtr_scalar" })).as_deref(),
+            Some("avtr_scalar")
+        );
+        assert_eq!(parse_avatar_change_value(&json!({ "VALUE": [""] })), None);
+        assert_eq!(parse_avatar_change_value(&json!({ "VALUE": [] })), None);
+        assert_eq!(parse_avatar_change_value(&json!({})), None);
+    }
 }

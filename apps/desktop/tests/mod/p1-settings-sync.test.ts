@@ -57,6 +57,7 @@ test("P1-2 regression: updateModSettings always re-fetches latest full settings 
     enabled: false,
     match_threshold: 0.35,
     save_audio_recordings: false,
+    audio_retention_days: 0,
     auto_new_conversation: false,
     microphone_asr_engine: "sensevoice_small",
     auto_generate_summary: false,
@@ -95,6 +96,7 @@ test("P1-2 regression: updateModSettings always re-fetches latest full settings 
     enabled: true,
     match_threshold: 0.5,
     save_audio_recordings: true,
+    audio_retention_days: 3,
     auto_new_conversation: true,
     microphone_asr_engine: "auto_chinese",
     auto_generate_summary: true,
@@ -108,6 +110,7 @@ test("P1-2 regression: updateModSettings always re-fetches latest full settings 
     enabled: false,
     match_threshold: 0.35,
     save_audio_recordings: false,
+    audio_retention_days: 0,
     auto_new_conversation: false,
     microphone_asr_engine: "funasr_nano",
     auto_generate_summary: false,
@@ -122,6 +125,7 @@ test("P1-2 regression: MicrophoneAsrOverrideRow disables control on load failure
     enabled: true,
     match_threshold: 0.35,
     save_audio_recordings: true,
+    audio_retention_days: 3,
     auto_new_conversation: false,
     microphone_asr_engine: "auto_chinese",
     auto_generate_summary: false,
@@ -203,50 +207,55 @@ test("P1-2 regression: MicrophoneAsrOverrideRow disables control on load failure
   renderer.unmount();
 });
 
-test("P1-2 regression: LiveConversationAudioControl enabling recordings preserves auto_new_conversation and auto_generate_summary via updateModSettings", async (t) => {
-  let serverSettings: SpeakerSettings = {
+test("Privacy-first LiveConversationAudioControl removes WAV export and shows encrypted retention & session elimination members", async (t) => {
+  const serverSettings: SpeakerSettings = {
     enabled: true,
     match_threshold: 0.42,
-    save_audio_recordings: false,
+    save_audio_recordings: true,
+    audio_retention_days: 3,
     auto_new_conversation: false,
     microphone_asr_engine: "funasr_nano",
     auto_generate_summary: false,
   };
-  const calls: Array<{ method: string; url: string; body?: SpeakerSettings }> = [];
 
-  installFetchAndDom(t, async (url, init) => {
-    const method = init?.method ?? "GET";
-    if (url.endsWith("/api/speakers/settings") && method === "GET") {
-      calls.push({ method, url });
-      return new Response(JSON.stringify(serverSettings), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    if (url.endsWith("/api/speakers/settings") && method === "PUT") {
-      const body = JSON.parse(String(init?.body ?? "{}")) as SpeakerSettings;
-      calls.push({ method, url, body });
-      serverSettings = body;
-      return new Response(JSON.stringify(serverSettings), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
+  installFetchAndDom(t, async (url) => {
     if (url.includes("/audio/summary")) {
       return new Response(JSON.stringify({
         conversation_id: "conv-1",
         conversation_title: "Test",
-        total_clips: 0,
-        speakers: [],
+        total_clips: 2,
+        speakers: [
+          {
+            key: "spk_1",
+            profile_id: "spk_1",
+            display_name: "路人 #1",
+            color: "#60a5fa",
+            tier: "passerby",
+            is_self: false,
+            clip_count: 2,
+            utterance_count: 3,
+            has_voiceprint: true,
+            sample_count: 2,
+          },
+        ],
       }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
-    if (url.endsWith("/api/speakers")) {
+    if (url.includes("/members")) {
+      return new Response(JSON.stringify({
+        members: [
+          { display_name: "Hana", user_id: "usr_hana", is_friend: true, already_matched: false },
+          { display_name: "Mika", user_id: "usr_mika", is_friend: true, already_matched: true },
+        ],
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (url.includes("/api/speakers")) {
       return new Response(JSON.stringify({
         profiles: [],
+        counts: { saved: 2, passerby: 5, ignored_world: 1 },
         settings: serverSettings,
         model_id: "speaker_campplus_zh_en",
         model_installed: true,
-        scene: { vrcx_state: "disabled", world_name: null, members: [] },
+        scene: { vrcx_state: "connected", world_name: "Cinema", members: [] },
       }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     return new Response("{}", { status: 404 });
@@ -268,20 +277,9 @@ test("P1-2 regression: LiveConversationAudioControl enabling recordings preserve
   await new Promise((r) => setImmediate(r));
   const opened = renderer.rerender();
 
-  // Click "立即开启录音保存"
-  const enableBtn = opened.elements.find(
-    (el) => el.type === "button" && el.props.className === "primary-button" && el.props.children === "立即开启录音保存",
-  );
-  assert.ok(enableBtn, "Expected enable recordings button when save_audio_recordings is false");
-  (enableBtn.props.onClick as () => void)();
-  await new Promise((r) => setImmediate(r));
-  await new Promise((r) => setImmediate(r));
-
-  const putCall = calls.find((c) => c.method === "PUT");
-  assert.ok(putCall?.body);
-  assert.equal(putCall.body.save_audio_recordings, true);
-  assert.equal(putCall.body.auto_new_conversation, false);
-  assert.equal(putCall.body.auto_generate_summary, false);
-  assert.equal(putCall.body.microphone_asr_engine, "funasr_nano");
+  assert.ok(opened.html.includes("原声本机加密暂存 3 天自动删"));
+  assert.ok(!opened.html.includes(".wav"), "WAV export UI must be completely removed");
+  assert.ok(opened.html.includes("Hana"));
+  assert.ok(opened.html.includes("熟人库 2 位 · 路人池 5 位"));
   renderer.unmount();
 });

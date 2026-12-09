@@ -43,9 +43,6 @@ export function OcrModelManagerPanel({
         <div className="model-row-body">
           <div className="model-row-title">
             <strong>PP-OCRv6 small</strong>
-            {state === "ready" && (
-              <span className="model-active-chip">{t("settings.recognition.qwenStatus.installed")}</span>
-            )}
             {models && <span className="model-size">
               {formatBytes(models.total_bytes, locale)}
             </span>}

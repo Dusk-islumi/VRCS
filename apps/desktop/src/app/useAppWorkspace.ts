@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { Page } from "./app-types";
@@ -24,6 +24,11 @@ import { usePlayerHistoryPreferences } from "../subtitles/usePlayerHistoryPrefer
 import { networkCaptureFeatureEnabled, usesVrchatNetwork } from "../capture/vrchat-network";
 import { captureUnavailableReason, networkCaptureUnavailableReason } from "../settings/feature-availability";
 import type { Subtitle } from "../subtitles/types";
+import {
+  getCachedOscRelaySettings,
+  oscRelayApi,
+  subscribeOscRelaySettings,
+} from "../mod/osc/osc-relay-api";
 
 const EMPTY_COMPACT_SUBTITLES: Subtitle[] = [];
 
@@ -76,10 +81,27 @@ export function useAppWorkspace({
     clearLookup: selection.clear,
     openLearningPage,
   });
+  const [relaySettings, setRelaySettings] = useState(() => getCachedOscRelaySettings());
+  useEffect(() => subscribeOscRelaySettings(setRelaySettings), []);
+  useEffect(() => {
+    if (!runtime.ready) return;
+    let cancelled = false;
+    void oscRelayApi.get().then((res) => {
+      if (!cancelled) setRelaySettings(res.settings);
+    }).catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [runtime.ready]);
+  const manualRouting = useMemo(() => ({
+    oscAllowed: relaySettings.include_manual,
+    unitextAllowed: relaySettings.unitext.include_manual,
+  }), [relaySettings.include_manual, relaySettings.unitext.include_manual]);
   const chatbox = useChatboxWorkspace(
     settings.value,
     runtime.health?.room_context?.scope_id ?? null,
     runtime.health?.language_session,
+    manualRouting,
   );
   const conversation = useConversationWorkspace({
     coreReady: runtime.ready,

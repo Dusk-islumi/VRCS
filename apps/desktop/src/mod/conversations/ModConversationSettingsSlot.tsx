@@ -6,7 +6,7 @@ import type { ApiProfileView } from "../../providers/types";
 import { ModelBindingEditor } from "../../settings/api/ModelSelectionField";
 import { PreferenceToggle } from "../../settings/SettingsControls";
 import type { ConversationTitleSettings } from "../../settings/types";
-import type { SpeakerSettings } from "../speakers/api";
+import { speakersApi, type SpeakerSettings } from "../speakers/api";
 import type {
   ModConversationSettings,
   TimelineMode,
@@ -66,6 +66,8 @@ export function ModConversationSettingsSlot({
     () => getCachedConversationSettings() ?? DEFAULT_MOD_CONVERSATION_SETTINGS,
   );
   const [savingSpeakerKey, setSavingSpeakerKey] = useState<keyof SpeakerSettings | null>(null);
+  const [purgingAudio, setPurgingAudio] = useState(false);
+  const [purgeNotice, setPurgeNotice] = useState<string | null>(null);
   const [savingConv, setSavingConv] = useState(false);
 
   const [summaryPromptDraft, setSummaryPromptDraft] = useState(convSettings.summary_prompt);
@@ -117,6 +119,40 @@ export function ModConversationSettingsSlot({
       setSpeakerSettings(previous);
     } finally {
       setSavingSpeakerKey(null);
+    }
+  };
+
+  const updateAudioRetentionDays = async (days: number) => {
+    if (savingSpeakerKey !== null) return;
+    const previous = speakerSettings;
+    setSpeakerSettings({
+      ...speakerSettings,
+      audio_retention_days: days,
+      save_audio_recordings: days > 0,
+    });
+    setSavingSpeakerKey("audio_retention_days");
+    try {
+      const saved = await updateModSettings({
+        audio_retention_days: days,
+        save_audio_recordings: days > 0,
+      });
+      setSpeakerSettings(saved);
+    } catch {
+      setSpeakerSettings(previous);
+    } finally {
+      setSavingSpeakerKey(null);
+    }
+  };
+
+  const handlePurgeCachedAudio = async () => {
+    setPurgingAudio(true);
+    setPurgeNotice(null);
+    try {
+      const res = await speakersApi.purgeCachedAudio();
+      setPurgeNotice(t("speakers.purgeAudioDone", { count: res.deleted_files }));
+      window.setTimeout(() => setPurgeNotice(null), 4000);
+    } finally {
+      setPurgingAudio(false);
     }
   };
 
@@ -330,20 +366,34 @@ export function ModConversationSettingsSlot({
       </div>
 
       <div className="mod-conv-settings-block">
-        <PreferenceToggle
-          title={t("modConversations.settings.saveAudioTitle")}
-          description={t("modConversations.settings.saveAudioDesc")}
-          checked={speakerSettings.save_audio_recordings}
-          disabled={savingSpeakerKey !== null}
-          onChange={(checked) => void toggleSpeakerSetting("save_audio_recordings", checked)}
-        />
-        <PreferenceToggle
-          title={t("modConversations.settings.retainPinnedAudioTitle")}
-          description={t("modConversations.settings.retainPinnedAudioDesc")}
-          checked={convSettings.retain_pinned_audio}
-          disabled={savingConv}
-          onChange={(checked) => void patchConvSettings({ retain_pinned_audio: checked })}
-        />
+        <div className="mod-conv-settings-row">
+          <div className="mod-conv-settings-copy">
+            <strong>{t("modConversations.settings.saveAudioTitle")}</strong>
+            <small>{t("modConversations.settings.saveAudioDesc")}</small>
+          </div>
+          <div className="mod-conv-audio-retention-controls">
+            <select
+              aria-label={t("modConversations.settings.saveAudioTitle")}
+              value={speakerSettings.audio_retention_days ?? (speakerSettings.save_audio_recordings ? 3 : 0)}
+              disabled={savingSpeakerKey !== null}
+              onChange={(event) => void updateAudioRetentionDays(Number(event.target.value))}
+            >
+              <option value={0}>{t("speakers.retentionOff")}</option>
+              <option value={1}>{t("speakers.retention1d")}</option>
+              <option value={3}>{t("speakers.retention3d")}</option>
+              <option value={7}>{t("speakers.retention7d")}</option>
+            </select>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={purgingAudio}
+              onClick={() => void handlePurgeCachedAudio()}
+            >
+              {purgingAudio ? t("common.loading") : t("speakers.purgeAudioBtn")}
+            </button>
+          </div>
+        </div>
+        {purgeNotice && <p className="settings-field-note">{purgeNotice}</p>}
       </div>
 
       <div className="mod-conv-settings-block">

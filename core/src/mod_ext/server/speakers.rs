@@ -22,6 +22,8 @@ const SPEAKER_MODEL_ID: &str = "speaker_campplus_zh_en";
 pub(super) struct SearchQuery {
     #[serde(default)]
     q: Option<String>,
+    #[serde(default)]
+    tier: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -130,10 +132,12 @@ pub(super) async fn list_speakers(
     Query(query): Query<SearchQuery>,
 ) -> ApiResult<Json<Value>> {
     let q = query.q;
-    let (profiles, settings) = db_call(Arc::clone(&state.content.db), move |db| {
-        let profiles = db.list_speaker_profiles(q.as_deref())?;
+    let tier = query.tier;
+    let (profiles, counts, settings) = db_call(Arc::clone(&state.content.db), move |db| {
+        let profiles = db.list_speaker_profiles_by_tier(q.as_deref(), tier.as_deref())?;
+        let counts = db.speaker_tier_counts()?;
         let settings = db.speaker_settings()?;
-        Ok((profiles, settings))
+        Ok((profiles, counts, settings))
     })
     .await
     .map_err(|error| api_domain_error(error, "speakers.list_failed"))?;
@@ -153,6 +157,7 @@ pub(super) async fn list_speakers(
 
     Ok(Json(json!({
         "profiles": profiles,
+        "counts": counts,
         "settings": settings,
         "model_id": SPEAKER_MODEL_ID,
         "model_installed": model_installed,
@@ -177,15 +182,27 @@ pub(super) async fn update_settings(
     State(state): State<CaptureContext>,
     Json(payload): Json<SpeakerSettings>,
 ) -> ApiResult<Json<Value>> {
-    let (mic_changed, mut updated) = db_call(Arc::clone(&state.content.db), move |db| {
-        let prev = db.speaker_settings()?;
-        let next = db.update_speaker_settings(payload)?;
-        let changed = prev.microphone_asr_engine != next.microphone_asr_engine
-            || prev.microphone_asr != next.microphone_asr;
-        Ok((changed, next))
-    })
-    .await
-    .map_err(|error| api_domain_error(error, "speakers.settings_update_failed"))?;
+    let (mic_changed, should_cleanup_audio, mut updated) =
+        db_call(Arc::clone(&state.content.db), move |db| {
+            let prev = db.speaker_settings()?;
+            let next = db.update_speaker_settings(payload)?;
+            let changed = prev.microphone_asr_engine != next.microphone_asr_engine
+                || prev.microphone_asr != next.microphone_asr;
+            let cleanup = next.audio_retention_days < prev.audio_retention_days
+                || (next.audio_retention_days == 0 && prev.audio_retention_days != 0);
+            Ok((changed, cleanup, next))
+        })
+        .await
+        .map_err(|error| api_domain_error(error, "speakers.settings_update_failed"))?;
+    crate::mod_ext::pipeline::invalidate_speaker_flags_cache();
+    crate::mod_ext::output_router::set_voiceprint_matching_enabled(updated.enabled);
+    if should_cleanup_audio {
+        let db = Arc::clone(&state.content.db);
+        let rec_dir = recordings_root(&state);
+        tokio::spawn(async move {
+            let _ = crate::mod_ext::tasks::cleanup_expired_audio_now(db, rec_dir).await;
+        });
+    }
     if mic_changed
         && let Err((_, Json(body))) = crate::mod_ext::capture::reload_microphone_pipeline(&state).await
     {
@@ -338,24 +355,15 @@ pub(super) struct ReassignConversationSpeakerRequest {
     display_name: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub(super) struct ExportConversationAudioQuery {
-    #[serde(default)]
-    speaker_ids: Option<String>,
-    #[serde(default = "default_export_gap_ms")]
-    gap_ms: u32,
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct MarkSubtitleWorldRequest {
+    #[serde(default = "default_true")]
+    ignore_cluster: bool,
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct ExportSpeakerAudioQuery {
-    #[serde(default)]
-    world: Option<String>,
-    #[serde(default = "default_export_gap_ms")]
-    gap_ms: u32,
-}
-
-fn default_export_gap_ms() -> u32 {
-    320
+pub(super) struct MarkConversationWorldRequest {
+    from_key: String,
 }
 
 fn recordings_root(state: &CaptureContext) -> std::path::PathBuf {
@@ -376,27 +384,6 @@ fn safe_rel_recording_path(root: &std::path::Path, rel_path: &str) -> Option<std
         return None;
     }
     Some(root.join(rel_path))
-}
-
-fn sanitize_download_stem(raw: &str, fallback: &str) -> String {
-    let cleaned: String = raw
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(48)
-        .collect();
-    let trimmed = cleaned.trim_matches('_');
-    if trimmed.is_empty() {
-        fallback.to_owned()
-    } else {
-        trimmed.to_owned()
-    }
 }
 
 /// 从已保存的 WAV 录音中提取声纹并实时同步进目标人物档案（让后续实时识别立刻认出此人）。
@@ -668,122 +655,208 @@ pub(super) async fn reassign_conversation_speaker(
     })))
 }
 
-pub(super) async fn export_conversation_audio(
+pub(super) async fn subtitle_picker_context(
     State(state): State<CaptureContext>,
-    Path(conversation_id): Path<String>,
-    Query(query): Query<ExportConversationAudioQuery>,
-) -> ApiResult<impl IntoResponse> {
-    let selected_keys: Option<Vec<String>> = query.speaker_ids.as_deref().map(|raw| {
-        raw.split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    });
-    let (title, rel_paths) = db_call(Arc::clone(&state.content.db), move |db| {
-        db.conversation_audio_paths(&conversation_id, selected_keys.as_deref())
+    Path(subtitle_id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let room_snapshot = state.capture.room_context.reader().snapshot();
+    let (_, live_members) = capture_scene_context(Some(&state.integrations.vrcx), &room_snapshot);
+    let model_installed = state
+        .capture
+        .mod_ext
+        .local_engine
+        .is_model_installed(SPEAKER_MODEL_ID)
+        .await
+        .unwrap_or(false);
+
+    let context = db_call(Arc::clone(&state.content.db), move |db| {
+        let active_id: Option<String> = db
+            .conn()
+            .query_row(
+                "SELECT id FROM conversations WHERE ended_at IS NULL LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        db.subtitle_picker_context(subtitle_id, &live_members, active_id.as_deref())
     })
     .await
-    .map_err(|error| api_domain_error(error, "speakers.audio_export_failed"))?;
+    .map_err(|error| api_domain_error(error, "speakers.picker_context_failed"))?;
 
-    if rel_paths.is_empty() {
+    let Some(context) = context else {
         return Err(api_error(
             StatusCode::NOT_FOUND,
-            "speakers.audio_not_found",
-            "No saved audio recordings exist for the selected conversation or speakers",
+            "speakers.subtitle_not_found",
+            "Subtitle not found",
         ));
-    }
-    let rec_root = recordings_root(&state);
-    let full_paths: Vec<std::path::PathBuf> = rel_paths
-        .iter()
-        .filter_map(|rel| safe_rel_recording_path(&rec_root, rel))
-        .collect();
-    let gap_ms = query.gap_ms.min(2_000);
-    let wav_bytes = tokio::task::spawn_blocking(move || {
-        crate::mod_ext::db::speakers::stitch_wav_files(&full_paths, 16_000, gap_ms)
-    })
-    .await
-    .map_err(|err| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "speakers.audio_export_failed",
-            err.to_string(),
-        )
-    })?
-    .map_err(|err| {
-        api_error(
-            StatusCode::NOT_FOUND,
-            "speakers.audio_not_found",
-            err.to_string(),
-        )
-    })?;
+    };
 
-    let stem = sanitize_download_stem(&title, "conversation");
-    let disposition = format!("attachment; filename=\"{stem}.wav\"");
-    Ok((
-        [
-            (header::CONTENT_TYPE, "audio/wav".to_owned()),
-            (header::CONTENT_DISPOSITION, disposition),
-            (header::CACHE_CONTROL, "no-store".to_owned()),
-        ],
-        wav_bytes,
-    ))
+    Ok(Json(json!({
+        "subtitle_id": context.subtitle_id,
+        "conversation_id": context.conversation_id,
+        "current_source": context.current_source,
+        "world_name": context.world_name,
+        "current_profile": context.current_profile,
+        "session_members": context.session_members,
+        "saved_profiles": context.saved_profiles,
+        "model_id": SPEAKER_MODEL_ID,
+        "model_installed": model_installed,
+    })))
 }
 
-pub(super) async fn export_speaker_audio(
+pub(super) async fn mark_subtitle_world(
     State(state): State<CaptureContext>,
-    Path(profile_id): Path<String>,
-    Query(query): Query<ExportSpeakerAudioQuery>,
-) -> ApiResult<impl IntoResponse> {
-    let world = query.world.clone();
-    let (display_name, rel_paths) = db_call(Arc::clone(&state.content.db), move |db| {
-        db.speaker_audio_paths(&profile_id, world.as_deref())
+    Path(subtitle_id): Path<i64>,
+    payload: Option<Json<MarkSubtitleWorldRequest>>,
+) -> ApiResult<Json<Value>> {
+    let ignore_cluster = payload.map(|Json(p)| p.ignore_cluster).unwrap_or(true);
+    let outcome = db_call(Arc::clone(&state.content.db), move |db| {
+        db.mark_subtitle_as_world(subtitle_id, ignore_cluster)
     })
     .await
-    .map_err(|error| api_domain_error(error, "speakers.audio_export_failed"))?;
+    .map_err(|error| api_domain_error(error, "speakers.mark_world_failed"))?;
 
-    if rel_paths.is_empty() {
-        return Err(api_error(
-            StatusCode::NOT_FOUND,
-            "speakers.audio_not_found",
-            "No saved audio recordings exist for this speaker",
-        ));
+    let mut ignored_profile_id = outcome.ignored_profile_id.clone();
+    if ignore_cluster
+        && ignored_profile_id.is_none()
+        && let Some(ref rel) = outcome.audio_path
+        && let Some(full_path) = safe_rel_recording_path(&recordings_root(&state), rel)
+        && let Ok(Ok((samples, sample_rate))) = tokio::task::spawn_blocking(move || {
+            crate::mod_ext::db::speakers::read_wav_pcm_f32(&full_path)
+        })
+        .await
+        && let Ok(Some(embedding)) = state
+            .capture
+            .mod_ext
+            .local_engine
+            .extract_speaker_embedding(&samples, sample_rate)
+            .await
+    {
+        let world_name = outcome.world_name.clone();
+        if let Ok(Some(pid)) = db_call(Arc::clone(&state.content.db), move |db| {
+            db.record_ignored_world_embedding(&embedding, world_name.as_deref())
+        })
+        .await
+        {
+            ignored_profile_id = Some(pid);
+        }
     }
-    let rec_root = recordings_root(&state);
-    let full_paths: Vec<std::path::PathBuf> = rel_paths
-        .iter()
-        .filter_map(|rel| safe_rel_recording_path(&rec_root, rel))
-        .collect();
-    let gap_ms = query.gap_ms.min(2_000);
-    let wav_bytes = tokio::task::spawn_blocking(move || {
-        crate::mod_ext::db::speakers::stitch_wav_files(&full_paths, 16_000, gap_ms)
+
+    #[cfg(any(windows, target_os = "linux", test))]
+    state
+        .content
+        .subtitle_output
+        .subtitles_speaker_updated(&outcome.affected_subtitle_ids, &outcome.identity);
+
+    Ok(Json(json!({
+        "marked_world": true,
+        "speaker": outcome.identity,
+        "ignored_profile_id": ignored_profile_id,
+        "updated_subtitle_ids": outcome.affected_subtitle_ids,
+    })))
+}
+
+pub(super) async fn conversation_session_members(
+    State(state): State<CaptureContext>,
+    Path(conversation_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let room_snapshot = state.capture.room_context.reader().snapshot();
+    let (_, live_members) = capture_scene_context(Some(&state.integrations.vrcx), &room_snapshot);
+    let members = db_call(Arc::clone(&state.content.db), move |db| {
+        let active_id: Option<String> = db
+            .conn()
+            .query_row(
+                "SELECT id FROM conversations WHERE ended_at IS NULL LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        let include_live = active_id.as_deref() == Some(conversation_id.as_str());
+        db.conversation_session_members(
+            &conversation_id,
+            None,
+            if include_live { &live_members } else { &[] },
+        )
     })
     .await
-    .map_err(|err| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "speakers.audio_export_failed",
-            err.to_string(),
-        )
-    })?
-    .map_err(|err| {
-        api_error(
-            StatusCode::NOT_FOUND,
-            "speakers.audio_not_found",
-            err.to_string(),
-        )
-    })?;
+    .map_err(|error| api_domain_error(error, "speakers.conversation_members_failed"))?;
+    Ok(Json(json!({ "members": members })))
+}
 
-    let stem = sanitize_download_stem(&display_name, "speaker");
-    let disposition = format!("attachment; filename=\"{stem}_voice.wav\"");
-    Ok((
-        [
-            (header::CONTENT_TYPE, "audio/wav".to_owned()),
-            (header::CONTENT_DISPOSITION, disposition),
-            (header::CACHE_CONTROL, "no-store".to_owned()),
-        ],
-        wav_bytes,
-    ))
+pub(super) async fn mark_conversation_speaker_world(
+    State(state): State<CaptureContext>,
+    Path(conversation_id): Path<String>,
+    Json(payload): Json<MarkConversationWorldRequest>,
+) -> ApiResult<Json<Value>> {
+    let outcome = db_call(Arc::clone(&state.content.db), move |db| {
+        db.mark_conversation_speaker_as_world(&conversation_id, &payload.from_key)
+    })
+    .await
+    .map_err(|error| api_domain_error(error, "speakers.mark_world_failed"))?;
+
+    let mut ignored_profile_id = outcome.ignored_profile_id.clone();
+    if ignored_profile_id.is_none()
+        && let Some(ref rel) = outcome.audio_path
+        && let Some(full_path) = safe_rel_recording_path(&recordings_root(&state), rel)
+        && let Ok(Ok((samples, sample_rate))) = tokio::task::spawn_blocking(move || {
+            crate::mod_ext::db::speakers::read_wav_pcm_f32(&full_path)
+        })
+        .await
+        && let Ok(Some(embedding)) = state
+            .capture
+            .mod_ext
+            .local_engine
+            .extract_speaker_embedding(&samples, sample_rate)
+            .await
+    {
+        let world_name = outcome.world_name.clone();
+        if let Ok(Some(pid)) = db_call(Arc::clone(&state.content.db), move |db| {
+            db.record_ignored_world_embedding(&embedding, world_name.as_deref())
+        })
+        .await
+        {
+            ignored_profile_id = Some(pid);
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux", test))]
+    state
+        .content
+        .subtitle_output
+        .subtitles_speaker_updated(&outcome.affected_subtitle_ids, &outcome.identity);
+
+    Ok(Json(json!({
+        "marked_world": true,
+        "updated_count": outcome.affected_subtitle_ids.len(),
+        "speaker": outcome.identity,
+        "ignored_profile_id": ignored_profile_id,
+    })))
+}
+
+pub(super) async fn clear_passerby_speakers(
+    State(state): State<CaptureContext>,
+) -> ApiResult<Json<Value>> {
+    let removed = db_call(Arc::clone(&state.content.db), |db| {
+        db.clear_passerby_profiles()
+    })
+    .await
+    .map_err(|error| api_domain_error(error, "speakers.clear_passerby_failed"))?;
+    Ok(Json(json!({ "removed_count": removed })))
+}
+
+pub(super) async fn purge_cached_audio(
+    State(state): State<CaptureContext>,
+) -> ApiResult<Json<Value>> {
+    let (cleared_subtitles, deleted_files) = crate::mod_ext::tasks::purge_all_cached_audio_now(
+        Arc::clone(&state.content.db),
+        recordings_root(&state),
+    )
+    .await
+    .map_err(|error| api_domain_error(error, "speakers.audio_purge_failed"))?;
+    Ok(Json(json!({
+        "cleared_subtitles": cleared_subtitles,
+        "deleted_files": deleted_files,
+    })))
 }
 
 pub(super) async fn subtitle_audio(
@@ -810,21 +883,41 @@ pub(super) async fn subtitle_audio(
             "Invalid audio recording path",
         ));
     }
-    let recordings_dir = state
-        .config
-        .config_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("recordings");
+    let recordings_dir = recordings_root(&state);
     let full_path = recordings_dir.join(&rel_path);
-    let bytes = tokio::fs::read(&full_path).await.map_err(|_| {
+    let disk_bytes = tokio::fs::read(&full_path).await.map_err(|_| {
         api_error(
             StatusCode::NOT_FOUND,
             "speakers.audio_file_missing",
             "Audio recording file is missing on disk",
         )
     })?;
-    Ok((StatusCode::OK, [(header::CONTENT_TYPE, "audio/wav")], bytes))
+    let wav_bytes = tokio::task::spawn_blocking(move || {
+        crate::mod_ext::db::audio_vault::open_audio_bytes(&recordings_dir, &disk_bytes)
+    })
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "speakers.audio_decrypt_failed",
+            "Audio playback decrypt task failed",
+        )
+    })?
+    .map_err(|_| {
+        api_error(
+            StatusCode::NOT_FOUND,
+            "speakers.audio_decrypt_failed",
+            "Audio recording could not be decrypted",
+        )
+    })?;
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "audio/wav"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        wav_bytes,
+    ))
 }
 
 pub(super) async fn list_worlds(

@@ -138,14 +138,14 @@ export function LocalEngineTranslationModels({
               descriptionKey: "",
             };
             return (
-              <article key={model.id} className={`model-row model-status-${model.status}`}>
+              <article
+                key={model.id}
+                className={`model-row model-status-${model.status}${inUse ? " is-in-use" : ""}`}
+              >
                 <div className="model-row-body">
                   <div className="model-row-title">
                     <strong>{model.name}</strong>
                     {inUse && <span className="model-active-chip">{t("settings.recognition.inUse")}</span>}
-                    {model.status === "installed" && !inUse && (
-                      <span className="model-active-chip">{t("settings.recognition.qwenStatus.installed")}</span>
-                    )}
                     <span className="model-size">{formatBytes(model.total_bytes || model.approx_bytes, locale)}</span>
                   </div>
                   <ModelCapabilityBadges tags={meta.tags} ratings={meta.ratings} />

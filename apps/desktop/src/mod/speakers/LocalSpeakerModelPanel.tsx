@@ -109,11 +109,6 @@ export function LocalSpeakerModelPanel({
                 <div className="model-row-body">
                   <div className="model-row-title">
                     <strong>{displayName}</strong>
-                    {model.status === "installed" && (
-                      <span className="model-active-chip">
-                        {t("settings.recognition.qwenStatus.installed")}
-                      </span>
-                    )}
                     <span className="model-size">
                       {formatBytes(model.total_bytes || model.approx_bytes, locale)}
                     </span>

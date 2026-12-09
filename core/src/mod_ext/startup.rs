@@ -20,8 +20,12 @@ pub(crate) fn on_database_opened(database: &mut Database) {
 }
 
 pub(crate) fn load_osc_relay(db: &Mutex<Database>, osc: &OscChatboxDispatcher) {
-    if let Ok(relay) = db.lock().expect("database lock").osc_relay_settings() {
+    let guard = db.lock().expect("database lock");
+    if let Ok(relay) = guard.osc_relay_settings() {
         osc.update_relay(relay);
+    }
+    if let Ok(speaker_settings) = guard.speaker_settings() {
+        crate::mod_ext::output_router::set_voiceprint_matching_enabled(speaker_settings.enabled);
     }
 }
 

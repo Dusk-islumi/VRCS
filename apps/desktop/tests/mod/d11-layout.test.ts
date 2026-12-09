@@ -506,42 +506,28 @@ test("D11 WindowChrome + TopStatus: compact button sits left of minimize, captur
   topStatus.renderer.unmount();
 });
 
-test("D11 ModToolbarSettingsCard contains all 5 moved controls (auto-translate, display pacing, voice/audio export, OSC relay, Game OCR)", async (t) => {
+test("D11 ModToolbarSettingsCard retains display pacing, voice/audio export, and Game OCR without duplicate auto-translate or moved OSC relay", async (t) => {
   installTestBrowserEnv(t);
 
   const { mod, renderer } = await bundleWithReactHarness<{
     ModToolbarSettingsCard: React.ComponentType<Record<string, unknown>>;
   }>(SETTINGS_CARD_PATH, { locale: "zh-CN", onCleanup: (fn) => t.after(fn) });
 
-  let currentMode: "automatic" | "manual" = "automatic";
-  const applySettings = (updater: (cur: { translation: { mode: string } }) => { translation: { mode: string } }) => {
-    const next = updater({ translation: { mode: currentMode } });
-    currentMode = next.translation.mode as "automatic" | "manual";
-  };
-
   const out = renderer.mount(
     React.createElement(mod.ModToolbarSettingsCard, {
-      draft: { translation: { mode: currentMode } },
-      applySettings,
       conversationId: "conv-1",
       onConversationSpeakersUpdated: () => {},
     }),
   );
 
-  // All 5 former top-bar controls are present in Settings card
-  assert.ok(out.html.includes("自动翻译"));
+  // Kept controls are present; duplicate auto-translate and moved OSC relay are removed
+  assert.ok(!out.html.includes("自动翻译"));
+  assert.ok(!out.html.includes("OSC 同传"));
   assert.ok(out.html.includes("平滑防抖"));
   assert.ok(out.html.includes("稳态成句"));
   assert.ok(out.html.includes("极速逐字"));
-  assert.ok(out.html.includes("声纹 · 导出音频"));
-  assert.ok(out.html.includes("OSC 同传"));
+  assert.ok(out.html.includes("本场说话人"));
   assert.ok(out.html.includes("游戏字幕 OCR"));
-
-  // Toggling automatic translation calls applySettings and flips mode to "manual"
-  const toggleSwitch = out.elements.find((el) => el.type === "button" && el.props.role === "switch");
-  assert.ok(toggleSwitch);
-  (toggleSwitch.props.onClick as () => void)();
-  assert.equal(currentMode, "manual");
 
   // Switching display pacing updates localStorage
   const settledBtn = out.elements.find(

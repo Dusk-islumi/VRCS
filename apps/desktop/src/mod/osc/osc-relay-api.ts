@@ -1,37 +1,13 @@
 import { request } from "../../core-client/transport";
+import type { OscRuntimeStatus, UniTextRuntimeStatus } from "../../integrations/types";
+import {
+  createLatestWriteQueue,
+  normalizeOscRelaySettings,
+  type OscRelaySettings,
+} from "./osc-relay-policy";
 
-export interface OscRelaySettings {
-  enabled: boolean;
-  include_game_ocr: boolean;
-  include_world_audio: boolean;
-  include_player_voices: boolean;
-  filter_vrc_players_by_voiceprint: boolean;
-  dual_world_audio_enabled: boolean;
-  translation_only: boolean;
-  allow_when_muted: boolean;
-  world_prefix: string;
-  allowed_profile_ids: string[];
-}
-
-export interface OscRuntimeStatus {
-  enabled: boolean;
-  target: string;
-  status: string;
-  last_error: string | null;
-  last_sent_at: string | null;
-  dropped_messages: number;
-  send_gate: string;
-}
-
-export interface UniTextRuntimeStatus {
-  enabled: boolean;
-  status: string;
-  target: string;
-  detected_tier: string | null;
-  active_tier: string | null;
-  last_error: string | null;
-  last_sent_at: string | null;
-}
+export * from "./osc-relay-policy";
+export type { OscRuntimeStatus, UniTextRuntimeStatus };
 
 export interface OscRelayStatus {
   settings: OscRelaySettings;
@@ -43,11 +19,50 @@ export interface OscRelayStatus {
   unitext_include_speaker: boolean;
 }
 
+type OscRelayListener = (settings: OscRelaySettings) => void;
+
+let cachedRelaySettings: OscRelaySettings = normalizeOscRelaySettings();
+const relayListeners = new Set<OscRelayListener>();
+
+function publishRelaySettings(raw?: Partial<OscRelaySettings> | null): OscRelaySettings {
+  const normalized = normalizeOscRelaySettings(raw);
+  cachedRelaySettings = normalized;
+  for (const listener of relayListeners) {
+    listener(normalized);
+  }
+  return normalized;
+}
+
+export function getCachedOscRelaySettings(): OscRelaySettings {
+  return cachedRelaySettings;
+}
+
+export function subscribeOscRelaySettings(listener: OscRelayListener): () => void {
+  relayListeners.add(listener);
+  return () => {
+    relayListeners.delete(listener);
+  };
+}
+
+const rawUpdateOscRelay = (settings: OscRelaySettings) =>
+  request<OscRelayStatus>("/api/osc/relay", {
+    method: "PUT",
+    body: JSON.stringify(settings),
+  }).then((res) => {
+    publishRelaySettings(res.settings);
+    return res;
+  });
+
+const relayWriteQueue = createLatestWriteQueue<OscRelaySettings, OscRelayStatus>(rawUpdateOscRelay);
+
 export const oscRelayApi = {
-  get: () => request<OscRelayStatus>("/api/osc/relay"),
-  update: (settings: OscRelaySettings) =>
-    request<OscRelayStatus>("/api/osc/relay", {
-      method: "PUT",
-      body: JSON.stringify(settings),
+  get: () =>
+    request<OscRelayStatus>("/api/osc/relay").then((res) => {
+      publishRelaySettings(res.settings);
+      return res;
     }),
+  update: (settings: OscRelaySettings) => {
+    publishRelaySettings(settings);
+    return relayWriteQueue.enqueue(settings);
+  },
 };

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -6,18 +7,20 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::net::UdpSocket;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::config::UniTextConfig;
-use crate::models::now_iso8601;
+use crate::mod_ext::output_router::{OscRelaySettings, unitext_allows_source_speaker};
+use crate::models::{SpeakerIdentity, now_iso8601};
 use crate::osc::ManualSendError;
 use crate::osc::oscquery::{
-    OscQueryAdvertisement, OscQueryConsumer, OscQueryDiscovery, connect_ws_and_listen,
+    AvatarChangeProbe, OscQueryAdvertisement, OscQueryConsumer, OscQueryDiscovery,
+    connect_ws_and_listen, fetch_avatar_change_id,
 };
 use crate::subtitle_output::PresentationEvent;
 
-use layout::{UniTextLayout, build_test_screen};
+use layout::{UniTextLayout, build_test_screen, has_distinct_translation};
 use protocol::{
     BaseViewport, DiffScheduler, LiveOscParamEvent, OSC_PARAM_HEIGHT, OSC_PARAM_LOCAL_CLEAR,
     OSC_PARAM_WIDTH, OscQueryAvatarInfo, Packet, ShadowCrt, UniTextTier, ViewportConfig,
@@ -34,6 +37,17 @@ const DEFAULT_OSC_RECEIVE_PORT: u16 = 9001;
 const QUEUE_CAPACITY: usize = 64;
 const OVERFLOW_SCROLL_DWELL: Duration = Duration::from_millis(900);
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(100);
+const IDLE_REFRESH_TICKS: u8 = 14;
+const MAX_DEFERRED_ENTRIES: usize = 32;
+const PROBE_TICK_INTERVAL: Duration = Duration::from_secs(4);
+const FULL_AVATAR_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+const WS_RECONNECT_INITIAL_BACKOFF: Duration = Duration::from_secs(2);
+const WS_RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(15);
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const WS_STABLE_CONNECTION_DURATION: Duration = Duration::from_secs(10);
+const UNITEXT_PARAM_PREFIX: &[u8] = b"/avatar/parameters/UniText_";
+const UNITEXT_PARAM_NEEDLE: &[u8] = b"UniText_";
+const AVATAR_CHANGE_NEEDLE: &[u8] = b"/avatar/change\0";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UniTextRuntimeStatus {
@@ -49,6 +63,7 @@ pub struct UniTextRuntimeStatus {
 enum UniTextCommand {
     ManualChatbox {
         key: String,
+        source: String,
         original: String,
         translation: Option<String>,
         preserve_original: Option<bool>,
@@ -80,6 +95,7 @@ pub struct UniTextDispatcher {
     sender: mpsc::Sender<UniTextCommand>,
     config_tx: watch::Sender<(UniTextConfig, String)>,
     muted_tx: watch::Sender<Option<bool>>,
+    routing_rx: watch::Receiver<OscRelaySettings>,
     status: Arc<Mutex<UniTextRuntimeStatus>>,
 }
 
@@ -90,6 +106,7 @@ impl UniTextDispatcher {
         presentation_rx: broadcast::Receiver<PresentationEvent>,
         shutdown: watch::Receiver<bool>,
         discovery: OscQueryDiscovery,
+        routing_rx: watch::Receiver<OscRelaySettings>,
     ) -> Self {
         discovery.set_enabled(OscQueryConsumer::UniText, config.enabled);
         let (sender, cmd_rx) = mpsc::channel(QUEUE_CAPACITY);
@@ -100,18 +117,21 @@ impl UniTextDispatcher {
         let (live_osc_tx, live_osc_rx) = mpsc::channel(QUEUE_CAPACITY);
         let (config_tx, config_rx) = watch::channel((config.clone(), self_player_id.clone()));
         let (muted_tx, muted_rx) = watch::channel(None);
+        let avatar_change_notify = Arc::new(Notify::new());
 
         tokio::spawn(run_udp_osc_listener(
             DEFAULT_OSC_RECEIVE_PORT,
             probe_enable_rx.clone(),
             shutdown.clone(),
             live_osc_tx.clone(),
+            Arc::clone(&avatar_change_notify),
         ));
         tokio::spawn(run_probe(
             probe_enable_rx,
             shutdown.clone(),
             probe_tx,
             live_osc_tx,
+            avatar_change_notify,
             discovery,
         ));
         tokio::spawn(run_worker(
@@ -120,6 +140,7 @@ impl UniTextDispatcher {
             cmd_rx,
             config_rx,
             muted_rx,
+            routing_rx.clone(),
             presentation_rx,
             live_osc_rx,
             probe_enable_tx,
@@ -132,6 +153,7 @@ impl UniTextDispatcher {
             sender,
             config_tx,
             muted_tx,
+            routing_rx,
             status,
         }
     }
@@ -154,6 +176,11 @@ impl UniTextDispatcher {
         self.status.lock().expect("UniText status lock").enabled
     }
 
+    pub fn allows_source(&self, source: &str) -> bool {
+        unitext_allows_source_speaker(source, None, &self.routing_rx.borrow())
+    }
+
+    #[allow(dead_code)]
     pub async fn send_manual(
         &self,
         key: String,
@@ -161,16 +188,32 @@ impl UniTextDispatcher {
         translation: Option<String>,
         preserve_original: Option<bool>,
     ) -> Result<String, ManualSendError> {
+        self.send_manual_with_source(key, original, translation, preserve_original, "manual")
+            .await
+    }
+
+    pub async fn send_manual_with_source(
+        &self,
+        key: String,
+        original: String,
+        translation: Option<String>,
+        preserve_original: Option<bool>,
+        source: &str,
+    ) -> Result<String, ManualSendError> {
         if !self.is_enabled() {
             return Err(ManualSendError {
                 code: "unitext.disabled",
                 detail: "UniText prop output is disabled".into(),
             });
         }
+        if !self.allows_source(source) {
+            return Ok(now_iso8601());
+        }
         let (responder, receiver) = oneshot::channel();
         self.sender
             .try_send(UniTextCommand::ManualChatbox {
                 key,
+                source: source.to_owned(),
                 original,
                 translation,
                 preserve_original,
@@ -254,8 +297,19 @@ fn initial_runtime_status(config: &UniTextConfig) -> UniTextRuntimeStatus {
     }
 }
 
+struct DeferredEntry {
+    utterance_id: Option<String>,
+    subtitle_id: Option<i64>,
+    source: String,
+    speaker: Option<SpeakerIdentity>,
+    original: String,
+    translation: Option<String>,
+}
+
 struct WorkerSession {
     config: UniTextConfig,
+    routing: OscRelaySettings,
+    deferred: VecDeque<DeferredEntry>,
     layout: UniTextLayout,
     target: VirtualScreen,
     shadow: ShadowCrt,
@@ -303,6 +357,8 @@ impl WorkerSession {
 
         Self {
             config,
+            routing: OscRelaySettings::default(),
+            deferred: VecDeque::new(),
             layout: UniTextLayout::default(),
             target,
             shadow: ShadowCrt::new(viewport.rows),
@@ -331,6 +387,10 @@ impl WorkerSession {
         }
     }
 
+    fn set_routing(&mut self, routing: OscRelaySettings) {
+        self.routing = routing;
+    }
+
     fn sync_target_geometry(&mut self) {
         self.target.geometry = self
             .send_geometry
@@ -338,6 +398,7 @@ impl WorkerSession {
     }
 
     fn clear_display(&mut self, emit_clear_all: bool) {
+        self.deferred.clear();
         self.layout.clear(&mut self.target);
         self.shadow.reset_cleared();
         self.scheduler.reset();
@@ -496,16 +557,18 @@ impl WorkerSession {
         }
         if apply_presentation_event(
             &mut self.layout,
+            &mut self.deferred,
             &mut self.target,
             event,
             &self.config,
             self.muted,
+            &self.routing,
         ) {
             self.showing_test_screen = false;
             self.layout
                 .sync_to_screen(&mut self.target, &self.config, self.viewport);
             self.overflow_ready_since = None;
-            self.last_content_at = Some(now);
+            self.last_content_at = (!self.target.is_empty()).then_some(now);
         }
     }
 
@@ -568,16 +631,21 @@ impl WorkerSession {
         if !self.target.is_empty() {
             self.overflow_ready_since = None;
             self.idle_ticks = self.idle_ticks.saturating_add(1);
-            if self.idle_ticks >= 3 {
+            if self.idle_ticks >= IDLE_REFRESH_TICKS {
                 self.idle_ticks = 0;
                 let rows = self.target.rows;
-                let prev_refresh = self.refresh_row;
+                let prev_refresh = self.refresh_row % rows;
                 let mut invalidated = false;
                 for step in 0..rows {
-                    let vr = (self.refresh_row + step) % rows;
+                    let vr = (prev_refresh + step) % rows;
                     let phys = self.target.visual_to_physical(vr);
                     if self.target.row_has_content_or_style(phys) {
-                        self.shadow.invalidate_occupied_row(phys, &self.target);
+                        let occupied_cols = occupied_row_cols(&self.target, &self.shadow, phys);
+                        if occupied_cols >= self.target.cols {
+                            self.shadow.invalidate_occupied_row(phys, &self.target);
+                        } else {
+                            self.shadow.invalidate_row(phys, occupied_cols);
+                        }
                         self.refresh_row = (vr + 1) % rows;
                         invalidated = true;
                         break;
@@ -585,7 +653,7 @@ impl WorkerSession {
                 }
                 if !invalidated {
                     self.shadow.invalidate_view();
-                    self.refresh_row = (self.refresh_row + 1) % rows;
+                    self.refresh_row = (prev_refresh + 1) % rows;
                 }
                 if self.refresh_row <= prev_refresh && self.target.geometry.is_some() {
                     self.shadow.invalidate_geometry();
@@ -615,6 +683,7 @@ async fn run_worker(
     mut cmd_rx: mpsc::Receiver<UniTextCommand>,
     mut config_rx: watch::Receiver<(UniTextConfig, String)>,
     mut muted_rx: watch::Receiver<Option<bool>>,
+    mut routing_rx: watch::Receiver<OscRelaySettings>,
     mut presentation_rx: broadcast::Receiver<PresentationEvent>,
     mut live_osc_rx: mpsc::Receiver<LiveOscParamEvent>,
     probe_enable_tx: watch::Sender<bool>,
@@ -631,7 +700,9 @@ async fn run_worker(
     };
 
     let mut session = WorkerSession::new(config, &probe_rx.borrow());
+    session.set_routing(routing_rx.borrow_and_update().clone());
     session.layout.set_self_player_name(&self_player_id);
+    let mut routing_open = true;
 
     let mut ticker = tokio::time::interval(Duration::from_millis(
         session.config.interval_ms.max(80) as u64,
@@ -721,10 +792,17 @@ async fn run_worker(
                 }
                 session.muted = *muted_rx.borrow_and_update();
             }
+            changed = routing_rx.changed(), if routing_open => {
+                match changed {
+                    Ok(()) => session.set_routing(routing_rx.borrow_and_update().clone()),
+                    Err(_) => routing_open = false,
+                }
+            }
             cmd = cmd_rx.recv() => match cmd {
                 None => break,
                 Some(UniTextCommand::ManualChatbox {
                     key,
+                    source,
                     original,
                     translation,
                     preserve_original,
@@ -735,6 +813,8 @@ async fn run_worker(
                             code: "unitext.disabled",
                             detail: "UniText prop output is disabled".into(),
                         })
+                    } else if !unitext_allows_source_speaker(&source, None, &session.routing) {
+                        Ok(now_iso8601())
                     } else if session.active_tier.is_none() {
                         Err(ManualSendError {
                             code: "unitext.not_detected",
@@ -880,55 +960,208 @@ async fn run_worker(
     }
 }
 
-fn source_allowed(source: &str, config: &UniTextConfig, muted: Option<bool>) -> bool {
-    match source {
+fn occupied_row_cols(target: &VirtualScreen, shadow: &ShadowCrt, phys_row: usize) -> usize {
+    for col in (0..target.cols).rev() {
+        if target.cell(phys_row, col) != 0 || shadow.cell(phys_row, col) != 0 {
+            return col + 1;
+        }
+    }
+    0
+}
+
+fn is_non_self_source(source: &str) -> bool {
+    matches!(source, "speaker" | "vrchat_chatbox" | "game_ocr")
+}
+
+fn source_allowed(
+    source: &str,
+    speaker: Option<&SpeakerIdentity>,
+    config: &UniTextConfig,
+    muted: Option<bool>,
+    routing: &OscRelaySettings,
+) -> bool {
+    let coarse_allowed = match source {
         "microphone" => {
             config.include_microphone && !(config.mute_sync_enabled && muted == Some(true))
         }
         "speaker" | "vrchat_chatbox" | "game_ocr" => config.include_speaker,
         _ => false,
+    };
+    coarse_allowed && unitext_allows_source_speaker(source, speaker, routing)
+}
+
+fn source_allowed_for_reset(
+    source: &str,
+    config: &UniTextConfig,
+    muted: Option<bool>,
+    routing: &OscRelaySettings,
+) -> bool {
+    if source == "speaker" {
+        return config.include_speaker
+            && (routing.unitext.include_world_audio || routing.unitext.include_player_voices);
     }
+    source_allowed(source, None, config, muted, routing)
+}
+
+fn push_deferred(deferred: &mut VecDeque<DeferredEntry>, entry: DeferredEntry) {
+    deferred.retain(|existing| {
+        let same_sub = entry.subtitle_id.is_some() && existing.subtitle_id == entry.subtitle_id;
+        let same_utt = entry.utterance_id.is_some() && existing.utterance_id == entry.utterance_id;
+        !(same_sub || same_utt)
+    });
+    while deferred.len() >= MAX_DEFERRED_ENTRIES {
+        deferred.pop_front();
+    }
+    deferred.push_back(entry);
+}
+
+fn merge_speaker_identity(target: &mut Option<SpeakerIdentity>, update: &SpeakerIdentity) {
+    let merged_display_name = update
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| target.as_ref().and_then(|s| s.display_name.clone()));
+    let merged_user_id = update
+        .user_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| target.as_ref().and_then(|s| s.user_id.clone()));
+    *target = Some(SpeakerIdentity {
+        id: update.id.clone(),
+        index: update.index,
+        display_name: merged_display_name,
+        user_id: merged_user_id,
+    });
 }
 
 fn apply_presentation_event(
     layout: &mut UniTextLayout,
+    deferred: &mut VecDeque<DeferredEntry>,
     target: &mut VirtualScreen,
     event: PresentationEvent,
     config: &UniTextConfig,
     muted: Option<bool>,
+    routing: &OscRelaySettings,
 ) -> bool {
     match event {
-        PresentationEvent::RecognitionPartial { source, .. } => {
-            if source_allowed(&source, config, muted) {
+        PresentationEvent::RecognitionPartial {
+            source, speaker, ..
+        } => {
+            if source_allowed(&source, speaker.as_ref(), config, muted, routing) {
                 layout.set_status(1, target);
             }
             false
         }
-        PresentationEvent::TranslationPartial { .. } => {
-            layout.set_status(2, target);
+        PresentationEvent::TranslationPartial { subtitle_id, .. } => {
+            let tracked = layout.subtitle_source_speaker(subtitle_id).or_else(|| {
+                deferred
+                    .iter()
+                    .find(|entry| entry.subtitle_id == Some(subtitle_id))
+                    .map(|entry| (entry.source.as_str(), entry.speaker.as_ref()))
+            });
+            if let Some((source, speaker)) = tracked
+                && source_allowed(source, speaker, config, muted, routing)
+            {
+                layout.set_status(2, target);
+            }
             false
         }
         PresentationEvent::RecognitionCancelled {
             utterance_id,
             source,
         } => {
-            if source_allowed(&source, config, muted) {
+            deferred.retain(|entry| entry.utterance_id.as_deref() != Some(utterance_id.as_str()));
+            if source_allowed_for_reset(&source, config, muted, routing) {
                 return layout.cancel_utterance(&utterance_id);
             }
             false
         }
-        PresentationEvent::RecognitionReset { .. } => {
-            layout.set_status(0, target);
+        PresentationEvent::RecognitionReset { source } => {
+            if source_allowed_for_reset(&source, config, muted, routing) {
+                layout.set_status(0, target);
+            }
             false
         }
         PresentationEvent::Final {
             utterance_id,
             subtitle,
         } => {
-            if !source_allowed(&subtitle.source, config, muted) {
-                return false;
+            deferred.retain(|existing| {
+                let same_sub =
+                    subtitle.id.is_some() && existing.subtitle_id == subtitle.id;
+                let same_utt =
+                    utterance_id.is_some() && existing.utterance_id == utterance_id;
+                !(same_sub || same_utt)
+            });
+
+            let first_distinct_translation = subtitle
+                .translations
+                .iter()
+                .find(|t| has_distinct_translation(&subtitle.text, &t.text))
+                .map(|t| t.text.clone());
+
+            let allowed = source_allowed(
+                &subtitle.source,
+                subtitle.speaker.as_ref(),
+                config,
+                muted,
+                routing,
+            );
+            if !allowed {
+                let removed_live = utterance_id
+                    .as_deref()
+                    .is_some_and(|uid| layout.cancel_utterance(uid));
+                if subtitle.source == "speaker"
+                    && config.include_speaker
+                    && subtitle.speaker.is_some()
+                    && routing.unitext.filter_vrc_players_by_voiceprint
+                {
+                    push_deferred(
+                        deferred,
+                        DeferredEntry {
+                            utterance_id,
+                            subtitle_id: subtitle.id,
+                            source: subtitle.source,
+                            speaker: subtitle.speaker,
+                            original: subtitle.text,
+                            translation: first_distinct_translation,
+                        },
+                    );
+                }
+                return removed_live;
             }
-            let first_translation = subtitle.translations.first().map(|t| t.text.clone());
+
+            let skip_untranslated =
+                routing.unitext.skip_untranslated && is_non_self_source(&subtitle.source);
+            if skip_untranslated && first_distinct_translation.is_none() {
+                let removed_live = utterance_id
+                    .as_deref()
+                    .is_some_and(|uid| layout.cancel_utterance(uid));
+                if subtitle.id.is_some() {
+                    push_deferred(
+                        deferred,
+                        DeferredEntry {
+                            utterance_id,
+                            subtitle_id: subtitle.id,
+                            source: subtitle.source,
+                            speaker: subtitle.speaker,
+                            original: subtitle.text,
+                            translation: None,
+                        },
+                    );
+                }
+                return removed_live;
+            }
+
+            let first_translation = if skip_untranslated {
+                first_distinct_translation
+            } else {
+                subtitle.translations.first().map(|t| t.text.clone())
+            };
             layout.upsert_final(
                 utterance_id.as_deref(),
                 subtitle.id,
@@ -945,22 +1178,126 @@ fn apply_presentation_event(
             subtitle_id,
             translation,
             preferred,
-        } => layout.update_translation(subtitle_id, translation.text, preferred),
+        } => {
+            if let Some(idx) = deferred
+                .iter()
+                .position(|entry| entry.subtitle_id == Some(subtitle_id))
+            {
+                let distinct =
+                    has_distinct_translation(&deferred[idx].original, &translation.text);
+                let skip_untranslated = routing.unitext.skip_untranslated
+                    && is_non_self_source(&deferred[idx].source);
+                if !distinct {
+                    if skip_untranslated && target.status == 2 {
+                        layout.set_status(0, target);
+                    }
+                    return false;
+                }
+                let allowed = source_allowed(
+                    &deferred[idx].source,
+                    deferred[idx].speaker.as_ref(),
+                    config,
+                    muted,
+                    routing,
+                );
+                if !allowed {
+                    if preferred || deferred[idx].translation.is_none() {
+                        deferred[idx].translation = Some(translation.text);
+                    }
+                    return false;
+                }
+                let entry = deferred.remove(idx).expect("deferred entry index valid");
+                layout.upsert_final(
+                    entry.utterance_id.as_deref(),
+                    entry.subtitle_id,
+                    &entry.source,
+                    entry.speaker.as_ref(),
+                    entry.original,
+                );
+                layout.update_translation(subtitle_id, translation.text, preferred);
+                return true;
+            }
+            layout.update_translation(subtitle_id, translation.text, preferred)
+        }
         PresentationEvent::LiveTranslationUpdated { source, snapshot } => {
-            if !source_allowed(&source, config, muted) {
+            if !source_allowed(&source, snapshot.speaker.as_ref(), config, muted, routing) {
+                let mut removed = layout.cancel_utterance(&snapshot.utterance_id);
+                if let Some(src_uid) = snapshot.source_utterance_id.as_deref() {
+                    removed |= layout.cancel_utterance(src_uid);
+                }
+                return removed;
+            }
+            if routing.unitext.skip_untranslated && is_non_self_source(&source) {
                 return false;
             }
+            let live_translation = if routing.unitext.hybrid_streaming {
+                if snapshot.text.trim().is_empty() {
+                    return false;
+                }
+                String::new()
+            } else {
+                snapshot.translation
+            };
             layout.upsert_live(
                 &snapshot.utterance_id,
                 snapshot.source_utterance_id.as_deref(),
                 &source,
                 snapshot.speaker.as_ref(),
                 snapshot.text,
-                snapshot.translation,
-            );
-            true
+                live_translation,
+            )
         }
-        PresentationEvent::SpeakerUpdated { speaker } => layout.update_speaker(&speaker),
+        PresentationEvent::SpeakerUpdated { speaker } => {
+            let mut changed = layout.update_speaker_filtered(&speaker, |src, sp| {
+                source_allowed(src, sp, config, muted, routing)
+            });
+            let mut idx = 0;
+            while idx < deferred.len() {
+                let matches = deferred[idx]
+                    .speaker
+                    .as_ref()
+                    .is_some_and(|sp| sp.id == speaker.id);
+                if !matches {
+                    idx += 1;
+                    continue;
+                }
+                merge_speaker_identity(&mut deferred[idx].speaker, &speaker);
+                let allowed = source_allowed(
+                    &deferred[idx].source,
+                    deferred[idx].speaker.as_ref(),
+                    config,
+                    muted,
+                    routing,
+                );
+                if !allowed {
+                    deferred.remove(idx);
+                    continue;
+                }
+                let needs_translation = routing.unitext.skip_untranslated
+                    && is_non_self_source(&deferred[idx].source);
+                let has_ready_translation = deferred[idx]
+                    .translation
+                    .as_deref()
+                    .is_some_and(|t| has_distinct_translation(&deferred[idx].original, t));
+                if !needs_translation || has_ready_translation {
+                    let entry = deferred.remove(idx).expect("deferred entry index valid");
+                    layout.upsert_final(
+                        entry.utterance_id.as_deref(),
+                        entry.subtitle_id,
+                        &entry.source,
+                        entry.speaker.as_ref(),
+                        entry.original,
+                    );
+                    if let (Some(sub_id), Some(trans)) = (entry.subtitle_id, entry.translation) {
+                        layout.update_translation(sub_id, trans, true);
+                    }
+                    changed = true;
+                    continue;
+                }
+                idx += 1;
+            }
+            changed
+        }
     }
 }
 
@@ -1028,11 +1365,72 @@ fn set_error_status(
     guard.last_error = Some(error);
 }
 
+#[inline]
+fn bytes_contain_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0];
+    let last_start = haystack.len() - needle.len();
+    let mut i = 0;
+    while i <= last_start {
+        if let Some(rel) = haystack[i..=last_start].iter().position(|&b| b == first) {
+            let pos = i + rel;
+            if &haystack[pos..pos + needle.len()] == needle {
+                return true;
+            }
+            i = pos + 1;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UdpOscPrefilterMatch {
+    has_unitext_param: bool,
+    has_avatar_change: bool,
+}
+
+/// Zero-allocation byte prefilter for high-frequency (60–90 Hz) VRChat UDP 9001 traffic.
+/// Rejects unrelated avatar parameter packets without invoking `rosc::decoder::decode_udp`.
+#[inline]
+fn prefilter_udp_osc_packet(raw: &[u8]) -> UdpOscPrefilterMatch {
+    if raw.starts_with(UNITEXT_PARAM_PREFIX) {
+        return UdpOscPrefilterMatch {
+            has_unitext_param: true,
+            has_avatar_change: false,
+        };
+    }
+    if raw.starts_with(AVATAR_CHANGE_NEEDLE) {
+        return UdpOscPrefilterMatch {
+            has_unitext_param: false,
+            has_avatar_change: true,
+        };
+    }
+    if raw.starts_with(b"#bundle\0") && raw.len() > 16 {
+        let body = &raw[16..];
+        return UdpOscPrefilterMatch {
+            has_unitext_param: bytes_contain_subslice(body, UNITEXT_PARAM_NEEDLE),
+            has_avatar_change: bytes_contain_subslice(body, AVATAR_CHANGE_NEEDLE),
+        };
+    }
+    UdpOscPrefilterMatch {
+        has_unitext_param: false,
+        has_avatar_change: false,
+    }
+}
+
 async fn run_udp_osc_listener(
     port: u16,
     mut enabled: watch::Receiver<bool>,
     mut shutdown: watch::Receiver<bool>,
     live_osc_tx: mpsc::Sender<LiveOscParamEvent>,
+    avatar_change_notify: Arc<Notify>,
 ) {
     loop {
         if *shutdown.borrow() {
@@ -1083,7 +1481,14 @@ async fn run_udp_osc_listener(
 
         match bound {
             Ok((socket, _advertisement)) => {
-                serve_udp_osc_socket(&socket, &mut enabled, &mut shutdown, &live_osc_tx).await;
+                serve_udp_osc_socket(
+                    &socket,
+                    &mut enabled,
+                    &mut shutdown,
+                    &live_osc_tx,
+                    &avatar_change_notify,
+                )
+                .await;
             }
             Err(error) => {
                 tracing::debug!(
@@ -1106,6 +1511,7 @@ async fn serve_udp_osc_socket(
     enabled: &mut watch::Receiver<bool>,
     shutdown: &mut watch::Receiver<bool>,
     live_osc_tx: &mpsc::Sender<LiveOscParamEvent>,
+    avatar_change_notify: &Notify,
 ) {
     let mut buf = [0u8; 4096];
     loop {
@@ -1115,8 +1521,15 @@ async fn serve_udp_osc_socket(
         tokio::select! {
             recv = socket.recv_from(&mut buf) => match recv {
                 Ok((len, _)) => {
-                    for ev in decode_live_osc_events(&buf[..len]) {
-                        let _ = live_osc_tx.try_send(ev);
+                    let raw = &buf[..len];
+                    let matched = prefilter_udp_osc_packet(raw);
+                    if matched.has_avatar_change {
+                        avatar_change_notify.notify_one();
+                    }
+                    if matched.has_unitext_param {
+                        for ev in decode_live_osc_events(raw) {
+                            let _ = live_osc_tx.try_send(ev);
+                        }
                     }
                 }
                 Err(error) => {
@@ -1135,6 +1548,7 @@ async fn run_probe(
     mut shutdown: watch::Receiver<bool>,
     state: watch::Sender<ProbeState>,
     live_osc_tx: mpsc::Sender<LiveOscParamEvent>,
+    avatar_change_notify: Arc<Notify>,
     discovery: OscQueryDiscovery,
 ) {
     loop {
@@ -1157,6 +1571,7 @@ async fn run_probe(
             &mut shutdown,
             &state,
             &live_osc_tx,
+            &avatar_change_notify,
             &discovery,
         )
         .await
@@ -1176,11 +1591,7 @@ async fn run_probe(
 }
 
 async fn next_ws_message(
-    ws_opt: &mut Option<
-        tokio_tungstenite::WebSocketStream<
-            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-        >,
-    >,
+    ws_opt: &mut Option<crate::osc::oscquery::OscQueryWs>,
 ) -> Option<Result<Message, tokio_tungstenite::tungstenite::Error>> {
     match ws_opt {
         Some(ws) => ws.next().await,
@@ -1188,11 +1599,51 @@ async fn next_ws_message(
     }
 }
 
+async fn wait_optional_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => {
+            tokio::time::sleep(at.saturating_duration_since(Instant::now())).await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+fn next_ws_reconnect_backoff(current: Duration, min: Duration, max: Duration) -> Duration {
+    current.saturating_mul(2).clamp(min, max)
+}
+
+async fn connect_unitext_ws(port: u16) -> Result<crate::osc::oscquery::OscQueryWs, String> {
+    tokio::time::timeout(
+        WS_CONNECT_TIMEOUT,
+        connect_ws_and_listen(
+            port,
+            &[OSC_PARAM_WIDTH, OSC_PARAM_HEIGHT, OSC_PARAM_LOCAL_CLEAR],
+        ),
+    )
+    .await
+    .map_err(|_| "OSCQuery WebSocket connect timed out".to_owned())?
+}
+
+async fn fetch_full_avatar(
+    client: &reqwest::Client,
+    port: u16,
+) -> Result<OscQueryAvatarInfo, String> {
+    let response = client
+        .get(format!("http://127.0.0.1:{port}/avatar"))
+        .send()
+        .await
+        .and_then(|resp| resp.error_for_status())
+        .map_err(|error| error.to_string())?;
+    let tree: Value = response.json().await.map_err(|error| error.to_string())?;
+    Ok(parse_oscquery_avatar(&tree))
+}
+
 async fn discover_and_poll(
     enabled: &mut watch::Receiver<bool>,
     shutdown: &mut watch::Receiver<bool>,
     state: &watch::Sender<ProbeState>,
     live_osc_tx: &mpsc::Sender<LiveOscParamEvent>,
+    avatar_change_notify: &Notify,
     discovery: &OscQueryDiscovery,
 ) -> Result<(), String> {
     let mut endpoint_rx = discovery.subscribe();
@@ -1211,69 +1662,168 @@ async fn discover_and_poll(
         }
     };
 
+    poll_connected_oscquery(
+        port,
+        enabled,
+        shutdown,
+        &mut endpoint_rx,
+        state,
+        live_osc_tx,
+        avatar_change_notify,
+        discovery,
+        PROBE_TICK_INTERVAL,
+        FULL_AVATAR_KEEPALIVE_INTERVAL,
+        WS_RECONNECT_INITIAL_BACKOFF,
+        WS_RECONNECT_MAX_BACKOFF,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn poll_connected_oscquery(
+    port: u16,
+    enabled: &mut watch::Receiver<bool>,
+    shutdown: &mut watch::Receiver<bool>,
+    endpoint_rx: &mut watch::Receiver<Option<u16>>,
+    state: &watch::Sender<ProbeState>,
+    live_osc_tx: &mpsc::Sender<LiveOscParamEvent>,
+    avatar_change_notify: &Notify,
+    discovery: &OscQueryDiscovery,
+    poll_interval: Duration,
+    keepalive_interval: Duration,
+    ws_initial_backoff: Duration,
+    ws_max_backoff: Duration,
+) -> Result<(), String> {
     let client = crate::http_client_builder()
         .timeout(Duration::from_secs(2))
         .build()
         .map_err(|error| error.to_string())?;
 
-    let mut websocket = match connect_ws_and_listen(
-        port,
-        &[OSC_PARAM_WIDTH, OSC_PARAM_HEIGHT, OSC_PARAM_LOCAL_CLEAR],
-    )
-    .await
-    {
-        Ok(ws) => Some(ws),
+    let mut ws_reconnect_backoff = ws_initial_backoff;
+    let mut ws_connected_at: Option<Instant> = None;
+    let mut ws_reconnect_at: Option<Instant> = None;
+    let mut websocket = match connect_unitext_ws(port).await {
+        Ok(ws) => {
+            ws_connected_at = Some(Instant::now());
+            Some(ws)
+        }
         Err(error) => {
             tracing::debug!(
                 %error,
-                "VRChat OSCQuery WebSocket unavailable; relying on HTTP polling and UDP"
+                "VRChat OSCQuery WebSocket unavailable; scheduling reconnect while polling HTTP/UDP"
             );
+            ws_reconnect_at = Some(Instant::now() + ws_reconnect_backoff);
+            ws_reconnect_backoff =
+                next_ws_reconnect_backoff(ws_reconnect_backoff, ws_initial_backoff, ws_max_backoff);
             None
         }
     };
 
-    let mut tick = tokio::time::interval(Duration::from_secs(4));
+    let mut last_full_probe_at: Option<Instant> = None;
+    let mut last_known_avatar_id: Option<String> = None;
+    let mut lightweight_probe_supported = true;
+    let mut tick = tokio::time::interval(poll_interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    let publish_full = |avatar: OscQueryAvatarInfo,
+                        last_full_probe_at: &mut Option<Instant>,
+                        last_known_avatar_id: &mut Option<String>| {
+        *last_known_avatar_id = avatar.avatar_id.clone();
+        *last_full_probe_at = Some(Instant::now());
+        let next = ProbeState {
+            connection: "connected",
+            avatar,
+            error: None,
+        };
+        state.send_if_modified(|current| {
+            if *current == next {
+                false
+            } else {
+                *current = next;
+                true
+            }
+        });
+    };
 
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                let response = client
-                    .get(format!("http://127.0.0.1:{port}/avatar"))
-                    .send()
-                    .await
-                    .and_then(|resp| resp.error_for_status());
-                let tree: Value = match response {
-                    Ok(resp) => match resp.json().await {
-                        Ok(tree) => tree,
+                let mut need_full_fetch = last_full_probe_at
+                    .is_none_or(|at| at.elapsed() >= keepalive_interval)
+                    || !lightweight_probe_supported;
+                if !need_full_fetch {
+                    match fetch_avatar_change_id(&client, port).await {
+                        AvatarChangeProbe::AvatarId(avatar_id) => {
+                            if avatar_id != last_known_avatar_id {
+                                need_full_fetch = true;
+                            }
+                        }
+                        AvatarChangeProbe::Unsupported => {
+                            lightweight_probe_supported = false;
+                            need_full_fetch = true;
+                        }
+                        AvatarChangeProbe::Unavailable(error) => {
+                            discovery.report_unavailable(port);
+                            return Err(error);
+                        }
+                    }
+                }
+                if need_full_fetch {
+                    match fetch_full_avatar(&client, port).await {
+                        Ok(avatar) => {
+                            publish_full(avatar, &mut last_full_probe_at, &mut last_known_avatar_id);
+                        }
                         Err(error) => {
                             discovery.report_unavailable(port);
-                            return Err(error.to_string());
+                            return Err(error);
                         }
-                    },
+                    }
+                }
+            }
+            _ = avatar_change_notify.notified() => {
+                match fetch_full_avatar(&client, port).await {
+                    Ok(avatar) => {
+                        publish_full(avatar, &mut last_full_probe_at, &mut last_known_avatar_id);
+                    }
                     Err(error) => {
                         discovery.report_unavailable(port);
-                        return Err(error.to_string());
+                        return Err(error);
                     }
-                };
-                let next = ProbeState {
-                    connection: "connected",
-                    avatar: parse_oscquery_avatar(&tree),
-                    error: None,
-                };
-                state.send_if_modified(|current| {
-                    if *current == next {
-                        false
-                    } else {
-                        *current = next;
-                        true
+                }
+            }
+            _ = wait_optional_deadline(ws_reconnect_at), if websocket.is_none() => {
+                match connect_unitext_ws(port).await {
+                    Ok(ws) => {
+                        tracing::debug!(port, "Reconnected VRChat OSCQuery WebSocket for UniText");
+                        websocket = Some(ws);
+                        ws_connected_at = Some(Instant::now());
+                        ws_reconnect_at = None;
                     }
-                });
+                    Err(error) => {
+                        tracing::debug!(
+                            %error,
+                            backoff_ms = ws_reconnect_backoff.as_millis(),
+                            "VRChat OSCQuery WebSocket reconnect failed; backing off"
+                        );
+                        ws_reconnect_at = Some(Instant::now() + ws_reconnect_backoff);
+                        ws_reconnect_backoff = next_ws_reconnect_backoff(
+                            ws_reconnect_backoff,
+                            ws_initial_backoff,
+                            ws_max_backoff,
+                        );
+                    }
+                }
             }
             ws_msg = next_ws_message(&mut websocket) => match ws_msg {
                 Some(Ok(Message::Binary(bytes))) => {
-                    for ev in decode_live_osc_events(&bytes) {
-                        let _ = live_osc_tx.try_send(ev);
+                    let matched = prefilter_udp_osc_packet(&bytes);
+                    if matched.has_avatar_change {
+                        avatar_change_notify.notify_one();
+                    }
+                    if matched.has_unitext_param {
+                        for ev in decode_live_osc_events(&bytes) {
+                            let _ = live_osc_tx.try_send(ev);
+                        }
                     }
                 }
                 Some(Ok(Message::Ping(bytes))) => {
@@ -1281,10 +1831,34 @@ async fn discover_and_poll(
                         && ws.send(Message::Pong(bytes)).await.is_err()
                     {
                         websocket = None;
+                        if ws_connected_at
+                            .take()
+                            .is_some_and(|at| at.elapsed() >= WS_STABLE_CONNECTION_DURATION)
+                        {
+                            ws_reconnect_backoff = ws_initial_backoff;
+                        }
+                        ws_reconnect_at = Some(Instant::now() + ws_reconnect_backoff);
+                        ws_reconnect_backoff = next_ws_reconnect_backoff(
+                            ws_reconnect_backoff,
+                            ws_initial_backoff,
+                            ws_max_backoff,
+                        );
                     }
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
                     websocket = None;
+                    if ws_connected_at
+                        .take()
+                        .is_some_and(|at| at.elapsed() >= WS_STABLE_CONNECTION_DURATION)
+                    {
+                        ws_reconnect_backoff = ws_initial_backoff;
+                    }
+                    ws_reconnect_at = Some(Instant::now() + ws_reconnect_backoff);
+                    ws_reconnect_backoff = next_ws_reconnect_backoff(
+                        ws_reconnect_backoff,
+                        ws_initial_backoff,
+                        ws_max_backoff,
+                    );
                 }
                 _ => {}
             },
@@ -1317,9 +1891,20 @@ mod tests {
         let (enabled_tx, mut enabled_rx) = watch::channel(true);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let (tx, mut rx) = mpsc::channel(16);
+        let avatar_change_notify = Arc::new(Notify::new());
 
-        let handle = tokio::spawn(async move {
-            serve_udp_osc_socket(&receiver, &mut enabled_rx, &mut shutdown_rx, &tx).await;
+        let handle = tokio::spawn({
+            let avatar_change_notify = Arc::clone(&avatar_change_notify);
+            async move {
+                serve_udp_osc_socket(
+                    &receiver,
+                    &mut enabled_rx,
+                    &mut shutdown_rx,
+                    &tx,
+                    &avatar_change_notify,
+                )
+                .await;
+            }
         });
 
         let msg = encoder::encode(&OscPacket::Message(OscMessage {
@@ -1691,5 +2276,993 @@ mod tests {
             .sync_to_screen(&mut session.target, &session.config, session.viewport);
         assert_eq!(read_row(&session.target, 0), "Alice：");
         assert_eq!(read_row(&session.target, 1), "Hello");
+    }
+
+    fn read_visual_row(target: &VirtualScreen, row: usize) -> String {
+        target
+            .visual_row_cells(row)
+            .into_iter()
+            .take_while(|&cp| cp != 0)
+            .map(|cp| char::from_u32(cp as u32).unwrap_or('\u{FFFD}'))
+            .collect()
+    }
+
+    fn test_subtitle(
+        id: Option<i64>,
+        source: &str,
+        text: &str,
+        speaker: Option<SpeakerIdentity>,
+    ) -> crate::models::Subtitle {
+        crate::models::Subtitle {
+            id,
+            conversation_id: None,
+            text: text.into(),
+            speaker,
+            language: Some("en".into()),
+            started_at: None,
+            ended_at: None,
+            source: source.into(),
+            created_at: "00:00:00".into(),
+            translations: Vec::new(),
+        }
+    }
+
+    fn test_translation(text: &str) -> crate::models::SubtitleTranslation {
+        crate::models::SubtitleTranslation {
+            source_group: None,
+            text: text.into(),
+            source_language: Some("en".into()),
+            target_language: "zh".into(),
+            provider: "test".into(),
+            model: None,
+            created_at: "00:00:00".into(),
+        }
+    }
+
+    #[test]
+    fn translation_partial_and_recognition_reset_filtered_by_source_allowed() {
+        let config = UniTextConfig {
+            enabled: true,
+            include_microphone: true,
+            include_speaker: false,
+            mute_sync_enabled: true,
+            ..UniTextConfig::default()
+        };
+        let mut session = WorkerSession::new(config, &ProbeState::default());
+        let now = Instant::now();
+
+        // Fail-open when muted == None: allowed microphone RecognitionPartial flips status -> 1.
+        session.muted = None;
+        session.handle_presentation_event(
+            PresentationEvent::RecognitionPartial {
+                utterance_id: "m1".into(),
+                source: "microphone".into(),
+                text: "Hel".into(),
+                language: Some("en".into()),
+                speaker: None,
+            },
+            now,
+        );
+        assert_eq!(session.target.status, 1);
+
+        // Disabled speaker RecognitionReset must NOT clobber active microphone status.
+        session.handle_presentation_event(
+            PresentationEvent::RecognitionReset {
+                source: "speaker".into(),
+            },
+            now,
+        );
+        assert_eq!(session.target.status, 1);
+
+        // Disabled speaker Final is rejected, so its TranslationPartial must NOT flip status -> 2.
+        session.handle_presentation_event(
+            PresentationEvent::Final {
+                utterance_id: Some("s1".into()),
+                subtitle: test_subtitle(Some(99), "speaker", "Blocked line", None),
+            },
+            now,
+        );
+        session.handle_presentation_event(
+            PresentationEvent::TranslationPartial {
+                subtitle_id: 99,
+                text: "被过滤".into(),
+                target_language: "zh".into(),
+                preferred: true,
+            },
+            now,
+        );
+        assert_eq!(session.target.status, 1);
+
+        // Allowed microphone Final is tracked, so its TranslationPartial flips status -> 2.
+        session.handle_presentation_event(
+            PresentationEvent::Final {
+                utterance_id: Some("m1".into()),
+                subtitle: test_subtitle(Some(100), "microphone", "Hello", None),
+            },
+            now,
+        );
+        assert_eq!(session.target.status, 0);
+        session.handle_presentation_event(
+            PresentationEvent::TranslationPartial {
+                subtitle_id: 100,
+                text: "你".into(),
+                target_language: "zh".into(),
+                preferred: true,
+            },
+            now,
+        );
+        assert_eq!(session.target.status, 2);
+
+        // When mic becomes muted (Some(true)), mic TranslationPartial & RecognitionReset are gated.
+        session.muted = Some(true);
+        session.handle_presentation_event(
+            PresentationEvent::RecognitionReset {
+                source: "microphone".into(),
+            },
+            now,
+        );
+        assert_eq!(session.target.status, 2);
+
+        // Unmuting restores microphone RecognitionReset.
+        session.muted = Some(false);
+        session.handle_presentation_event(
+            PresentationEvent::RecognitionReset {
+                source: "microphone".into(),
+            },
+            now,
+        );
+        assert_eq!(session.target.status, 0);
+    }
+
+    #[tokio::test]
+    async fn five_source_routing_gates_world_player_ocr_manual_osc_inbound_and_speaker_updates() {
+        use crate::mod_ext::output_router::UnitextRoutingSettings;
+        use crate::mod_ext::pipeline::WORLD_AUDIO_SPEAKER_ID;
+
+        let config = UniTextConfig {
+            enabled: true,
+            include_microphone: true,
+            include_speaker: true,
+            ..UniTextConfig::default()
+        };
+        let mut session = WorkerSession::new(config, &ProbeState::default());
+        let now = Instant::now();
+
+        let world_sp = SpeakerIdentity {
+            id: WORLD_AUDIO_SPEAKER_ID.into(),
+            index: 9,
+            display_name: Some("世界音频".into()),
+            user_id: None,
+        };
+        let player_sp = SpeakerIdentity {
+            id: "vrc:bob".into(),
+            index: 1,
+            display_name: Some("Bob".into()),
+            user_id: Some("usr_bob".into()),
+        };
+
+        // World-only + OCR disabled + players disabled + voiceprint filter active.
+        session.set_routing(OscRelaySettings {
+            unitext: UnitextRoutingSettings {
+                include_manual: false,
+                include_osc_inbound: false,
+                include_microphone: false,
+                include_world_audio: true,
+                include_game_ocr: false,
+                include_player_voices: false,
+                skip_untranslated: false,
+                filter_vrc_players_by_voiceprint: true,
+                hybrid_streaming: true,
+            },
+            ..OscRelaySettings::default()
+        });
+
+        session.handle_presentation_event(
+            PresentationEvent::Final {
+                utterance_id: Some("m1".into()),
+                subtitle: test_subtitle(Some(1), "microphone", "My mic blocked", None),
+            },
+            now,
+        );
+        session.handle_presentation_event(
+            PresentationEvent::Final {
+                utterance_id: Some("ocr1".into()),
+                subtitle: test_subtitle(Some(2), "game_ocr", "OCR blocked", None),
+            },
+            now,
+        );
+        session.handle_presentation_event(
+            PresentationEvent::Final {
+                utterance_id: Some("p1".into()),
+                subtitle: test_subtitle(Some(3), "speaker", "Player blocked", Some(player_sp)),
+            },
+            now,
+        );
+        assert!(session.target.is_empty());
+
+        // World audio passes.
+        session.handle_presentation_event(
+            PresentationEvent::Final {
+                utterance_id: Some("w1".into()),
+                subtitle: test_subtitle(Some(4), "speaker", "World line", Some(world_sp)),
+            },
+            now,
+        );
+        assert_eq!(read_visual_row(&session.target, 0), "世界音频：");
+        assert_eq!(read_visual_row(&session.target, 1), "World line");
+
+        // Unresolved auto speaker initially admitted as world audio, then resolved to named player -> excluded!
+        let auto_sp = SpeakerIdentity {
+            id: "prof-alice".into(),
+            index: 2,
+            display_name: Some("发言人 #1".into()),
+            user_id: None,
+        };
+        session.handle_presentation_event(
+            PresentationEvent::Final {
+                utterance_id: Some("a1".into()),
+                subtitle: test_subtitle(Some(5), "speaker", "Soon excluded", Some(auto_sp)),
+            },
+            now,
+        );
+        assert_eq!(read_visual_row(&session.target, 3), "Soon excluded");
+
+        session.handle_presentation_event(
+            PresentationEvent::SpeakerUpdated {
+                speaker: SpeakerIdentity {
+                    id: "prof-alice".into(),
+                    index: 2,
+                    display_name: Some("Alice".into()),
+                    user_id: Some("usr_alice".into()),
+                },
+            },
+            now,
+        );
+        assert_eq!(read_visual_row(&session.target, 2), "");
+        assert_eq!(read_visual_row(&session.target, 3), "");
+
+        // Initially filtered named speaker deferred, then admitted when updated to world narrator label.
+        let deferred_sp = SpeakerIdentity {
+            id: "prof-narrator".into(),
+            index: 3,
+            display_name: Some("Char".into()),
+            user_id: None,
+        };
+        session.handle_presentation_event(
+            PresentationEvent::Final {
+                utterance_id: Some("n1".into()),
+                subtitle: test_subtitle(Some(6), "speaker", "Narrator line", Some(deferred_sp)),
+            },
+            now,
+        );
+        assert_eq!(read_visual_row(&session.target, 2), "");
+
+        session.handle_presentation_event(
+            PresentationEvent::SpeakerUpdated {
+                speaker: SpeakerIdentity {
+                    id: "prof-narrator".into(),
+                    index: 3,
+                    display_name: Some("世界旁白".into()),
+                    user_id: None,
+                },
+            },
+            now,
+        );
+        assert_eq!(read_visual_row(&session.target, 2), "世界旁白：");
+        assert_eq!(read_visual_row(&session.target, 3), "Narrator line");
+
+        // Live UniTextDispatcher::send_manual_with_source skips cleanly (Ok) when disabled in routing.
+        let (pres_tx, pres_rx) = broadcast::channel(8);
+        let _keep_tx = pres_tx;
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let discovery = OscQueryDiscovery::new(shutdown_rx.clone());
+        let (routing_tx, routing_rx) = watch::channel(OscRelaySettings {
+            unitext: UnitextRoutingSettings {
+                include_manual: false,
+                include_osc_inbound: false,
+                ..UnitextRoutingSettings::default()
+            },
+            ..OscRelaySettings::default()
+        });
+        let dispatcher = UniTextDispatcher::new_with_discovery(
+            UniTextConfig {
+                enabled: true,
+                tier: "auto".into(),
+                ..UniTextConfig::default()
+            },
+            String::new(),
+            pres_rx,
+            shutdown_rx,
+            discovery,
+            routing_rx,
+        );
+        assert!(
+            dispatcher
+                .send_manual_with_source("k1".into(), "manual skip".into(), None, None, "manual")
+                .await
+                .is_ok()
+        );
+        assert!(
+            dispatcher
+                .send_manual_with_source(
+                    "k2".into(),
+                    "inbound skip".into(),
+                    None,
+                    None,
+                    "osc_inbound",
+                )
+                .await
+                .is_ok()
+        );
+
+        // Enabling include_manual without detected tier now reaches worker tier check (unitext.not_detected).
+        routing_tx.send_replace(OscRelaySettings::default());
+        let err = dispatcher
+            .send_manual_with_source("k3".into(), "manual active".into(), None, None, "manual")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "unitext.not_detected");
+        let _ = shutdown_tx.send(true);
+    }
+
+    #[test]
+    fn skip_untranslated_defers_non_self_until_distinct_translation_and_bounds_buffer() {
+        use crate::mod_ext::output_router::UnitextRoutingSettings;
+
+        let config = UniTextConfig {
+            enabled: true,
+            show_player_id: false,
+            ..UniTextConfig::default()
+        };
+        let mut session = WorkerSession::new(config, &ProbeState::default());
+        session.set_routing(OscRelaySettings {
+            unitext: UnitextRoutingSettings {
+                skip_untranslated: true,
+                ..UnitextRoutingSettings::default()
+            },
+            ..OscRelaySettings::default()
+        });
+        let now = Instant::now();
+
+        // Non-self LiveTranslationUpdated is suppressed under skip_untranslated.
+        session.handle_presentation_event(
+            PresentationEvent::LiveTranslationUpdated {
+                source: "speaker".into(),
+                snapshot: crate::models::LiveTranslation {
+                    utterance_id: "live-1".into(),
+                    source_utterance_id: Some("u1".into()),
+                    completed_original: None,
+                    conversation_preview: None,
+                    speaker: None,
+                    text: "Hello live".into(),
+                    language: Some("en".into()),
+                    translation: "你好草稿".into(),
+                    target_language: "zh".into(),
+                },
+            },
+            now,
+        );
+        assert!(session.target.is_empty());
+
+        // Non-self Final without translation is deferred, not displayed.
+        session.handle_presentation_event(
+            PresentationEvent::Final {
+                utterance_id: Some("u1".into()),
+                subtitle: test_subtitle(Some(10), "game_ocr", "Press Start", None),
+            },
+            now,
+        );
+        assert!(session.target.is_empty());
+        assert_eq!(session.deferred.len(), 1);
+
+        // Identical translation does NOT promote.
+        session.handle_presentation_event(
+            PresentationEvent::TranslationCompleted {
+                subtitle_id: 10,
+                translation: test_translation("Press  Start"),
+                preferred: true,
+            },
+            now,
+        );
+        assert!(session.target.is_empty());
+
+        // Distinct translation promotes and displays!
+        session.handle_presentation_event(
+            PresentationEvent::TranslationCompleted {
+                subtitle_id: 10,
+                translation: test_translation("按开始键"),
+                preferred: true,
+            },
+            now,
+        );
+        assert_eq!(read_visual_row(&session.target, 0), "Press Start");
+        assert_eq!(read_visual_row(&session.target, 1), "按开始键");
+        assert!(session.deferred.is_empty());
+
+        // Self microphone source is NOT deferred by skip_untranslated.
+        session.handle_presentation_event(
+            PresentationEvent::Final {
+                utterance_id: Some("m1".into()),
+                subtitle: test_subtitle(Some(11), "microphone", "Self line", None),
+            },
+            now,
+        );
+        assert_eq!(read_visual_row(&session.target, 2), "Self line");
+
+        // Deferred buffer stays bounded at MAX_DEFERRED_ENTRIES (32).
+        for id in 100..(100 + MAX_DEFERRED_ENTRIES as i64 + 8) {
+            session.handle_presentation_event(
+                PresentationEvent::Final {
+                    utterance_id: Some(format!("u-{id}")),
+                    subtitle: test_subtitle(Some(id), "speaker", "Pending line", None),
+                },
+                now,
+            );
+        }
+        assert_eq!(session.deferred.len(), MAX_DEFERRED_ENTRIES);
+    }
+
+    #[test]
+    fn hybrid_streaming_suppresses_live_mt_rewrites_and_eliminates_clear_row_flickers() {
+        use crate::mod_ext::output_router::UnitextRoutingSettings;
+
+        let run_stream = |hybrid: bool| -> (usize, usize, String, String) {
+            let config = UniTextConfig {
+                enabled: true,
+                show_player_id: false,
+                preserve_original_text: true,
+                ..UniTextConfig::default()
+            };
+            let mut session = WorkerSession::new(config, &ProbeState::default());
+            session.set_routing(OscRelaySettings {
+                unitext: UnitextRoutingSettings {
+                    hybrid_streaming: hybrid,
+                    ..UnitextRoutingSettings::default()
+                },
+                ..OscRelaySettings::default()
+            });
+            let tier = UniTextTier::Standard;
+            let now = Instant::now();
+
+            let updates = [
+                ("今天我们", "Today we"),
+                ("今天我们一起", "We together now"),
+                ("今天我们一起测试", "Let us test here"),
+                ("今天我们一起测试字幕", "Testing subtitles together"),
+            ];
+            let mut total_pkts = 0usize;
+            let mut clear_rows = 0usize;
+            for (orig, draft_mt) in updates {
+                session.handle_presentation_event(
+                    PresentationEvent::LiveTranslationUpdated {
+                        source: "microphone".into(),
+                        snapshot: crate::models::LiveTranslation {
+                            utterance_id: "live-w5".into(),
+                            source_utterance_id: Some("u-w5".into()),
+                            completed_original: None,
+                            conversation_preview: None,
+                            speaker: None,
+                            text: orig.into(),
+                            language: Some("zh".into()),
+                            translation: draft_mt.into(),
+                            target_language: "en".into(),
+                        },
+                    },
+                    now,
+                );
+                if hybrid {
+                    assert_eq!(read_visual_row(&session.target, 0), orig);
+                    assert_eq!(read_visual_row(&session.target, 1), "");
+                } else {
+                    assert_eq!(read_visual_row(&session.target, 1), draft_mt);
+                }
+                while let Some(pkt) = session.next_tick_packet(tier, now) {
+                    total_pkts += 1;
+                    if pkt.ctrl == protocol::CTRL_CLEAR_ROW {
+                        clear_rows += 1;
+                    }
+                    session.shadow.apply(&pkt, tier.payload_bytes());
+                }
+            }
+
+            session.handle_presentation_event(
+                PresentationEvent::Final {
+                    utterance_id: Some("u-w5".into()),
+                    subtitle: test_subtitle(
+                        Some(50),
+                        "microphone",
+                        "今天我们一起测试字幕",
+                        None,
+                    ),
+                },
+                now,
+            );
+            session.handle_presentation_event(
+                PresentationEvent::TranslationCompleted {
+                    subtitle_id: 50,
+                    translation: test_translation("Today we test subtitles together"),
+                    preferred: true,
+                },
+                now,
+            );
+            while let Some(pkt) = session.next_tick_packet(tier, now) {
+                total_pkts += 1;
+                if pkt.ctrl == protocol::CTRL_CLEAR_ROW {
+                    clear_rows += 1;
+                }
+                session.shadow.apply(&pkt, tier.payload_bytes());
+            }
+            (
+                total_pkts,
+                clear_rows,
+                read_visual_row(&session.target, 0),
+                read_visual_row(&session.target, 1),
+            )
+        };
+
+        let (hybrid_pkts, hybrid_clears, h_orig, h_trans) = run_stream(true);
+        let (legacy_pkts, legacy_clears, l_orig, l_trans) = run_stream(false);
+        assert_eq!(h_orig, "今天我们一起测试字幕");
+        assert_eq!(h_trans, "Today we test subtitles together");
+        assert_eq!((h_orig, h_trans), (l_orig, l_trans));
+        assert_eq!(
+            hybrid_clears, 0,
+            "hybrid streaming should avoid CLEAR_ROW MT-rewrite flickers"
+        );
+        assert!(
+            legacy_clears >= 3,
+            "legacy streaming expected >=3 MT-rewrite CLEAR_ROW flickers, got {legacy_clears}"
+        );
+        assert!(
+            hybrid_pkts < legacy_pkts,
+            "hybrid ({hybrid_pkts}) should emit fewer packets than legacy ({legacy_pkts})"
+        );
+    }
+
+    #[tokio::test]
+    async fn udp_9001_prefilter_rejects_unrelated_traffic_and_signals_avatar_change() {
+        let non_unitext_msg = encoder::encode(&OscPacket::Message(OscMessage {
+            addr: "/avatar/parameters/VelocityX".into(),
+            args: vec![OscType::Float(1.0)],
+        }))
+        .unwrap();
+        assert_eq!(
+            prefilter_udp_osc_packet(&non_unitext_msg),
+            UdpOscPrefilterMatch {
+                has_unitext_param: false,
+                has_avatar_change: false,
+            }
+        );
+
+        let non_unitext_bundle = encoder::encode(&OscPacket::Bundle(OscBundle {
+            timetag: OscTime {
+                seconds: 0,
+                fractional: 1,
+            },
+            content: vec![
+                OscPacket::Message(OscMessage {
+                    addr: "/avatar/parameters/VRCEmote".into(),
+                    args: vec![OscType::Int(1)],
+                }),
+                OscPacket::Message(OscMessage {
+                    addr: "/avatar/parameters/Voice".into(),
+                    args: vec![OscType::Float(0.2)],
+                }),
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            prefilter_udp_osc_packet(&non_unitext_bundle),
+            UdpOscPrefilterMatch {
+                has_unitext_param: false,
+                has_avatar_change: false,
+            }
+        );
+
+        let avatar_change_msg = encoder::encode(&OscPacket::Message(OscMessage {
+            addr: "/avatar/change".into(),
+            args: vec![OscType::String("avtr_next".into())],
+        }))
+        .unwrap();
+        assert_eq!(
+            prefilter_udp_osc_packet(&avatar_change_msg),
+            UdpOscPrefilterMatch {
+                has_unitext_param: false,
+                has_avatar_change: true,
+            }
+        );
+
+        let mixed_bundle = encoder::encode(&OscPacket::Bundle(OscBundle {
+            timetag: OscTime {
+                seconds: 0,
+                fractional: 1,
+            },
+            content: vec![
+                OscPacket::Message(OscMessage {
+                    addr: "/avatar/change".into(),
+                    args: vec![OscType::String("avtr_bundle".into())],
+                }),
+                OscPacket::Message(OscMessage {
+                    addr: OSC_PARAM_LOCAL_CLEAR.into(),
+                    args: vec![OscType::Bool(true)],
+                }),
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            prefilter_udp_osc_packet(&mixed_bundle),
+            UdpOscPrefilterMatch {
+                has_unitext_param: true,
+                has_avatar_change: true,
+            }
+        );
+
+        // Live loopback socket test: unrelated traffic skipped, /avatar/change notifies, UniText_LocalClear forwarded.
+        let receiver = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = receiver.local_addr().unwrap();
+        let sender = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let (enabled_tx, mut enabled_rx) = watch::channel(true);
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (tx, mut rx) = mpsc::channel(8);
+        let avatar_notify = Arc::new(Notify::new());
+        let handle = tokio::spawn({
+            let avatar_notify = Arc::clone(&avatar_notify);
+            async move {
+                serve_udp_osc_socket(
+                    &receiver,
+                    &mut enabled_rx,
+                    &mut shutdown_rx,
+                    &tx,
+                    &avatar_notify,
+                )
+                .await;
+            }
+        });
+
+        sender.send_to(&non_unitext_msg, addr).await.unwrap();
+        sender.send_to(&avatar_change_msg, addr).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), avatar_notify.notified())
+            .await
+            .expect("UDP /avatar/change must wake probe notify");
+
+        sender.send_to(&mixed_bundle, addr).await.unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev, LiveOscParamEvent::LocalClear(true));
+
+        let _ = enabled_tx.send(false);
+        let _ = shutdown_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn bounded_idle_refresh_skips_empty_rows_and_heals_six_rows_within_15s_budget() {
+        let config = UniTextConfig {
+            enabled: true,
+            clear_after_seconds: 0,
+            show_player_id: false,
+            preserve_original_text: true,
+            ..UniTextConfig::default()
+        };
+        let wide_tree = serde_json::json!({
+            "CONTENTS": {
+                "change": { "FULL_PATH": "/avatar/change", "VALUE": ["avtr_idle"] },
+                "parameters": {
+                    "CONTENTS": {
+                        "UniText_ProtoVer": { "VALUE": [2] },
+                        "UniText_D7": { "FULL_PATH": "/avatar/parameters/UniText_D7" },
+                        "UniText_Bank": { "FULL_PATH": "/avatar/parameters/UniText_Bank" },
+                        "UniText_Rows": { "VALUE": [6] },
+                        "UniText_RowPx8": { "VALUE": [48] }
+                    }
+                }
+            }
+        });
+        let probe = ProbeState {
+            connection: "connected",
+            avatar: parse_oscquery_avatar(&wide_tree),
+            error: None,
+        };
+        let tier = UniTextTier::Standard;
+        let now = Instant::now();
+
+        // Part A: 1 occupied short row skips empty rows 1..5 and trailing zero tail (cols >= 8).
+        let mut sparse = WorkerSession::new(config.clone(), &probe);
+        sparse.handle_presentation_event(
+            PresentationEvent::Final {
+                utterance_id: Some("s1".into()),
+                subtitle: test_subtitle(Some(1), "speaker", "Hello", None),
+            },
+            now,
+        );
+        while let Some(pkt) = sparse.next_tick_packet(tier, now) {
+            sparse.shadow.apply(&pkt, tier.payload_bytes());
+        }
+        assert_eq!(sparse.refresh_row, 0);
+        // The None that exited the drain loop counted as idle tick #1; remaining ticks up to
+        // IDLE_REFRESH_TICKS stay silent before invalidating row 0 on tick IDLE_REFRESH_TICKS.
+        assert_eq!(sparse.idle_ticks, 1);
+        for _ in 1..IDLE_REFRESH_TICKS {
+            assert!(sparse.next_tick_packet(tier, now).is_none());
+        }
+        assert_eq!(sparse.idle_ticks, 0);
+        assert_eq!(sparse.refresh_row, 1);
+        // Only row 0 cols 0..5 invalidated -> 1 SET_VIEW + 1 WRITE_ASCII + 1 NOP = <= 3 packets!
+        let mut refresh_pkts = 0usize;
+        while let Some(pkt) = sparse.next_tick_packet(tier, now) {
+            refresh_pkts += 1;
+            sparse.shadow.apply(&pkt, tier.payload_bytes());
+        }
+        assert!(
+            refresh_pkts <= 4,
+            "occupied-span idle refresh of 'Hello' should send <=4 packets, got {refresh_pkts}"
+        );
+        // Next idle cycle must skip empty rows 1..5 and wrap straight back to row 0 (setting refresh_row = 1).
+        assert_eq!(sparse.idle_ticks, 1);
+        for _ in 1..IDLE_REFRESH_TICKS {
+            assert!(sparse.next_tick_packet(tier, now).is_none());
+        }
+        assert_eq!(sparse.refresh_row, 1);
+
+        // Part B: 6 occupied rows on 64x6 Standard @ 150ms heal for a late-joiner within <=15s (<=100 ticks)
+        // and keep 60s (400-tick) idle duty cycle well below 30% (vs ~75% before).
+        let mut full = WorkerSession::new(config, &probe);
+        for (idx, (orig, trans)) in [
+            ("Hello world!", "你好世界！"),
+            ("Good morning!", "早上好呀！"),
+            ("See you soon!", "待会儿见！"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = (idx + 1) as i64;
+            full.handle_presentation_event(
+                PresentationEvent::Final {
+                    utterance_id: Some(format!("f{id}")),
+                    subtitle: test_subtitle(Some(id), "speaker", orig, None),
+                },
+                now,
+            );
+            full.handle_presentation_event(
+                PresentationEvent::TranslationCompleted {
+                    subtitle_id: id,
+                    translation: test_translation(trans),
+                    preferred: true,
+                },
+                now,
+            );
+        }
+        while let Some(pkt) = full.next_tick_packet(tier, now) {
+            full.shadow.apply(&pkt, tier.payload_bytes());
+        }
+        for r in 0..6 {
+            assert!(!read_visual_row(&full.target, r).is_empty());
+        }
+
+        let mut late_joiner = ShadowCrt::new(6);
+        let mut healed_at_tick = None;
+        let mut idle_packets_in_60s = 0usize;
+        for tick in 1..=400 {
+            if let Some(pkt) = full.next_tick_packet(tier, now) {
+                idle_packets_in_60s += 1;
+                full.shadow.apply(&pkt, tier.payload_bytes());
+                late_joiner.apply(&pkt, tier.payload_bytes());
+                if healed_at_tick.is_none()
+                    && late_joiner.read_visual_cells(64, 6) == full.target.read_visual_cells()
+                {
+                    healed_at_tick = Some(tick);
+                }
+            }
+        }
+        let healed_tick = healed_at_tick.expect("late-joiner must heal all 6 rows");
+        assert!(
+            healed_tick <= 105,
+            "6-row idle heal took {healed_tick} ticks ({:.2}s), exceeding ~15s budget",
+            healed_tick as f64 * 0.15
+        );
+        assert!(
+            idle_packets_in_60s <= 100,
+            "expected <=100 idle packets/min (~20-25% duty), got {idle_packets_in_60s}/400"
+        );
+    }
+
+    #[tokio::test]
+    async fn oscquery_probe_uses_lightweight_avatar_change_and_reconnects_ws() {
+        use axum::extract::ws::{Message as AxumWsMsg, WebSocketUpgrade};
+        use axum::{Json, Router, http::StatusCode, routing::get};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let full_hits = Arc::new(AtomicUsize::new(0));
+        let light_hits = Arc::new(AtomicUsize::new(0));
+        let ws_connections = Arc::new(AtomicUsize::new(0));
+        let avatar_id = Arc::new(Mutex::new("avtr_one".to_owned()));
+        let support_light = Arc::new(AtomicBool::new(true));
+
+        let app = Router::new()
+            .route(
+                "/",
+                get({
+                    let ws_connections = Arc::clone(&ws_connections);
+                    move |ws: WebSocketUpgrade| {
+                        let ws_connections = Arc::clone(&ws_connections);
+                        async move {
+                            ws.on_upgrade(move |mut socket| async move {
+                                let conn = ws_connections.fetch_add(1, Ordering::SeqCst) + 1;
+                                // Read LISTEN commands sent by connect_ws_and_listen.
+                                for _ in 0..3 {
+                                    let _ = socket.recv().await;
+                                }
+                                if conn == 1 {
+                                    // Drop first WS connection while HTTP stays healthy.
+                                    let _ = socket.close().await;
+                                } else {
+                                    // Second connection pushes a live UniText_Width event.
+                                    let osc_bytes =
+                                        encoder::encode(&OscPacket::Message(OscMessage {
+                                            addr: OSC_PARAM_WIDTH.into(),
+                                            args: vec![OscType::Float(0.25)],
+                                        }))
+                                        .unwrap();
+                                    let _ = socket.send(AxumWsMsg::Binary(osc_bytes.into())).await;
+                                    // Keep alive until client closes.
+                                    while socket.recv().await.is_some() {}
+                                }
+                            })
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/avatar",
+                get({
+                    let full_hits = Arc::clone(&full_hits);
+                    let avatar_id = Arc::clone(&avatar_id);
+                    move || {
+                        let full_hits = Arc::clone(&full_hits);
+                        let avatar_id = Arc::clone(&avatar_id);
+                        async move {
+                            full_hits.fetch_add(1, Ordering::SeqCst);
+                            let id = avatar_id.lock().unwrap().clone();
+                            Json(serde_json::json!({
+                                "CONTENTS": {
+                                    "change": { "FULL_PATH": "/avatar/change", "VALUE": [id] },
+                                    "parameters": {
+                                        "CONTENTS": {
+                                            "UniText_ProtoVer": { "VALUE": [2] },
+                                            "UniText_D7": { "FULL_PATH": "/avatar/parameters/UniText_D7" },
+                                            "UniText_Width": { "VALUE": [0.5] }
+                                        }
+                                    }
+                                }
+                            }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/avatar/change",
+                get({
+                    let light_hits = Arc::clone(&light_hits);
+                    let avatar_id = Arc::clone(&avatar_id);
+                    let support_light = Arc::clone(&support_light);
+                    move || {
+                        let light_hits = Arc::clone(&light_hits);
+                        let avatar_id = Arc::clone(&avatar_id);
+                        let support_light = Arc::clone(&support_light);
+                        async move {
+                            light_hits.fetch_add(1, Ordering::SeqCst);
+                            if !support_light.load(Ordering::SeqCst) {
+                                return (StatusCode::NOT_FOUND, Json(serde_json::json!({})));
+                            }
+                            let id = avatar_id.lock().unwrap().clone();
+                            (StatusCode::OK, Json(serde_json::json!({ "VALUE": [id] })))
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let (enabled_tx, mut enabled_rx) = watch::channel(true);
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (_ep_tx, mut ep_rx) = watch::channel(Some(port));
+        let (probe_tx, mut probe_rx) = watch::channel(ProbeState::default());
+        let (live_tx, mut live_rx) = mpsc::channel(8);
+        let avatar_notify = Arc::new(Notify::new());
+        let discovery = OscQueryDiscovery::new(shutdown_rx.clone());
+
+        let poll_task = tokio::spawn({
+            let avatar_notify = Arc::clone(&avatar_notify);
+            async move {
+                poll_connected_oscquery(
+                    port,
+                    &mut enabled_rx,
+                    &mut shutdown_rx,
+                    &mut ep_rx,
+                    &probe_tx,
+                    &live_tx,
+                    &avatar_notify,
+                    &discovery,
+                    Duration::from_millis(35),
+                    Duration::from_secs(10),
+                    Duration::from_millis(25),
+                    Duration::from_millis(100),
+                )
+                .await
+            }
+        });
+
+        // 1. Initial connect fetches full /avatar once.
+        tokio::time::timeout(Duration::from_secs(2), probe_rx.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            probe_rx.borrow().avatar.avatar_id.as_deref(),
+            Some("avtr_one")
+        );
+        assert_eq!(full_hits.load(Ordering::SeqCst), 1);
+
+        // 2. Subsequent ticks poll lightweight /avatar/change?VALUE without full /avatar refetch,
+        //    AND dropped WS #1 reconnects as WS #2 and delivers UniText_Width = 0.25!
+        let live_ev = tokio::time::timeout(Duration::from_secs(2), live_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(live_ev, LiveOscParamEvent::Width(0.25));
+        assert!(ws_connections.load(Ordering::SeqCst) >= 2);
+
+        tokio::time::sleep(Duration::from_millis(110)).await;
+        assert!(
+            light_hits.load(Ordering::SeqCst) >= 2,
+            "expected lightweight /avatar/change?VALUE polls"
+        );
+        assert_eq!(
+            full_hits.load(Ordering::SeqCst),
+            1,
+            "unchanged avatar must not refetch full /avatar before keepalive"
+        );
+
+        // 3. Avatar ID change in lightweight endpoint triggers full /avatar refetch immediately.
+        *avatar_id.lock().unwrap() = "avtr_two".into();
+        tokio::time::timeout(Duration::from_secs(2), probe_rx.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            probe_rx.borrow().avatar.avatar_id.as_deref(),
+            Some("avtr_two")
+        );
+        let hits_after_change = full_hits.load(Ordering::SeqCst);
+        assert!(hits_after_change >= 2);
+
+        // 4. UDP /avatar/change notify triggers immediate full /avatar refetch.
+        avatar_notify.notify_one();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(full_hits.load(Ordering::SeqCst) > hits_after_change);
+
+        // 5. Fallback when /avatar/change?VALUE returns 404: seamlessly falls back to /avatar.
+        support_light.store(false, Ordering::SeqCst);
+        let hits_before_fallback = full_hits.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(full_hits.load(Ordering::SeqCst) > hits_before_fallback);
+
+        let _ = enabled_tx.send(false);
+        let _ = shutdown_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(2), poll_task).await;
+        server.abort();
     }
 }

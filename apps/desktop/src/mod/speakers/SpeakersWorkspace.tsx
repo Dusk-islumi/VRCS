@@ -3,8 +3,8 @@ import { useTranslation } from "react-i18next";
 import {
   Check,
   Copy,
-  Disc,
   Download,
+  Eraser,
   FolderPlus,
   Globe,
   Link2,
@@ -15,42 +15,51 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Sparkles,
   Square,
+  Star,
   Trash2,
+  Tv,
+  Undo2,
   UserCheck,
   Users,
   Waves,
 } from "lucide-react";
 
 import { localEngineApi } from "../local-engine-api";
-import { modConversationsApi } from "../conversations/api";
 import {
   DEFAULT_SPEAKER_SETTINGS,
-  publishAudioKeepUpdate,
   publishModSettings,
-  subscribeAudioKeepUpdate,
   subscribeModSettings,
   updateModSettings,
 } from "../conversations/mod-settings-store";
-import { ModSubtitleAudioKeepButton } from "./ModSubtitleAudioKeepButton";
 import {
   speakersApi,
   type LiveSceneInfo,
   type SpeakerProfileSummary,
   type SpeakerSettings,
+  type SpeakerTier,
+  type SpeakerTierCounts,
   type SpeakerTimelineItem,
   type SpeakerTimelineResponse,
   type WorldSummary,
   type WorldTimelineResponse,
 } from "./api";
 
-type SidebarTab = "speakers" | "worlds";
+type SidebarTab = "saved" | "passerby" | "ignored_world" | "worlds";
 
 const THRESHOLD_PRESETS = [
   { value: 0.35, labelKey: "speakers.thresholdLoose" },
   { value: 0.42, labelKey: "speakers.thresholdBalanced" },
   { value: 0.50, labelKey: "speakers.thresholdStrict" },
+];
+
+const AUDIO_RETENTION_PRESETS = [
+  { value: 0, labelKey: "speakers.retentionOff" },
+  { value: 1, labelKey: "speakers.retention1d" },
+  { value: 3, labelKey: "speakers.retention3d" },
+  { value: 7, labelKey: "speakers.retention7d" },
 ];
 
 function formatShortTime(iso: string, locale: string): string {
@@ -108,11 +117,16 @@ export function SpeakersWorkspace({
   initialSpeakerId?: string | null;
 }) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<SidebarTab>("speakers");
+  const [tab, setTab] = useState<SidebarTab>("saved");
   const [profiles, setProfiles] = useState<SpeakerProfileSummary[]>([]);
+  const [savedProfilesForMerge, setSavedProfilesForMerge] = useState<SpeakerProfileSummary[]>([]);
+  const [tierCounts, setTierCounts] = useState<SpeakerTierCounts>({
+    saved: 0,
+    passerby: 0,
+    ignored_world: 0,
+  });
   const [worlds, setWorlds] = useState<WorldSummary[]>([]);
   const [settings, setSettings] = useState<SpeakerSettings>(DEFAULT_SPEAKER_SETTINGS);
-  const [keepingSubtitleIds, setKeepingSubtitleIds] = useState<Set<number>>(() => new Set());
   const [playingSubtitleId, setPlayingSubtitleId] = useState<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
@@ -151,6 +165,7 @@ export function SpeakersWorkspace({
       setError(reason instanceof Error ? reason.message : String(reason));
     }
   };
+
   const [modelInstalled, setModelInstalled] = useState(true);
   const [modelId, setModelId] = useState("speaker_campplus_zh_en");
   const [downloadingModel, setDownloadingModel] = useState(false);
@@ -165,8 +180,14 @@ export function SpeakersWorkspace({
 
   useEffect(() => {
     if (!initialSpeakerId) return;
-    setTab("speakers");
     setSelectedSpeakerId(initialSpeakerId);
+    void speakersApi
+      .timeline(initialSpeakerId, { limit: 1 })
+      .then((resp) => {
+        const tier = resp.profile.tier;
+        setTab(tier === "passerby" || tier === "ignored_world" ? tier : "saved");
+      })
+      .catch(() => setTab("saved"));
   }, [initialSpeakerId]);
 
   const [speakerTimeline, setSpeakerTimeline] = useState<SpeakerTimelineResponse | null>(null);
@@ -187,18 +208,34 @@ export function SpeakersWorkspace({
   const [creatingSpeaker, setCreatingSpeaker] = useState(false);
   const [newSpeakerName, setNewSpeakerName] = useState("");
   const [copiedNotice, setCopiedNotice] = useState(false);
-  const [exportingAudio, setExportingAudio] = useState(false);
   const [consolidating, setConsolidating] = useState(false);
-  const [consolidateNotice, setConsolidateNotice] = useState<string | null>(null);
+  const [purgingAudio, setPurgingAudio] = useState(false);
+  const [clearingPasserby, setClearingPasserby] = useState(false);
+  const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
 
-  const loadList = useCallback(async (q?: string) => {
+  const activeTier: SpeakerTier = tab === "worlds" ? "saved" : tab;
+
+  const showNotice = useCallback((message: string) => {
+    setNoticeBanner(message);
+    window.setTimeout(() => {
+      setNoticeBanner((current) => (current === message ? null : current));
+    }, 5000);
+  }, []);
+
+  const loadList = useCallback(async (q?: string, tierOverride?: SpeakerTier) => {
+    const requestedTier = tierOverride ?? activeTier;
     setLoadingList(true);
     try {
-      const [speakersResp, worldsResp] = await Promise.all([
-        speakersApi.list(q),
+      const [speakersResp, savedResp, worldsResp] = await Promise.all([
+        speakersApi.list(q, requestedTier),
+        requestedTier === "saved" ? Promise.resolve(null) : speakersApi.list(undefined, "saved"),
         speakersApi.listWorlds(q),
       ]);
       setProfiles(speakersResp.profiles);
+      setSavedProfilesForMerge(savedResp ? savedResp.profiles : speakersResp.profiles);
+      if (speakersResp.counts) {
+        setTierCounts(speakersResp.counts);
+      }
       setSettings(speakersResp.settings);
       publishModSettings(speakersResp.settings);
       setModelInstalled(speakersResp.model_installed);
@@ -219,19 +256,19 @@ export function SpeakersWorkspace({
     } finally {
       setLoadingList(false);
     }
-  }, []);
+  }, [activeTier]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void loadList(search);
+      void loadList(search, activeTier);
     }, search ? 180 : 0);
     return () => window.clearTimeout(timer);
-  }, [loadList, search]);
+  }, [loadList, search, activeTier]);
 
   useEffect(() => {
     if (!downloadingModel) return;
     const timer = window.setInterval(() => {
-      void speakersApi.list().then((resp) => {
+      void speakersApi.list(undefined, "saved").then((resp) => {
         if (resp.model_installed) {
           setModelInstalled(true);
           setDownloadingModel(false);
@@ -270,7 +307,7 @@ export function SpeakersWorkspace({
   }, []);
 
   useEffect(() => {
-    if (tab !== "speakers" || !selectedSpeakerId) {
+    if (tab === "worlds" || !selectedSpeakerId) {
       if (!selectedSpeakerId) setSpeakerTimeline(null);
       return;
     }
@@ -314,53 +351,9 @@ export function SpeakersWorkspace({
   }, [tab, selectedWorldName, worldQuery, loadWorldTimeline]);
 
   useEffect(() => {
-    const unsubscribeSettings = subscribeModSettings((next) => {
+    return subscribeModSettings((next) => {
       setSettings(next);
     });
-    const unsubscribeAudioKeep = subscribeAudioKeepUpdate(({ subtitleIds, kept }) => {
-      if (!subtitleIds.length) return;
-      const idSet = new Set(subtitleIds);
-      setSpeakerTimeline((prev) => (prev
-        ? {
-            ...prev,
-            items: prev.items.map((item) => (
-              idSet.has(item.subtitle_id) ? { ...item, audio_kept: kept } : item
-            )),
-          }
-        : prev));
-      setWorldTimeline((prev) => (prev
-        ? {
-            ...prev,
-            items: prev.items.map((item) => (
-              idSet.has(item.subtitle_id) ? { ...item, audio_kept: kept } : item
-            )),
-          }
-        : prev));
-    });
-    return () => {
-      unsubscribeSettings();
-      unsubscribeAudioKeep();
-    };
-  }, []);
-
-  const handleToggleAudioKeep = useCallback(async (subtitleId: number, nextKept: boolean) => {
-    setKeepingSubtitleIds((prev) => {
-      const next = new Set(prev);
-      next.add(subtitleId);
-      return next;
-    });
-    try {
-      const update = await modConversationsApi.setSubtitleAudioKeep(subtitleId, nextKept);
-      publishAudioKeepUpdate({ subtitleIds: update.subtitle_ids, kept: update.kept });
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setKeepingSubtitleIds((prev) => {
-        const next = new Set(prev);
-        next.delete(subtitleId);
-        return next;
-      });
-    }
   }, []);
 
   const handleToggleEnabled = async () => {
@@ -372,14 +365,32 @@ export function SpeakersWorkspace({
     }
   };
 
-  const handleToggleSaveAudio = async () => {
+  const handleRetentionChange = async (days: number) => {
     try {
       const updated = await updateModSettings({
-        save_audio_recordings: !settings.save_audio_recordings,
+        audio_retention_days: days,
+        save_audio_recordings: days > 0,
       });
       setSettings(updated);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const handlePurgeCachedAudio = async () => {
+    setPurgingAudio(true);
+    try {
+      const res = await speakersApi.purgeCachedAudio();
+      showNotice(t("speakers.purgeAudioDone", { count: res.deleted_files }));
+      if (tab !== "worlds" && selectedSpeakerId) {
+        await loadSpeakerTimeline(selectedSpeakerId, { world: worldFilter, q: timelineQuery });
+      } else if (tab === "worlds" && selectedWorldName) {
+        await loadWorldTimeline(selectedWorldName, { q: worldQuery });
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setPurgingAudio(false);
     }
   };
 
@@ -417,13 +428,15 @@ export function SpeakersWorkspace({
     if (!selectedSpeakerId || !editName.trim()) return;
     setSavingProfile(true);
     try {
-      await speakersApi.update(selectedSpeakerId, {
+      const updated = await speakersApi.update(selectedSpeakerId, {
         display_name: editName.trim(),
         vrchat_user_id: editVrcUid.trim(),
         notes: editNotes.trim(),
       });
+      const targetTab: SidebarTab = updated.tier === "saved" ? "saved" : updated.tier;
+      setTab(targetTab);
       await Promise.all([
-        loadList(search),
+        loadList(search, updated.tier),
         loadSpeakerTimeline(selectedSpeakerId, { world: worldFilter, q: timelineQuery }),
       ]);
     } catch (reason) {
@@ -433,7 +446,30 @@ export function SpeakersWorkspace({
     }
   };
 
-  const handleBindLiveMember = async (displayName: string, userId?: string | null) => {
+  const handleSetProfileTier = async (profileId: string, nextTier: SpeakerTier) => {
+    setSavingProfile(true);
+    try {
+      await speakersApi.update(profileId, { tier: nextTier });
+      if (nextTier === "saved") {
+        showNotice(t("speakers.promotedToSaved"));
+        setTab("saved");
+        setSelectedSpeakerId(profileId);
+        await loadList(search, "saved");
+      } else if (nextTier === "ignored_world") {
+        showNotice(t("speakers.markedAsWorldNotice"));
+        await loadList(search, activeTier);
+      } else {
+        showNotice(t("speakers.movedToPasserby"));
+        await loadList(search, activeTier);
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleBindMember = async (displayName: string, userId?: string | null) => {
     if (!selectedSpeakerId) return;
     setEditName(displayName);
     setEditVrcUid(userId ?? "");
@@ -442,11 +478,15 @@ export function SpeakersWorkspace({
       await speakersApi.update(selectedSpeakerId, {
         display_name: displayName,
         vrchat_user_id: userId ?? "",
+        tier: "saved",
       });
+      setTab("saved");
+      setSelectedSpeakerId(selectedSpeakerId);
       await Promise.all([
-        loadList(search),
+        loadList(search, "saved"),
         loadSpeakerTimeline(selectedSpeakerId, { world: worldFilter, q: timelineQuery }),
       ]);
+      showNotice(t("speakers.promotedToSaved"));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -457,11 +497,12 @@ export function SpeakersWorkspace({
   const handleMerge = async () => {
     if (!selectedSpeakerId || !mergeTargetId || mergeTargetId === selectedSpeakerId) return;
     try {
-      await speakersApi.merge(selectedSpeakerId, mergeTargetId);
+      const merged = await speakersApi.merge(selectedSpeakerId, mergeTargetId);
       setMergeTargetId("");
-      setSelectedSpeakerId(mergeTargetId);
+      setTab(merged.tier === "saved" ? "saved" : merged.tier);
+      setSelectedSpeakerId(merged.id);
       setWorldFilter("");
-      await loadList(search);
+      await loadList(search, merged.tier);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -469,12 +510,11 @@ export function SpeakersWorkspace({
 
   const handleConsolidateDuplicates = async () => {
     setConsolidating(true);
-    setConsolidateNotice(null);
     try {
       const report = await speakersApi.consolidate();
-      await loadList(search);
+      await loadList(search, activeTier);
       if (report.merged_count > 0 || report.removed_empty_count > 0) {
-        setConsolidateNotice(
+        showNotice(
           t("speakers.consolidateDone", {
             merged: report.merged_count,
             empty: report.removed_empty_count,
@@ -482,13 +522,27 @@ export function SpeakersWorkspace({
           }),
         );
       } else {
-        setConsolidateNotice(t("speakers.consolidateClean"));
+        showNotice(t("speakers.consolidateClean"));
       }
-      window.setTimeout(() => setConsolidateNotice(null), 5000);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setConsolidating(false);
+    }
+  };
+
+  const handleClearPasserby = async () => {
+    setClearingPasserby(true);
+    try {
+      const res = await speakersApi.clearPasserby();
+      setSelectedSpeakerId(null);
+      setSpeakerTimeline(null);
+      await loadList(search, activeTier);
+      showNotice(t("speakers.clearPasserbyDone", { count: res.removed_count }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setClearingPasserby(false);
     }
   };
 
@@ -498,7 +552,7 @@ export function SpeakersWorkspace({
       await speakersApi.remove(selectedSpeakerId);
       setSelectedSpeakerId(null);
       setSpeakerTimeline(null);
-      await loadList(search);
+      await loadList(search, activeTier);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -510,20 +564,25 @@ export function SpeakersWorkspace({
       const created = await speakersApi.create({ display_name: newSpeakerName.trim() });
       setNewSpeakerName("");
       setCreatingSpeaker(false);
-      await loadList(search);
-      setTab("speakers");
+      setTab("saved");
+      await loadList(search, "saved");
       setSelectedSpeakerId(created.id);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
-  const handleReassignSubtitle = async (subtitleId: number, targetProfileId: string) => {
-    if (!targetProfileId) return;
+  const handleReassignSubtitle = async (subtitleId: number, targetValue: string) => {
+    if (!targetValue) return;
     try {
-      await speakersApi.assignSubtitle(subtitleId, targetProfileId);
-      await loadList(search);
-      if (tab === "speakers" && selectedSpeakerId) {
+      if (targetValue === "__world__") {
+        await speakersApi.markSubtitleWorld(subtitleId, false);
+        showNotice(t("speakers.markedAsWorldNotice"));
+      } else {
+        await speakersApi.assignSubtitle(subtitleId, targetValue);
+      }
+      await loadList(search, activeTier);
+      if (tab !== "worlds" && selectedSpeakerId) {
         await loadSpeakerTimeline(selectedSpeakerId, { world: worldFilter, q: timelineQuery });
       } else if (tab === "worlds" && selectedWorldName) {
         await loadWorldTimeline(selectedWorldName, { q: worldQuery });
@@ -543,29 +602,39 @@ export function SpeakersWorkspace({
     }
   };
 
-  const handleExportSpeakerAudio = async (profileId: string, displayName: string) => {
-    setExportingAudio(true);
-    try {
-      await speakersApi.downloadSpeakerAudio(profileId, {
-        world: worldFilter || undefined,
-        filename: `${displayName}_voice.wav`,
+  const mergeTargets = useMemo(
+    () => savedProfilesForMerge.filter((p) => p.id !== selectedSpeakerId),
+    [savedProfilesForMerge, selectedSpeakerId],
+  );
+
+  // Merge live room members and historical co-present players for one-click post-hoc binding!
+  const quickBindCandidates = useMemo(() => {
+    const out: Array<{ display_name: string; user_id: string | null; is_friend?: boolean; live?: boolean }> = [];
+    const seen = new Set<string>();
+    for (const m of scene.members) {
+      if (m.is_self || !m.display_name.trim()) continue;
+      const key = (m.user_id || m.display_name).toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        display_name: m.display_name,
+        user_id: m.user_id ?? null,
+        is_friend: m.is_friend,
+        live: true,
       });
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setExportingAudio(false);
     }
-  };
-
-  const otherProfiles = useMemo(
-    () => profiles.filter((p) => p.id !== selectedSpeakerId),
-    [profiles, selectedSpeakerId],
-  );
-
-  const liveOtherMembers = useMemo(
-    () => scene.members.filter((m) => !m.is_self),
-    [scene.members],
-  );
+    for (const co of speakerTimeline?.co_present ?? []) {
+      const key = (co.user_id || co.display_name).toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        display_name: co.display_name,
+        user_id: co.user_id ?? null,
+        live: false,
+      });
+    }
+    return out.slice(0, 10);
+  }, [scene.members, speakerTimeline?.co_present]);
 
   const closestThreshold = useMemo(() => {
     return THRESHOLD_PRESETS.reduce((best, item) =>
@@ -574,6 +643,8 @@ export function SpeakersWorkspace({
         : best,
     ).value;
   }, [settings.match_threshold]);
+
+  const activeRetentionDays = settings.audio_retention_days ?? (settings.save_audio_recordings ? 3 : 0);
 
   return (
     <div className="speakers-workspace">
@@ -606,13 +677,30 @@ export function SpeakersWorkspace({
             {settings.enabled ? t("speakers.autoIdOn") : t("speakers.autoIdOff")}
           </button>
 
+          <label className="speakers-threshold-select" title={t("speakers.retentionTooltip")}>
+            <ShieldCheck size={13} aria-hidden="true" />
+            <span>{t("speakers.retentionLabel")}</span>
+            <select
+              value={activeRetentionDays}
+              onChange={(e) => void handleRetentionChange(Number(e.target.value))}
+            >
+              {AUDIO_RETENTION_PRESETS.map((preset) => (
+                <option key={preset.value} value={preset.value}>
+                  {t(preset.labelKey)}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <button
             type="button"
-            className={`speakers-toggle-btn ${settings.save_audio_recordings ? "active" : ""}`}
-            onClick={() => void handleToggleSaveAudio()}
+            className="secondary-button"
+            disabled={purgingAudio}
+            title={t("speakers.purgeAudioTooltip")}
+            onClick={() => void handlePurgeCachedAudio()}
           >
-            <Disc size={14} />
-            {settings.save_audio_recordings ? t("speakers.saveAudioOn") : t("speakers.saveAudioOff")}
+            <Eraser size={14} />
+            {purgingAudio ? t("common.loading") : t("speakers.purgeAudioBtn")}
           </button>
 
           <button
@@ -641,7 +729,7 @@ export function SpeakersWorkspace({
           <button
             type="button"
             className="secondary-button"
-            disabled={consolidating || profiles.length < 2}
+            disabled={consolidating || (tierCounts.saved + tierCounts.passerby) < 2}
             onClick={() => void handleConsolidateDuplicates()}
           >
             <Sparkles size={14} />
@@ -661,7 +749,7 @@ export function SpeakersWorkspace({
             type="button"
             className="secondary-button"
             disabled={loadingList}
-            onClick={() => void loadList(search)}
+            onClick={() => void loadList(search, activeTier)}
           >
             <RefreshCw size={14} className={loadingList ? "spin" : undefined} />
             {t("common.refresh")}
@@ -707,10 +795,10 @@ export function SpeakersWorkspace({
         </div>
       )}
 
-      {consolidateNotice && (
+      {noticeBanner && (
         <div className="speakers-model-banner" role="status">
-          <span>{consolidateNotice}</span>
-          <button type="button" className="secondary-button" onClick={() => setConsolidateNotice(null)}>
+          <span>{noticeBanner}</span>
+          <button type="button" className="secondary-button" onClick={() => setNoticeBanner(null)}>
             {t("common.close")}
           </button>
         </div>
@@ -725,14 +813,14 @@ export function SpeakersWorkspace({
 
       <div className="speakers-shell">
         <aside className="speakers-sidebar">
-          <div className="speakers-tabs" data-active-index={tab === "speakers" ? "0" : "1"}>
+          <div className="speakers-tabs" data-active-index={tab === "worlds" ? "1" : "0"}>
             <button
               type="button"
-              className={tab === "speakers" ? "active" : ""}
-              onClick={() => setTab("speakers")}
+              className={tab === "saved" ? "active" : ""}
+              onClick={() => setTab("saved")}
             >
-              <Users size={14} />
-              {t("speakers.tabPeople", { count: profiles.length })}
+              <Star size={14} />
+              {t("speakers.tabSaved", { count: tierCounts.saved })}
             </button>
             <button
               type="button"
@@ -744,22 +832,65 @@ export function SpeakersWorkspace({
             </button>
           </div>
 
+          <div className="speakers-pool-switcher">
+            <button
+              type="button"
+              className={`speakers-pool-pill ${tab === "passerby" ? "active" : ""}`}
+              onClick={() => setTab(tab === "passerby" ? "saved" : "passerby")}
+            >
+              <Users size={12} />
+              <span>{t("speakers.tabPasserby", { count: tierCounts.passerby })}</span>
+            </button>
+            {tierCounts.ignored_world > 0 && (
+              <button
+                type="button"
+                className={`speakers-pool-pill ${tab === "ignored_world" ? "active" : ""}`}
+                onClick={() => setTab(tab === "ignored_world" ? "saved" : "ignored_world")}
+              >
+                <Tv size={12} />
+                <span>{t("speakers.tabIgnoredWorld", { count: tierCounts.ignored_world })}</span>
+              </button>
+            )}
+          </div>
+
+          {tab === "passerby" && (
+            <div className="speakers-pool-note">
+              <span>{t("speakers.passerbyPoolHint")}</span>
+              {tierCounts.passerby > 0 && (
+                <button
+                  type="button"
+                  className="live-audio-link-btn"
+                  disabled={clearingPasserby}
+                  onClick={() => void handleClearPasserby()}
+                >
+                  {clearingPasserby ? t("common.loading") : t("speakers.clearPasserbyBtn")}
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="speakers-search-box">
             <Search size={14} />
             <input
               type="search"
               value={search}
-              placeholder={tab === "speakers" ? t("speakers.searchPeople") : t("speakers.searchWorlds")}
+              placeholder={tab === "worlds" ? t("speakers.searchWorlds") : t("speakers.searchPeople")}
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
 
           <div className="speakers-list">
-            {tab === "speakers" ? (
+            {tab !== "worlds" ? (
               profiles.length === 0 ? (
                 <div className="speakers-empty-list">
                   <Users size={24} />
-                  <p>{t("speakers.emptyPeople")}</p>
+                  <p>
+                    {tab === "saved"
+                      ? t("speakers.emptySaved")
+                      : tab === "passerby"
+                        ? t("speakers.emptyPasserby")
+                        : t("speakers.emptyIgnoredWorld")}
+                  </p>
                 </div>
               ) : (
                 profiles.map((profile) => {
@@ -846,7 +977,7 @@ export function SpeakersWorkspace({
         </aside>
 
         <section className="speakers-detail">
-          {tab === "speakers" ? (
+          {tab !== "worlds" ? (
             !speakerTimeline ? (
               <div className="speakers-detail-empty">
                 <Waves size={32} />
@@ -901,25 +1032,74 @@ export function SpeakersWorkspace({
                   </div>
 
                   <div className="speaker-profile-actions">
-                    {liveOtherMembers.length > 0 && (
+                    {quickBindCandidates.length > 0 && speakerTimeline.profile.tier !== "ignored_world" && (
                       <div className="speaker-quick-bind">
                         <Link2 size={13} />
-                        <span>{t("speakers.quickBindVrcx")}</span>
-                        {liveOtherMembers.slice(0, 6).map((member) => (
+                        <span>{t("speakers.quickBindSessionMembers")}</span>
+                        {quickBindCandidates.map((member) => (
                           <button
                             key={member.user_id ?? member.display_name}
                             type="button"
                             className="speaker-chip"
-                            onClick={() => void handleBindLiveMember(member.display_name, member.user_id)}
+                            title={member.user_id ?? undefined}
+                            onClick={() => void handleBindMember(member.display_name, member.user_id)}
                           >
                             {member.display_name}
+                            {member.is_friend ? ` · ${t("speakers.friendBadge")}` : ""}
                           </button>
                         ))}
                       </div>
                     )}
 
                     <div className="speaker-action-row">
-                      {otherProfiles.length > 0 && (
+                      {speakerTimeline.profile.tier === "passerby" && (
+                        <>
+                          <button
+                            type="button"
+                            className="primary-button"
+                            disabled={savingProfile}
+                            onClick={() => void handleSetProfileTier(speakerTimeline.profile.id, "saved")}
+                          >
+                            <Star size={14} />
+                            {t("speakers.promoteToSaved")}
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-button"
+                            disabled={savingProfile}
+                            onClick={() => void handleSetProfileTier(speakerTimeline.profile.id, "ignored_world")}
+                          >
+                            <Tv size={14} />
+                            {t("speakers.markWorldAction")}
+                          </button>
+                        </>
+                      )}
+
+                      {speakerTimeline.profile.tier === "saved" && (
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          disabled={savingProfile}
+                          onClick={() => void handleSetProfileTier(speakerTimeline.profile.id, "passerby")}
+                        >
+                          <Undo2 size={14} />
+                          {t("speakers.demoteToPasserby")}
+                        </button>
+                      )}
+
+                      {speakerTimeline.profile.tier === "ignored_world" && (
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          disabled={savingProfile}
+                          onClick={() => void handleSetProfileTier(speakerTimeline.profile.id, "passerby")}
+                        >
+                          <Undo2 size={14} />
+                          {t("speakers.restoreFromIgnored")}
+                        </button>
+                      )}
+
+                      {mergeTargets.length > 0 && speakerTimeline.profile.tier !== "ignored_world" && (
                         <div className="speaker-merge-group">
                           <Merge size={13} />
                           <select
@@ -927,7 +1107,7 @@ export function SpeakersWorkspace({
                             onChange={(e) => setMergeTargetId(e.target.value)}
                           >
                             <option value="">{t("speakers.mergeSelect")}</option>
-                            {otherProfiles.map((p) => (
+                            {mergeTargets.map((p) => (
                               <option key={p.id} value={p.id}>
                                 {p.display_name} ({p.utterance_count})
                               </option>
@@ -943,19 +1123,6 @@ export function SpeakersWorkspace({
                           </button>
                         </div>
                       )}
-
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        disabled={exportingAudio || !speakerTimeline.items.some((item) => item.has_audio)}
-                        onClick={() => void handleExportSpeakerAudio(
-                          speakerTimeline.profile.id,
-                          speakerTimeline.profile.display_name,
-                        )}
-                      >
-                        <Download size={14} />
-                        {exportingAudio ? t("speakers.exportingAudio") : t("speakers.exportAudio")}
-                      </button>
 
                       <button
                         type="button"
@@ -1054,23 +1221,14 @@ export function SpeakersWorkspace({
                             <div className="timeline-item-meta">
                               <time>{formatShortTime(item.created_at, locale)}</time>
                               {item.has_audio && (
-                                <>
-                                  <button
-                                    type="button"
-                                    className={`timeline-audio-btn ${playingSubtitleId === item.subtitle_id ? "playing" : ""}`}
-                                    onClick={() => void handleTogglePlayAudio(item.subtitle_id)}
-                                  >
-                                    {playingSubtitleId === item.subtitle_id ? <Square size={10} /> : <Play size={10} />}
-                                    <span>{playingSubtitleId === item.subtitle_id ? t("speakers.stopAudio") : t("speakers.playAudio")}</span>
-                                  </button>
-                                  <ModSubtitleAudioKeepButton
-                                    compact
-                                    subtitleId={item.subtitle_id}
-                                    clip={{ has_audio: item.has_audio, kept: Boolean(item.audio_kept) }}
-                                    busy={keepingSubtitleIds.has(item.subtitle_id)}
-                                    onToggle={handleToggleAudioKeep}
-                                  />
-                                </>
+                                <button
+                                  type="button"
+                                  className={`timeline-audio-btn ${playingSubtitleId === item.subtitle_id ? "playing" : ""}`}
+                                  onClick={() => void handleTogglePlayAudio(item.subtitle_id)}
+                                >
+                                  {playingSubtitleId === item.subtitle_id ? <Square size={10} /> : <Play size={10} />}
+                                  <span>{playingSubtitleId === item.subtitle_id ? t("speakers.stopAudio") : t("speakers.playAudio")}</span>
+                                </button>
                               )}
                               {item.conversation_title && (
                                 <span className="timeline-conv-tag">
@@ -1091,23 +1249,23 @@ export function SpeakersWorkspace({
                                   {coNames.length > 3 ? ` +${coNames.length - 3}` : ""}
                                 </span>
                               )}
-                              {otherProfiles.length > 0 && (
-                                <select
-                                  className="timeline-reassign"
-                                  aria-label={t("speakers.reassign")}
-                                  defaultValue=""
-                                  onChange={(e) => {
-                                    if (e.target.value) {
-                                      void handleReassignSubtitle(item.subtitle_id, e.target.value);
-                                    }
-                                  }}
-                                >
-                                  <option value="">{t("speakers.reassign")}</option>
-                                  {otherProfiles.map((p) => (
-                                    <option key={p.id} value={p.id}>{p.display_name}</option>
-                                  ))}
-                                </select>
-                              )}
+                              <select
+                                className="timeline-reassign"
+                                aria-label={t("speakers.reassign")}
+                                defaultValue=""
+                                onChange={(e) => {
+                                  if (e.target.value) {
+                                    void handleReassignSubtitle(item.subtitle_id, e.target.value);
+                                    e.currentTarget.value = "";
+                                  }
+                                }}
+                              >
+                                <option value="">{t("speakers.reassign")}</option>
+                                {mergeTargets.map((p) => (
+                                  <option key={p.id} value={p.id}>{p.display_name}</option>
+                                ))}
+                                <option value="__world__">{t("speakers.markWorldAction")}</option>
+                              </select>
                             </div>
                             <p className="timeline-item-text">{item.text}</p>
                             {item.translations.length > 0 && (
@@ -1188,9 +1346,12 @@ export function SpeakersWorkspace({
                               type="button"
                               className="timeline-speaker-pill"
                               onClick={() => {
-                                setTab("speakers");
                                 setSelectedSpeakerId(item.speaker_profile_id);
                                 setWorldFilter(worldTimeline.world_name);
+                                void speakersApi
+                                  .timeline(item.speaker_profile_id!, { limit: 1 })
+                                  .then((resp) => setTab(resp.profile.tier === "passerby" ? "passerby" : "saved"))
+                                  .catch(() => setTab("saved"));
                               }}
                             >
                               <span
@@ -1199,28 +1360,21 @@ export function SpeakersWorkspace({
                               />
                               {item.speaker_name}
                             </button>
+                          ) : item.source === "world" ? (
+                            <span className="timeline-speaker-pill muted">{t("speakers.worldAudioLabel")}</span>
                           ) : (
                             <span className="timeline-speaker-pill muted">{t("speakers.unknownSpeaker")}</span>
                           )}
                           <time>{formatShortTime(item.created_at, locale)}</time>
                           {item.has_audio && (
-                            <>
-                              <button
-                                type="button"
-                                className={`timeline-audio-btn ${playingSubtitleId === item.subtitle_id ? "playing" : ""}`}
-                                onClick={() => void handleTogglePlayAudio(item.subtitle_id)}
-                              >
-                                {playingSubtitleId === item.subtitle_id ? <Square size={10} /> : <Play size={10} />}
-                                <span>{playingSubtitleId === item.subtitle_id ? t("speakers.stopAudio") : t("speakers.playAudio")}</span>
-                              </button>
-                              <ModSubtitleAudioKeepButton
-                                compact
-                                subtitleId={item.subtitle_id}
-                                clip={{ has_audio: item.has_audio, kept: Boolean(item.audio_kept) }}
-                                busy={keepingSubtitleIds.has(item.subtitle_id)}
-                                onToggle={handleToggleAudioKeep}
-                              />
-                            </>
+                            <button
+                              type="button"
+                              className={`timeline-audio-btn ${playingSubtitleId === item.subtitle_id ? "playing" : ""}`}
+                              onClick={() => void handleTogglePlayAudio(item.subtitle_id)}
+                            >
+                              {playingSubtitleId === item.subtitle_id ? <Square size={10} /> : <Play size={10} />}
+                              <span>{playingSubtitleId === item.subtitle_id ? t("speakers.stopAudio") : t("speakers.playAudio")}</span>
+                            </button>
                           )}
                           {item.conversation_title && (
                             <span className="timeline-conv-tag">

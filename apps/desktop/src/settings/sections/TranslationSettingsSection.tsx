@@ -1,9 +1,6 @@
-import { Languages, Workflow } from "lucide-react";
+import { KeyRound, Languages, Workflow } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import {
-  ModTranslationRouteHint,
-} from "../../mod/translation/HybridDraftSettingsRow";
 import {
   isLocalTranslationBackend,
   supportsPromptEnhancementBackend,
@@ -25,11 +22,12 @@ import {
 } from "../translation/translation-readiness";
 import { translationModelSelection, translationPromptBackend } from "../model-selection";
 
-export function TranslationSettingsSection({ draft, apiProfiles, applySettings, onOpenModelAssignments }: {
+export function TranslationSettingsSection({ draft, apiProfiles, applySettings, onOpenModelAssignments, onConfigureModels }: {
   draft: Settings;
   apiProfiles: ApiProfileView[];
   applySettings: ApplySettings;
   onOpenModelAssignments?: () => void;
+  onConfigureModels?: () => void;
 }) {
   const { t } = useTranslation();
   const liveService = liveTranslationServiceName(draft.asr.backend);
@@ -80,6 +78,12 @@ export function TranslationSettingsSection({ draft, apiProfiles, applySettings, 
           <Languages size={18} />
           <h2>{t("settings.translation.title")}</h2>
         </div>
+        {onConfigureModels && (
+          <button className="secondary-button" type="button" onClick={onConfigureModels}>
+            <KeyRound size={15} />
+            {t("modSettings.api.configureModels")}
+          </button>
+        )}
       </div>
 
       <div className="translation-config">
@@ -134,10 +138,6 @@ export function TranslationSettingsSection({ draft, apiProfiles, applySettings, 
                 <small>{t("settings.translation.liveTranslateFirstTargetHint")}</small>
               </div>
             )}
-            <ModTranslationRouteHint
-              backend={translationModelSelection(draft).backend}
-              model={translationModelSelection(draft).model}
-            />
             <TranslationRouteList
               modelSelection={translationModelSelection(draft)}
               title={t("settings.translation.targetLanguageForSelf")}

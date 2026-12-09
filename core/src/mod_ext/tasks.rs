@@ -8,8 +8,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::conversation_titles;
+use crate::db::Database;
 use crate::mod_ext::db::conversations::{RoomSyncOptions, VrchatRoomSyncOutcome};
-use crate::mod_ext::db::subtitles::{AUDIO_RETENTION_DAYS, delete_unreferenced_audio_files};
+use crate::mod_ext::db::subtitles::delete_unreferenced_audio_files;
 use crate::mod_ext::room_format::DetectedVrchatRoom;
 use crate::mod_ext::segments;
 use crate::mod_ext::summary;
@@ -98,8 +99,8 @@ pub(crate) async fn maybe_rotate_conversation_for_world(
 }
 
 /// D05 background audio retention task: runs once ~15s after startup and then every 6 hours,
-/// removing unkept `.wav` recordings older than 7 days while preserving all subtitle text and
-/// translations.
+/// removing unkept encrypted recordings older than the configured `audio_retention_days` while
+/// preserving all voiceprint embeddings, subtitle text, and translations.
 pub(crate) fn spawn_audio_retention_cleanup(
     state: Arc<AppState>,
     mut shutdown: watch::Receiver<bool>,
@@ -141,24 +142,35 @@ pub(crate) fn spawn_audio_retention_cleanup(
 }
 
 async fn run_audio_cleanup_once(state: &AppState, recordings_dir: &std::path::Path) {
-    let plan = match server::db_call(Arc::clone(&state.content.db), move |db| {
-        db.clear_expired_audio_references(AUDIO_RETENTION_DAYS)
+    let _ = cleanup_expired_audio_now(Arc::clone(&state.content.db), recordings_dir.to_path_buf())
+        .await;
+}
+
+pub(crate) async fn cleanup_expired_audio_now(
+    db: Arc<std::sync::Mutex<Database>>,
+    recordings_dir: PathBuf,
+) -> (usize, usize, i64) {
+    let (plan, retention_days) = match server::db_call(db, move |db| {
+        let retention_days = db.speaker_settings()?.audio_retention_days;
+        let plan = db.clear_expired_audio_references(retention_days)?;
+        Ok((plan, retention_days))
     })
     .await
     {
-        Ok(plan) => plan,
+        Ok(res) => res,
         Err(error) => {
             tracing::warn!(%error, "Expired audio retention cleanup failed");
-            return;
+            return (0, 0, 0);
         }
     };
     let deleted_files = if plan.files_to_delete.is_empty() {
         0
     } else {
-        let dir = recordings_dir.to_path_buf();
         let files = plan.files_to_delete;
-        match tokio::task::spawn_blocking(move || delete_unreferenced_audio_files(&dir, &files))
-            .await
+        match tokio::task::spawn_blocking(move || {
+            delete_unreferenced_audio_files(&recordings_dir, &files)
+        })
+        .await
         {
             Ok(count) => count,
             Err(error) => {
@@ -172,8 +184,27 @@ async fn run_audio_cleanup_once(state: &AppState, recordings_dir: &std::path::Pa
             cleared_subtitles = plan.cleared_subtitles,
             deleted_files,
             retained_shared_files = plan.retained_shared_files,
-            retention_days = AUDIO_RETENTION_DAYS,
+            retention_days,
             "Cleaned up expired audio recordings"
         );
     }
+    (plan.cleared_subtitles, deleted_files, retention_days)
+}
+
+pub(crate) async fn purge_all_cached_audio_now(
+    db: Arc<std::sync::Mutex<Database>>,
+    recordings_dir: PathBuf,
+) -> Result<(usize, usize), crate::error::AppError> {
+    let plan = server::db_call(db, |db| db.clear_all_cached_audio_references()).await?;
+    let deleted_files = if plan.files_to_delete.is_empty() {
+        0
+    } else {
+        let files = plan.files_to_delete;
+        tokio::task::spawn_blocking(move || {
+            delete_unreferenced_audio_files(&recordings_dir, &files)
+        })
+        .await
+        .unwrap_or(0)
+    };
+    Ok((plan.cleared_subtitles, deleted_files))
 }

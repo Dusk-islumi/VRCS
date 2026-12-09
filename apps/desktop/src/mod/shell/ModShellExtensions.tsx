@@ -6,7 +6,6 @@ import type { Page } from "../../app/app-types";
 import type { ConversationSummary } from "../../conversations/conversations";
 import type { SettingsSaveHandler } from "../../settings/hooks/useSettingsDraft";
 import type { Settings } from "../../settings/types";
-import { LiveModToolbarControls } from "../ocr/GameOcrRaceControl";
 import { GlobalSearchModal } from "../search/GlobalSearchModal";
 import { createGlobalSearchShortcutHandlers } from "./global-search-shortcut";
 
@@ -106,35 +105,6 @@ export function ModDockButtons({
     >
       <Users />
     </button>
-  );
-}
-
-export function ModLiveToolbar({
-  settings,
-  onUpdateSettings,
-  conversationId,
-  onConversationSpeakersUpdated,
-}: {
-  settings: Settings | null;
-  onUpdateSettings: (updater: (current: Settings) => Settings) => Promise<unknown>;
-  conversationId: string | null;
-  onConversationSpeakersUpdated: () => void;
-}) {
-  return (
-    <LiveModToolbarControls
-      translationMode={settings?.translation.mode}
-      onToggleTranslation={settings ? () => {
-        void onUpdateSettings((current) => ({
-          ...current,
-          translation: {
-            ...current.translation,
-            mode: current.translation.mode === "automatic" ? "manual" : "automatic",
-          },
-        }));
-      } : undefined}
-      conversationId={conversationId}
-      onConversationSpeakersUpdated={onConversationSpeakersUpdated}
-    />
   );
 }
 

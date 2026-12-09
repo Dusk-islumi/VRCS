@@ -1,4 +1,5 @@
-import { AudioLines, Boxes, Cpu, Languages, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { AudioLines, Boxes, Cpu, Languages, Layers2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type {
@@ -10,18 +11,19 @@ import type {
 import type { Settings } from "../types";
 import { LocalStreamingModelsPanel } from "../../mod/asr/LocalStreamingModelsPanel";
 import { LOCAL_STREAMING_RECOGNITION_SOURCE } from "../../mod/asr/recognition-services";
+import {
+  MOD_LOCAL_MODELS_TABS,
+  ModLocalEnvironmentCard,
+  type ModLocalModelsTab,
+} from "../../mod/settings/ModLocalEnvironmentCard";
 import { LocalSpeakerModelPanel } from "../../mod/speakers/LocalSpeakerModelPanel";
 import { LocalEngineTranslationModels } from "../../mod/translation/LocalEngineTranslationModels";
 import { translationModelSelection } from "../model-selection";
 import { OcrModelManagerPanel } from "../ocr/OcrModelManagerPanel";
 import { CustomLocalModelsPanel } from "../local-llama/CustomLocalModelsPanel";
-import { LlamaRuntimePanel } from "../local-llama/LlamaRuntimePanel";
-import { ModelDirectorySetting } from "../recognition/ModelDirectorySetting";
 import { ModelManagerPanel } from "../recognition/ModelManagerPanel";
 import { LocalTranslationPanel } from "../translation/LocalTranslationPanel";
 import { CapabilitySection, usePlatformCapabilities } from "../../core-client/capabilities";
-import { Select } from "../SettingsControls";
-import { buildGpuSelectOptions, useLocalGpuInventory } from "../local-gpu";
 
 export function LocalModelsSection({
   settings,
@@ -42,180 +44,172 @@ export function LocalModelsSection({
 }) {
   const { t } = useTranslation();
   const { core } = usePlatformCapabilities();
-  const { inventory: gpuInventory, loading: gpuLoading, refresh: refreshGpus } = useLocalGpuInventory();
-  const globalGpuPreference = settings.local_inference?.gpu_preference ?? "auto";
-  const allKnownGpus = gpuInventory.vulkan.length > 0 ? gpuInventory.vulkan : gpuInventory.directml;
-  const qwenDownloading = models.qwen.some((model) =>
-    model.status === "downloading" || model.status === "verifying");
-  const runtimeInstalling = models.qwenRuntime?.installation
-    && ["downloading", "verifying"].includes(models.qwenRuntime.installation.status);
+  const [activeTab, setActiveTab] = useState<ModLocalModelsTab>("speech");
+
   const selectedStreamingEngine =
     settings.asr.backend === LOCAL_STREAMING_RECOGNITION_SOURCE
       ? (settings.asr.local_streaming?.engine ?? "sensevoice_small")
       : null;
 
+  const activeTranslationSelection = translationModelSelection(settings);
+
+  const tabMeta: Record<ModLocalModelsTab, { label: string; icon: typeof AudioLines }> = {
+    speech: { label: t("modModels.tabs.speech"), icon: AudioLines },
+    translation: { label: t("modModels.tabs.translation"), icon: Languages },
+    custom: { label: t("modModels.tabs.custom"), icon: Cpu },
+    other: { label: t("modModels.tabs.other"), icon: Boxes },
+  };
+
   return (
     <div className="model-assignments-section local-models-section settings-section-active">
-      <div className="local-model-category global-model-directory">
-        <ModelDirectorySetting
-          directoryText={models.directoryText}
-          saveState={saveState}
-          disabled={disabled}
-          busy={Boolean(qwenDownloading || runtimeInstalling)}
-          title={t("settings.modelAssignments.globalModelDirectory")}
-          description={t("settings.modelAssignments.globalModelDirectoryDescription")}
-          onSetDirectoryText={actions.setModelDirectoryText}
-          onUpdateDirectory={actions.updateModelDirectory}
-          onChooseDirectory={actions.chooseModelDirectory}
-        />
-      </div>
+      <ModLocalEnvironmentCard
+        settings={settings}
+        locale={locale}
+        disabled={disabled}
+        saveState={saveState}
+        models={models}
+        actions={actions}
+        applySettings={applySettings}
+      />
 
-      {applySettings && (
-        <div className="local-model-category">
-          <section className="model-section" aria-labelledby="local-gpu-heading">
-            <div className="section-heading">
-              <div>
-                <Cpu size={18} />
-                <h3 id="local-gpu-heading">{t("settings.localGpu.title")}</h3>
-              </div>
-              <button
-                className="secondary-button"
-                type="button"
-                disabled={disabled || gpuLoading}
-                onClick={() => void refreshGpus(true)}
-              >
-                <RefreshCw size={14} className={gpuLoading ? "spinning" : undefined} />
-                {t("common.refresh")}
-              </button>
-            </div>
-            <div className="local-gpu-select-row">
-              <Select
-                label={t("settings.localGpu.defaultDevice")}
-                value={globalGpuPreference}
-                options={buildGpuSelectOptions(allKnownGpus, t, { currentValue: globalGpuPreference })}
+      <section
+        className="local-model-category mod-local-models-manager"
+        aria-labelledby="mod-local-models-manager-heading"
+      >
+        <div className="mod-local-models-manager-header">
+          <div className="mod-local-models-manager-title">
+            <Layers2 size={17} aria-hidden="true" />
+            <h3 id="mod-local-models-manager-heading">{t("modModels.managerTitle")}</h3>
+          </div>
+          <div
+            className="theme-toggle-group mod-local-models-tabs"
+            role="tablist"
+            aria-label={t("modModels.managerTitle")}
+          >
+            {MOD_LOCAL_MODELS_TABS.map((tab) => {
+              const Icon = tabMeta[tab].icon;
+              const active = activeTab === tab;
+              return (
+                <button
+                  key={tab}
+                  id={`local-models-tab-${tab}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-controls={`local-models-panel-${tab}`}
+                  className={active ? "active" : ""}
+                  onClick={() => setActiveTab(tab)}
+                >
+                  <Icon size={14} aria-hidden="true" />
+                  <span>{tabMeta[tab].label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {activeTab === "speech" && (
+          <div
+            id="local-models-panel-speech"
+            role="tabpanel"
+            aria-labelledby="local-models-tab-speech"
+            className="mod-local-models-unified-list"
+          >
+            <LocalStreamingModelsPanel
+              locale={locale}
+              disabled={disabled}
+              selectedEngine={selectedStreamingEngine}
+              embedded
+            />
+            <CapabilitySection capability={core?.inference.qwen_cpu}>
+              <ModelManagerPanel
+                qwen={{
+                  models: models.qwen,
+                  ready: models.qwenReady,
+                  message: models.qwenMessage,
+                  selectedId: settings.asr.backend === "qwen_local_managed"
+                    ? settings.asr.managed_qwen.package_id
+                    : null,
+                  onDownload: actions.downloadQwenModel,
+                  onCancel: actions.cancelQwenDownload,
+                  onRemove: actions.removeQwenModel,
+                }}
+                locale={locale}
                 disabled={disabled}
-                onChange={(gpu_preference) => applySettings((current) => ({
-                  ...current,
-                  local_inference: { ...current.local_inference, gpu_preference },
-                }))}
+                directoryText={models.directoryText}
+                saveState={saveState}
+                onSetDirectoryText={actions.setModelDirectoryText}
+                onUpdateDirectory={actions.updateModelDirectory}
+                onChooseDirectory={actions.chooseModelDirectory}
+                showDirectory={false}
+                embedded
               />
-            </div>
-          </section>
-        </div>
-      )}
-
-      <div className="local-model-category">
-        <CapabilitySection capability={core?.inference.local_llama ?? core?.inference.qwen_cpu}>
-          <LlamaRuntimePanel
-            runtime={models.qwenRuntime}
-            locale={locale}
-            disabled={disabled}
-            onDownload={actions.downloadQwenRuntime}
-            onCancelDownload={actions.cancelQwenRuntimeDownload}
-          />
-        </CapabilitySection>
-      </div>
-
-      <div className="local-model-category mod-local-model-category" aria-labelledby="local-speech-models-heading">
-        <div className="section-heading">
-          <div>
-            <AudioLines size={18} />
-            <h3 id="local-speech-models-heading">{t("modModels.sections.speechModels")}</h3>
+            </CapabilitySection>
           </div>
-        </div>
-        <div className="mod-local-model-category-stack">
-          <LocalStreamingModelsPanel
-            locale={locale}
-            disabled={disabled}
-            selectedEngine={selectedStreamingEngine}
-            embedded
-          />
-          <CapabilitySection capability={core?.inference.qwen_cpu}>
-            <ModelManagerPanel
-              qwen={{
-                models: models.qwen,
-                ready: models.qwenReady,
-                message: models.qwenMessage,
-                selectedId: settings.asr.backend === "qwen_local_managed"
-                  ? settings.asr.managed_qwen.package_id
-                  : null,
-                onDownload: actions.downloadQwenModel,
-                onCancel: actions.cancelQwenDownload,
-                onRemove: actions.removeQwenModel,
-              }}
+        )}
+
+        {activeTab === "translation" && (
+          <div
+            id="local-models-panel-translation"
+            role="tabpanel"
+            aria-labelledby="local-models-tab-translation"
+            className="mod-local-models-unified-list"
+          >
+            <CapabilitySection capability={core?.inference.local_translation}>
+              <LocalTranslationPanel
+                locale={locale}
+                disabled={disabled}
+                runtimeUpdateAvailable={Boolean(models.qwenRuntime?.installation.update_available)}
+                hideRuntimeRow
+                runtimeAvailable={Boolean(models.qwenRuntime?.available)}
+                isSelected={activeTranslationSelection.backend === "plamo_local"}
+                embedded
+              />
+            </CapabilitySection>
+            <LocalEngineTranslationModels
               locale={locale}
               disabled={disabled}
-              directoryText={models.directoryText}
-              saveState={saveState}
-              onSetDirectoryText={actions.setModelDirectoryText}
-              onUpdateDirectory={actions.updateModelDirectory}
-              onChooseDirectory={actions.chooseModelDirectory}
-              showDirectory={false}
+              activeModelId={
+                activeTranslationSelection.backend === "opus_mt_local"
+                  ? activeTranslationSelection.model
+                  : null
+              }
               embedded
             />
-          </CapabilitySection>
-        </div>
-      </div>
-
-      <div className="local-model-category mod-local-model-category" aria-labelledby="local-translation-models-heading">
-        <div className="section-heading">
-          <div>
-            <Languages size={18} />
-            <h3 id="local-translation-models-heading">{t("modModels.sections.translationModels")}</h3>
           </div>
-        </div>
-        <div className="mod-local-model-category-stack">
-          <CapabilitySection capability={core?.inference.local_translation}>
-            <LocalTranslationPanel
-              locale={locale}
-              disabled={disabled}
-              runtimeUpdateAvailable={Boolean(models.qwenRuntime?.installation.update_available)}
-              hideRuntimeRow
-              runtimeAvailable={Boolean(models.qwenRuntime?.available)}
-              localTranslation={settings.local_translation}
-              globalGpuPreference={globalGpuPreference}
-              onUpdateLocalTranslation={applySettings
-                ? (local_translation) => applySettings((current) => ({ ...current, local_translation }))
-                : undefined}
-              embedded
-            />
-          </CapabilitySection>
-          <LocalEngineTranslationModels
-            locale={locale}
-            disabled={disabled}
-            activeModelId={
-              translationModelSelection(settings).backend === "opus_mt_local"
-                ? translationModelSelection(settings).model
-                : null
-            }
-            embedded
-          />
-        </div>
-      </div>
+        )}
 
-      <div className="local-model-category">
-        <CapabilitySection capability={core?.inference.local_llama}>
-          <CustomLocalModelsPanel
-            locale={locale}
-            disabled={disabled}
-            hideRuntimeRow
-            runtimeAvailable={Boolean(models.qwenRuntime?.available)}
-          />
-        </CapabilitySection>
-      </div>
-
-      <div className="local-model-category mod-local-model-category" aria-labelledby="local-other-models-heading">
-        <div className="section-heading">
-          <div>
-            <Boxes size={18} />
-            <h3 id="local-other-models-heading">{t("modModels.sections.otherModels")}</h3>
+        {activeTab === "custom" && (
+          <div
+            id="local-models-panel-custom"
+            role="tabpanel"
+            aria-labelledby="local-models-tab-custom"
+            className="mod-local-models-unified-list"
+          >
+            <CapabilitySection capability={core?.inference.local_llama}>
+              <CustomLocalModelsPanel
+                locale={locale}
+                disabled={disabled}
+                hideRuntimeRow
+                runtimeAvailable={Boolean(models.qwenRuntime?.available)}
+                embedded
+              />
+            </CapabilitySection>
           </div>
-        </div>
-        <div className="mod-local-model-category-stack">
-          <OcrModelManagerPanel locale={locale} disabled={disabled} embedded />
-          <LocalSpeakerModelPanel locale={locale} disabled={disabled} embedded />
-        </div>
-      </div>
+        )}
+
+        {activeTab === "other" && (
+          <div
+            id="local-models-panel-other"
+            role="tabpanel"
+            aria-labelledby="local-models-tab-other"
+            className="mod-local-models-unified-list"
+          >
+            <OcrModelManagerPanel locale={locale} disabled={disabled} embedded />
+            <LocalSpeakerModelPanel locale={locale} disabled={disabled} embedded />
+          </div>
+        )}
+      </section>
     </div>
   );
 }

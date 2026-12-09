@@ -1,4 +1,4 @@
-import { AudioLines, HardDrive, Languages } from "lucide-react";
+import { AudioLines, HardDrive, KeyRound, Languages } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -45,6 +45,7 @@ export function RecognitionSettingsSection({
   models,
   actions,
   onManageLocalModels,
+  onConfigureModels,
 }: {
   draft: Settings;
   apiProfiles: ApiProfileView[];
@@ -53,6 +54,7 @@ export function RecognitionSettingsSection({
   models: RecognitionModels;
   actions: RecognitionActions;
   onManageLocalModels?: () => void;
+  onConfigureModels?: () => void;
 }) {
   const { t } = useTranslation();
   const { core } = usePlatformCapabilities();
@@ -114,12 +116,17 @@ export function RecognitionSettingsSection({
           <AudioLines size={18} />
           <h2>{t("settings.recognition.title")}</h2>
         </div>
-        {usesLocalAsr && onManageLocalModels && (
+        {onConfigureModels ? (
+          <button className="secondary-button" type="button" onClick={onConfigureModels}>
+            <KeyRound size={15} />
+            {t("modSettings.api.configureModels")}
+          </button>
+        ) : usesLocalAsr && onManageLocalModels ? (
           <button className="secondary-button" type="button" onClick={onManageLocalModels}>
             <HardDrive size={15} />
             {t("settings.modelAssignments.manageLocalModels")}
           </button>
-        )}
+        ) : null}
       </div>
       {usesManagedQwen && <CapabilityNotice capability={core?.inference.qwen_cpu} />}
       <div className="recognition-config">

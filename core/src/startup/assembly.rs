@@ -213,6 +213,7 @@ impl RuntimeAssembly {
             subtitle_output.subscribe_presentation_events(),
             shutdown_rx.clone(),
             oscquery_discovery,
+            osc.subscribe_relay(),
         );
         let (vr_overlay_config_tx, _) =
             watch::channel((effective.vr_overlay.clone(), effective.ocr.clone()));
